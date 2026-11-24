@@ -9062,3 +9062,16 @@ test-cycle-archive-member-clone: $(OUT)/reriff-match $(OUT)/archive_member_clone
 
 test-recovered: test-cycle-archive-member-clone
 .PHONY: test-cycle-archive-member-clone
+
+# Reviewed cycle reference: ui-item-set-as-menu-item (assembly evidence only).
+$(OUT)/ui_item_set_as_menu_item.bin: native/ui_item_set_as_menu_item.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/ui_item_set_as_menu_item.o
+	ld -m elf_i386 -Ttext=0x44b530 -e original_ui_item_set_as_menu_item $(OUT)/ui_item_set_as_menu_item.o -o $(OUT)/ui_item_set_as_menu_item.elf
+	objcopy -O binary --only-section=.text $(OUT)/ui_item_set_as_menu_item.elf $@
+
+test-cycle-ui-item-set-as-menu-item: $(OUT)/reriff-match $(OUT)/ui_item_set_as_menu_item.bin
+	$(OUT)/reriff-match native-check "$(GAME)" ui-item-set-as-menu-item $(OUT)/ui_item_set_as_menu_item.bin $(OUT)/ui-item-set-as-menu-item-comparison.json
+
+test-recovered: test-cycle-ui-item-set-as-menu-item
+.PHONY: test-cycle-ui-item-set-as-menu-item

@@ -1,0 +1,260 @@
+{
+  "classification": "research_evidence_not_source_credit",
+  "matching_credit": 0,
+  "lead": {
+    "note_id": "5ecead24199d4c62449d36bd96f8f30a8995f0eaa658075b77dc599688de13d7",
+    "finding_index": 3,
+    "va": 4502832,
+    "priority": "medium"
+  },
+  "triage": {
+    "schema": 1,
+    "id": "5ecead24199d4c62449d36bd96f8f30a8995f0eaa658075b77dc599688de13d7",
+    "note_sha256": "5ecead24199d4c62449d36bd96f8f30a8995f0eaa658075b77dc599688de13d7",
+    "bytes": 3759,
+    "status": "pending",
+    "matching_credit": 0,
+    "origins": [
+      {
+        "repository": "/var/home/afton/.dev/ReRiff",
+        "commit": "7e7c441184d3cf80d0873b7a6bf9669e820b2a3c",
+        "path": "reports/MENU-CONSISTENCY-AUDIT-2026-11-11.md",
+        "git_status": "?? reports/MENU-CONSISTENCY-AUDIT-2026-11-11.md\n"
+      }
+    ],
+    "related_ids": [],
+    "history": [
+      {
+        "time": 1794410126,
+        "action": "submitted",
+        "reason": "Unreviewed research; original evidence and mod claims require separate review"
+      },
+      {
+        "time": 1794410140,
+        "action": "triage_running",
+        "reason": "Inspecting original evidence in isolated reviewer"
+      },
+      {
+        "time": 1794410283,
+        "action": "triage_complete",
+        "reason": "The note mainly documents intentional ReRiff integration work and repeats existing research. Original-byte and metadata inspection supports several bounded recovery candidates, led by the 37-byte button-sprite wrapper. The matrix helper is already recovered. The preserved executable SHA-256 matches the note. No source integration or behavioral tests were performed."
+      }
+    ],
+    "triage": {
+      "status": "complete",
+      "summary": "The note mainly documents intentional ReRiff integration work and repeats existing research. Original-byte and metadata inspection supports several bounded recovery candidates, led by the 37-byte button-sprite wrapper. The matrix helper is already recovered. The preserved executable SHA-256 matches the note. No source integration or behavioral tests were performed.",
+      "classification": "research_hints_not_certified",
+      "note_sha256": "5ecead24199d4c62449d36bd96f8f30a8995f0eaa658075b77dc599688de13d7",
+      "baseline": {
+        "commit": "f375e465e075446f2a269921a43bef261c40eeff",
+        "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+        "note_sha256": "5ecead24199d4c62449d36bd96f8f30a8995f0eaa658075b77dc599688de13d7"
+      },
+      "matching_credit": 0,
+      "analysis": {
+        "summary": "The note mainly documents intentional ReRiff integration work and repeats existing research. Original-byte and metadata inspection supports several bounded recovery candidates, led by the 37-byte button-sprite wrapper. The matrix helper is already recovered. The preserved executable SHA-256 matches the note. No source integration or behavioral tests were performed.",
+        "corrections": [
+          "The overlay visibility regression concerns added ReRiff rows; it does not establish an original-game defect.",
+          "The cited menu semantics already appear in Decomp/RERIFF-EVIDENCE.md. Their presence in this note is not a new original-code discovery.",
+          "setAsMenuItem performs three material-assignment calls and resource-reference cleanup, beyond its flag writes.",
+          "showResolutionText performs endpoint wrapping, not general modulo normalization. Its unchanged-selection return is verified original behavior.",
+          "The full monodis export aborted, but complete bodies for showResolutionText and both overlay-manager methods were present in the partial output and were checked against raw original IL bytes."
+        ],
+        "findings": [
+          {
+            "reference": "VA 0x004222C0, MethodDef 0x060016E5 — elUI.createButtonSprite",
+            "priority": "high",
+            "classification": "original_candidate",
+            "hint": "Recover the small wrapper at [0x4222C0,0x4222E5). Forward four arguments to 0x422030, OR returned item byte +0x174 with 6, write the third stack argument to +0x40, and return the item. Preserve ECX and the original five-argument thiscall contract.",
+            "evidence": [
+              "Original objdump shows pushes from EBP+0x0C, +0x18, +0x14, +0x08 followed by CALL 0x422030.",
+              "0x4222D7 ORs byte [EAX+0x174] with 6; 0x4222DE writes ECX loaded from EBP+0x10 to [EAX+0x40].",
+              "RET 0x14 ends at 0x4222E5; INT3 padding separates the next prologue at 0x4222F0.",
+              "Original MethodDef row 5861 confirms the token, native implementation, thiscall convention and five explicit parameters.",
+              "No corresponding entry was found in native_blocks.hpp or searched recovered source; the semantic lead already exists in RERIFF-EVIDENCE.md."
+            ],
+            "dependencies": [
+              "Original factory 0x422030 and its allocation/artwork dependencies.",
+              "Original item layout through offset 0x174.",
+              "Original elVec2 pointer and Origin argument ABI."
+            ],
+            "validation_plan": [
+              "Compare original and candidate with the same original 0x422030 dependency; capture argument order, ECX, returned pointer and stack cleanup.",
+              "Compare item memory before and after, checking preservation of unrelated flags and fields.",
+              "Test varied shortcut masks and existing flag values; separately validate real sprite construction."
+            ],
+            "limits": [
+              "The callee was not disassembled in this review.",
+              "No null check occurs in the wrapper; do not silently add one.",
+              "Sprites 59/60 and origins 3/5 at the managed caller were not independently checked here."
+            ]
+          },
+          {
+            "reference": "MethodDef 0x06001177, IL RVA 0x2EC76C — gaGraphicsOptions.showResolutionText",
+            "priority": "high",
+            "classification": "original_candidate",
+            "hint": "Recover the complete 186-byte IL body as a selection-and-visibility routine, preserving signed/unsigned comparisons, endpoint wrapping and the unchanged-index early return.",
+            "evidence": [
+              "MethodDef row 4471 confirms thiscall-style managed signature with object pointer and int32 selection.",
+              "Original IL header declares 186 code bytes; the complete body ends at IL_00B9.",
+              "IL_0000..003B derives mode count from pointers +268/+272 with 24-byte records; negative input becomes count-1, then an unsigned comparison maps out-of-range input to zero.",
+              "IL_003D..0046 compares selection at +300 and branches directly to return when unchanged.",
+              "IL_0048..00B4 stores selection, traverses four-byte text entries at +280/+284, invokes vtable +12 with false, then invokes the selected entry with true.",
+              "This behavior is already documented in RERIFF-EVIDENCE.md; searched recovered sources contained no implementation."
+            ],
+            "dependencies": [
+              "32-bit menu layout and both vector representations.",
+              "Visibility callback at item vtable +12, calli signature 0x11000156.",
+              "Original display-mode and text-vector initialization."
+            ],
+            "validation_plan": [
+              "Compare callback order and arguments for negative, valid, count-equal and oversized indices.",
+              "Verify unchanged selection produces no callbacks even when its label is hidden.",
+              "Exercise vector-size edge cases in an isolated harness without adding bounds repairs to the recovered semantics."
+            ],
+            "limits": [
+              "Callback signature details and implementation were not fully resolved.",
+              "Empty or inconsistent vectors have no explicit safety guard in this body; runtime consequences were not tested.",
+              "No differential execution was performed."
+            ]
+          },
+          {
+            "reference": "VA 0x0044AA60 — native direction handler",
+            "priority": "medium",
+            "classification": "original_candidate",
+            "hint": "Recover [0x44AA60,0x44AB71) with its target lookup, eligibility checks and temporary reference release. A pure direction-to-ID helper would omit observable ownership and focus effects.",
+            "evidence": [
+              "ECX supplies the item; RET 8 establishes two explicit stack arguments.",
+              "The body reads mode +0x98 and links +0x9C/+0xA0/+0xA4/+0xA8. Mode 3 gives Up/Down additional horizontal-mask handling.",
+              "At 0x44AAF3, CMP EAX,-1 and JE 0x44AB5E bypass lookup and focus changes.",
+              "CALL 0x4439F0 uses screen pointer +0x18; the result must differ from self, have flag bits 0/1/2 set at +0x174, and pass the input bit test at +0x4C before CALL 0x448200.",
+              "The tail decrements target reference count +4 and invokes vtable slot zero with argument 1 when it reaches zero.",
+              "Contiguous disassembly reaches RET 8 and subsequent INT3 padding; no corresponding native registry entry was found."
+            ],
+            "dependencies": [
+              "Lookup 0x4439F0.",
+              "Focus operation 0x448200.",
+              "Reference-counted item destruction and exception cleanup."
+            ],
+            "validation_plan": [
+              "Compare modes, combined direction masks, -1 links, missing targets, self targets and every eligibility gate.",
+              "Capture focus-call traces, reference counts and destructor calls.",
+              "Check input-index shift behavior using original x86 semantics."
+            ],
+            "limits": [
+              "Callee implementations and exception handlers were not inspected.",
+              "The note's actual configured Left/Right link values were not independently inspected.",
+              "This repeats a documented lead rather than introducing new semantics."
+            ]
+          },
+          {
+            "reference": "VA 0x0044B530, MethodDef 0x060016AA — elUIItem.setAsMenuItem",
+            "priority": "medium",
+            "classification": "original_candidate",
+            "hint": "Treat [0x44B530,0x44B88D) as a resource-owning operation. Recover it after resolving material setters and handle lifetimes; do not extract only the flag-write prefix.",
+            "evidence": [
+              "Original MethodDef row 5802 declares native thiscall with a marshaled one-byte boolean.",
+              "0x44B56F..44B592 replaces flag masks 2 and 4 at +0x174 using the argument's low bit, preserving other bits.",
+              "The full body selects handles from global [0xBFBAA4] offsets +0x60/+0x68/+0x70 or constructs alternatives using data 0x9998BC.",
+              "It calls 0x41F7E0, 0x41F880 and 0x41F920 and performs repeated resource-count increments/decrements through 0x417390 and removal through 0x41C090.",
+              "RET 4 at 0x44B88A precedes padding and a distinct next prologue at 0x44B890.",
+              "No corresponding native registry entry or recovered implementation was found."
+            ],
+            "dependencies": [
+              "Global material owner at 0xBFBAA4.",
+              "Handle construction 0x418130 and data 0x9998BC.",
+              "Resource manager 0x417390 and handle removal 0x41C090.",
+              "Setters 0x41F7E0, 0x41F880, 0x41F920 and exception handler 0x8FF746."
+            ],
+            "validation_plan": [
+              "Compare both boolean paths, unrelated flag preservation, all three setter calls and resource-count changes.",
+              "Exercise negative handles, shared resources and release-to-zero paths with original dependencies.",
+              "Validate exception cleanup separately from normal return."
+            ],
+            "limits": [
+              "Material setter meanings and exception paths remain unresolved.",
+              "Flag calculation uses the low bit while material branches test nonzero; noncanonical boolean inputs must not be normalized without evidence.",
+              "Mod mocks do not validate these resource effects."
+            ]
+          },
+          {
+            "reference": "MethodDefs 0x0600129B/0x0600129C, IL RVAs 0x2FE0A0/0x2FDFC4",
+            "priority": "medium",
+            "classification": "original_candidate",
+            "hint": "Recover the small overlay-manager pair with ordered virtual callbacks. Preserve popOverlayState's assumption that an overlay exists.",
+            "evidence": [
+              "Original metadata rows 4763/4764 confirm names, managed implementations and signatures.",
+              "Complete original IL bodies contain 51 and 76 bytes respectively, confirmed by raw headers and bytes.",
+              "setOverlayState pops an existing +44 overlay with resume=false, indexes the state table at +16, stores +44 and invokes new overlay vtable +8 using current state +28's field +4.",
+              "popOverlayState reads overlay +4, invokes overlay vtable +24, clears manager +44, optionally invokes current-state vtable +20, then always invokes current-state vtable +40.",
+              "Existing RERIFF-EVIDENCE.md already identifies this pair; searched recovered sources contained no implementation."
+            ],
+            "dependencies": [
+              "Manager state table +16, current state +28 and overlay +44.",
+              "Virtual callbacks and calli signatures 0x110011F0 and 0x11000001."
+            ],
+            "validation_plan": [
+              "Compare callback order and overlay-pointer visibility during callbacks.",
+              "Cover replacement of an existing overlay and both resume values.",
+              "Check state-ID propagation and reentrant callback behavior against original execution."
+            ],
+            "limits": [
+              "Virtual callees and calli ABI details were not fully inspected.",
+              "Quit-confirm state 9, Back handling and deferred ReRiff callbacks were not independently verified.",
+              "The original pop body has no null-overlay guard."
+            ]
+          },
+          {
+            "reference": "VA 0x00458810, MethodDef 0x06001651 — elMatrix.scaleBy",
+            "priority": "low",
+            "classification": "existing_recovery",
+            "hint": "Reuse the existing recovered helper and registry record; there is no additional source candidate here.",
+            "evidence": [
+              "Original metadata row 5713 confirms native thiscall with three float arguments.",
+              "Original disassembly covers [0x458810,0x4588A2), multiplying offsets 0..0x20 and ending in RET 12; translation offsets 0x24..0x2C remain untouched.",
+              "Implementation exists in Decomp/recovered/render_helpers.cpp and recovered/msvc/matrix.cpp.",
+              "native_blocks.hpp registers ui-matrix-scale at RVA 0x58810 with length 146."
+            ],
+            "dependencies": [
+              "32-bit matrix layout and scalar SSE floating-point behavior."
+            ],
+            "validation_plan": [
+              "Consult existing validation artifacts if further work needs this helper."
+            ],
+            "limits": [
+              "Existing comparison claims were not rerun.",
+              "This helper alone does not establish menu positioning or UI-scale behavior."
+            ]
+          },
+          {
+            "reference": "ReRiff aa_graphics_tick overlay layout correction; no original VA/token supplied",
+            "priority": "low",
+            "classification": "intentional_modification",
+            "hint": "Keep the added-row visibility correction as mod integration evidence. It supplies no original-function reconstruction.",
+            "evidence": [
+              "The note attributes the failure to input reconciliation exposing an added UI Scale row.",
+              "The described correction calls graphics_layout after the original tick while preserving reel position.",
+              "The note explicitly limits its fixture to integration behavior and leaves live visual testing outstanding."
+            ],
+            "dependencies": [
+              "ReRiff graphics layout, input reconciliation and reel bridge."
+            ],
+            "validation_plan": [
+              "For mod validation, reproduce the short-viewport overlay case in game and check mouse/controller behavior and animated transitions."
+            ],
+            "limits": [
+              "ReRiff source, fixture and runtime behavior were not available for independent verification in this review.",
+              "No original bug or recovered original behavior follows from the reported fixture."
+            ]
+          }
+        ]
+      },
+      "attempt": 1
+    }
+  },
+  "review": {
+    "approved": true,
+    "summary": "Independent review of /candidate for native VA 0x44B530 (RVA 0x4B530) accepts it as reference-assembly evidence only, with zero source credit. /original/Game.exe hashes to the recorded baseline 2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2; the delivered reference.S sha256 bdbd53237d57d8c451dc068f738b49901f16bd02984fdb96f7cb949e0b2c5f3b equals validation.json source_sha256, so the receipt refers to the delivered file. Reassembling that file with GNU as at VMA 0x44B530 produced exactly 861/861 bytes identical to the original span (sha256 6ddb94e40684ec245b80bb54efd93c9617d5f8f24e35c73aa9b6a8a3bcdc3ee0, masked_bytes 0); equality is reproducible, not merely asserted. All 239 instruction start addresses in the .S equal objdump's instruction starts, every internal jump label resolves, the six external callees are symbolic equates, and there are no .byte/incbin instruction blobs. Boundaries: the previous body ends RET 4 at 0x44B520 followed by 13 INT3; the span contains exactly one prologue and one RET 4 at 0x44B88A, then 3 INT3 and a distinct prologue at 0x44B890. The .NET metadata MethodDef 0x060016AA (row 5802) is elUIItem.setAsMenuItem with RVA 0x4B530 and Native/Unmanaged/PreserveSig implflags, and no other MethodDef RVA lies inside the span. No branch anywhere in .text targets the span and there are no indirect branches, so it is neither a shared tail nor a mid-function thunk. None of the 739 native_blocks entries and none of the 740 coverage.json blocks overlap the span, and no existing .S names this VA. ABI: ECX=this, boolean at [EBP+8], RET 4, EBX/ESI/EDI saved and restored, SEH/GS frame through FS:[0] with cookie 0xBAABC0; all 27 branch sites (18 distinct in-span targets) are preserved by the byte equality. Dependencies verified: 0x417390, 0x41C090, 0x41F7E0 and 0x41F880 do exist as reference .S entries (worker-resource-singleton-e4-get, resource-handle-remove, ui-sprite-set-handle-134/138); 0x418130, 0x41F920, 0x8FF746, 0xBAABC0, 0xBFBAA4 and 0x9998BC have no registered reference, as stated. Corrections to the candidate prose (artifact unaffected): (1) '16 internal branch targets' is wrong - there are 27 branch instructions with 18 distinct targets; (2) 'one caller-cleaned stack boolean ... RET 4' contradicts itself - RET 4 means the callee pops the argument; (3) the span contains six PE HIGHLOW relocation entries (RVAs 0x4B539, 0x4B54B, 0x4B57A, 0x4B5CE, 0x4B6CE, 0x4B7CC), so byte equality is against preferred-base linked bytes and any rebased comparison must apply the reloc table; the note's 0x4B539-only relocation reference is incomplete; (4) the post-setter release frees the temporary handle it just retained or constructed, not the item's previous material handle; (5) the material branch tests the whole boolean byte for nonzero, so 'when the boolean is false' is valid only for canonical 0/1, while the +0x174 writes use bit 0; (6) 0x8FF746 is a per-function GS/EH handler thunk that loads FuncInfo 0xB77C44, whose UnwindMap has six actions at 0x8FF6B0, 0x8FF6C9, 0x8FF6E2, 0x8FF6FB, 0x8FF714 and 0x8FF72D - those exception-unwind cleanup funclets lie outside the transcribed span and were not transcribed, so exception-path cleanup is not covered by this artifact; (7) the undocumented {load} prefixes are GAS Intel-syntax encoding selectors that force the load-form encodings (for example 8b ec, 33 c4, 8b f9); without them 23 bytes differ, though the pattern matches existing repository reference .S files. Accepted limits: no original code was executed, no managed MethodDef dispatch was exercised, no differential behavior test or helper-internal resolution exists, material side effects and exception paths are untested, and compiler_built_matching_bytes is honestly 0. The untrusted note's VA, span and dependency list agree with the original bytes, but its ReRiff overlay/regression narrative was treated as mod context and not as evidence for this entry.",
+    "reason": "Tool verification independently matched the receipts: original hash, source hash vs delivered file, 861/861 unmasked byte equality reproduced by reassembly, 239-of-239 instruction/label alignment, closed non-overlapping boundaries confirmed by both PE INT3 padding and the .NET MethodDef RVA, a single prologue and single RET 4, all branch targets in-span with no indirect or inbound external branches, symbolic callees, no registry or ledger overlap, honest assembly-reference classification with zero source credit, and declared unregistered dependencies. Only minor prose inaccuracies and omissions (branch count, caller/callee cleanup wording, six internal relocation entries, temporary-vs-previous handle phrasing, nonzero-byte material test, separate exception funclets, undocumented {load} selectors) were found; none alter the byte-verified artifact or its stated tier, and they are recorded in the summary."
+  }
+}
