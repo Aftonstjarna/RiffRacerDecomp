@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Wide-entry vector append",
+  "summary": "Recovered Game.exe VA 0x5614e0..0x561576 (RVA 0x1614e0, 150 bytes) as a genuine thiscall member WideEntryVector::append(WideEntry&). The vector header is begin/end/capacity (three 32-bit addresses) and each element is a 28-byte record: a leading 32-bit word plus a 24-byte wide string (8 inline UTF-16 units, length at +16, capacity at +20). The routine treats an argument in unsigned [begin,end) as an element reference, saves (pointer-begin)/28 with the original signed truncating division, grows only when end is exactly capacity_end, and passes the old end to ensure_spare though that helper ignores it. After the possible reallocation it reloads begin/end; an aliased source is taken from the same index in the new allocation and any other source is the original argument. It copies the leading word, move-constructs the wide string through 0x44f6f0, and reads-modify-writes end += 28 after the helper. A reloaded zero end skips the copy/helper and only adds 28. Dependency helpers are accepted references rather than expanded scope. Differential testing used the accepted originals and a 4096-byte fixed .oracle_iat binding only memmove, operator new and operator delete, covering heap and inline names, aliases, one-past-end and before-begin arguments, zero-end states, malformed inline length wrapping, empty-header and full-capacity growth, reallocation moves/consumption, helper arguments, and full memory snapshots. Native MSVC 2013 O1, O2 and O2 /Oy- compilation also succeeded; no matching-source or byte-equality claim is made.",
+  "targets": [
+    "wide-entry-vector-append"
+  ],
+  "references": [
+    "wide-entry-vector-append",
+    "wide-entry-vector-ensure-spare",
+    "wide-entry-growth-policy",
+    "wide-entry-vector-reallocate",
+    "wide-entry-destroy-elements",
+    "wide-entry-move-elements",
+    "wide-move-construct"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 fixed-flag build plus local linking of every listed accepted reference at its original VA; all seven reference sections (150+106+75+179+373+168+106 bytes) compared byte-equal to Game.exe before execution. More than 1,400 differential cases compare the recovered member directly with original_wide_entry_vector_append: no-growth external and aliasing appends with heap and inline names, argument exactly one-past-end, argument immediately before begin, a malformed zero end with nonzero capacity, a malformed inline length 0xFFFFFFFF that wraps the length+1 copy count, growth from an all-zero header, full-capacity growth with heap and inline elements, and last-element aliases during growth. A 4096-byte .oracle_iat at 0x92D000 binds only memmove (0x4A4), operator delete (0x4B0), and operator new (0x4B4), with trapping stubs in the two unused error slots. Assertions compare the complete header, vector storage, allocator pool, source object, string-text buffers, ordered import events, helper call counts and exact helper arguments, destination leading word and consumed source, old moved-from elements, new moved elements, guard words, untouched bytes, and FS head restoration after every original call. A non-mapped build skips only the cases requiring those IAT slots and still exercises no-growth heap external/alias and zero-end behavior against the original. All local cases pass with zero return.",
+  "known_limits": [
+    "The recovered scope is only 0x5614e0..0x561576. ensure_spare 0x561b80, growth policy 0x49c050, reallocator 0x561c80, move-elements 0x562260, destroy-elements 0x5620e0 and wide-move-construct 0x44f6f0 remain accepted reference dependencies; the port must supply equivalent integration functions.",
+    "Test allocator, memmove, delete and error callbacks are controlled test doubles, not CRT, allocator or operating-system implementations. Allocation failure, overflow guard dispatch, length-error dispatch, throwing and Windows exception unwinding are not exercised.",
+    "Fixed-address .oracle_iat is required for inline move, self-move and growth execution. Without that mapping the harness deliberately runs only the no-growth heap and zero-end cases and reports the reduced coverage rather than claiming full execution.",
+    "Aliased-index arithmetic is reproduced for ordinary non-wrapping vector spans. Inputs whose element span exceeds 2 GiB (negative signed difference), pointers into unrelated unmapped memory and overlapping vector headers are not tested and remain undefined at the C++ access level.",
+    "The layout and calling convention describe the original i386 target. Address fields are intentionally 32-bit; a 64-bit port must adapt the representation rather than reuse pointer truncation.",
+    "Native MSVC 2013 O1, O2 and O2 /Oy- compilation succeeded, but no profile was compared as a matching fragment. Readable high-level recovery earns no matching-byte credit."
+  ]
+}
