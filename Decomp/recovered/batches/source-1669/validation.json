@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "2f2bfe14f9a49dd825ab3d5a2967b67ba2170cfd00a5798549457b45a7effaf7",
+    "impl.hpp": "086454122a62f197c5ac4cd71a742233d6d1ef0d658a3e7d8a548ef04ac222c2",
+    "test.cpp": "b450705e79c86fa54eb81003a01964888eba1d8c893261f6bd693071087d57f2"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 86,
+      "candidate_size": 86,
+      "candidate_sha256": "db6b0a943179cd6bae10686843230242b5267bb99b09a0eb2bcd04b63205e75a",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "db6b0a943179cd6bae10686843230242b5267bb99b09a0eb2bcd04b63205e75a",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "resource-flag-bitmap-update",
+      "rva": 128256,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 93,
+      "candidate_size": 93,
+      "candidate_sha256": "eae2fafe9802b3f332a4557b05c73800b692752c29e83e8a50b28a64dbb263b1",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "eae2fafe9802b3f332a4557b05c73800b692752c29e83e8a50b28a64dbb263b1",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "ui-sprite-set-definition",
+      "rva": 297008,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 725,
+      "candidate_size": 725,
+      "candidate_sha256": "eff39d392fa926c287495f5097fd738aebde52bba17d59059f5f92832e7095aa",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "eff39d392fa926c287495f5097fd738aebde52bba17d59059f5f92832e7095aa",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "ui-sprite-definition-apply",
+      "rva": 571632,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "dd4075bc1971993a55ca04d57a70cca4f6df9f4a",
+  "test_output": "LIMIT: candidate checks passed; original null-path comparison needs .oracle_data at 0x9FE000 (0x200000 bytes) for singleton 0xBFBAA4; non-null original apply chain also needs unmapped globals 0xC007B4 and 0xBFCC0C\n"
+}
