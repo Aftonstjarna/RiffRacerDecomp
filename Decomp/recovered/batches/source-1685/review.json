@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The recovered control flow, 32-bit header layout, calling convention, growth calculation, and reallocation dependency agree with the reference instructions. The differential test calls the original and compares header fields, storage, allocator events, and FS state across meaningful growth and no-growth cases. An independent hash check matched the submitted source hashes. Validation is sampled, not all-input equivalence; allocation failure, invalid pointers, and the geometric overflow branch remain untested as disclosed."
+}

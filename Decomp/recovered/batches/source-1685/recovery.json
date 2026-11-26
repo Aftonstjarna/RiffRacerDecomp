@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Vectorfast one-slot length guard",
+  "summary": "Recovered Game.exe VA 0x561740..0x5617a5 (RVA 0x161740, 101 bytes) as a genuine GCC/MSVC thiscall member: riff::FastU32Vector::ensure_one_spare. The container is the game-local vectorfast<T> with a three-address header (begin, end, capacity_end at +0/+4/+8) and 4-byte elements. The routine is the count==1 specialization of the Dinkumware-style _Reserve used by push_back. It computes spare = SAR(capacity_end - end, 2) and returns when the unsigned spare is >= 1; otherwise it computes size = SAR(end - begin, 2), performs the max_size()==0x3fffffff check, and calls the accepted 0x426800 reallocation dependency with _Grow_to(size + 1) = max(size + 1, capacity + capacity/2), where the geometric term becomes 0 when 0x3fffffff - capacity/2 would underflow. Every element-count divide is the original arithmetic shift followed by an unsigned compare, so malformed headers whose capacity_end precedes end return immediately. The single stack argument is never read by the original (all four call sites at 0x5610db, 0x561102, 0x561494 and 0x5614b9 push a live pointer, not a count) and RET 4 only discards it. The max-size failure call to MSVCP120 std::_Xlength_error with the .rdata text \"vectorfast<T> too long\" (VA 0x9fdf88) is retained for fidelity but is dead code: SAR(diff, 2) can never equal 0x3fffffff for any 32-bit header, so that import call is unreachable.",
+  "targets": [
+    "fast-vector-length-guard"
+  ],
+  "references": [
+    "fast-vector-length-guard",
+    "u32-vector-reallocate"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 fixed-flag build. The trusted stage links the assigned reference at 0x561740 and the reallocate dependency at 0x426800; both were locally assembled and confirmed byte-identical to Game.exe before execution. A 4096-byte .oracle_iat at 0x92d000 binds only the slots the routines use: operator new (0x4b4), memmove (0x4a4), operator delete (0x4b0), std::_Xbad_alloc (0x164) and std::_Xlength_error (0x168). test_main initializes test-owned FS backing with test_install_fs, requires a zero result and a matching FS head, then checks test_get_fs_head after every recovered and original call. 462 differential cases compare the recovered member directly with original_fast_vector_length_guard from identical prepared states: 18 no-growth cases (spare bytes 4,5,7,12,100; negative and 32-bit-wrapping differences; null header with capacity 4; raw pointer pairs), 21 growth cases over live sizes 0..400 bytes, 14 odd-spare/unaligned-header growth cases that separate capacity_end from end, one all-zero header, 400 deterministic pseudo-random safe header states, and 8 huge-spare no-growth states. Two argument-independence checks call the same state with argument 0, 1, 0xdeadbeef and pointer values to prove the stack slot is dead. Assertions compare every header field including surrounding guard words, the complete old storage, the complete test allocator arena, the ordered import events (operator new size/address, memmove destination/source/count, operator delete pointer), the expected growth capacity from an independent test-side policy model, and the FS head. A local mutation of the growth factor was confirmed to fail the same harness, showing the comparisons are live. Throwing, allocation-failure and multi-gigabyte states are not executed.",
+  "known_limits": [
+    "The MSVCP120 std::_Xlength_error call at 0x561767 is dead code for every 32-bit header: SAR(end - begin, 2) ranges over 0xE0000000..0xFFFFFFFF and 0..0x1FFFFFFF, never 0x3fffffff, so the max-size guard cannot fire. It is retained for source fidelity; the test binds a trapping stub but never invokes it, and throwing/unwinding behavior is untested.",
+    "The geometric-overflow clamp branch (0x3fffffff - capacity/2 < capacity) requires a positive capacity above 0x2AAAAAAA, which cannot coexist with a safely executable live range; with a negative capacity the reallocate memmove length becomes multi-gigabyte. The branch is modeled from the instructions but not executed.",
+    "Allocation failure, std::_Xbad_alloc, invalid or unmapped vector pointers, overlapping headers and concurrent mutation are not tested. The new/memmove/delete callbacks are controlled test doubles, not CRT, allocator or OS implementations.",
+    "The original growth dependency 0x426800 (accepted reference u32-vector-reallocate) must be supplied by the integrating port; the harness forwards the recovered member's reallocate call to the accepted original.",
+    "The source-level template/member names are inferred from the .rdata string \"vectorfast<T> too long\" and the Dinkumware-shaped instructions; exact original identifiers and the exact element type (established here only as 4 bytes) are not proven.",
+    "All address arithmetic is deliberately 32-bit and wraps like the original; the recovered source is not a 64-bit-ready container and would need representation changes in a native port.",
+    "No matching-byte or whole-executable equivalence claim is made; this is high_level_unmatched source validated only against the listed accepted references on the sampled states."
+  ]
+}
