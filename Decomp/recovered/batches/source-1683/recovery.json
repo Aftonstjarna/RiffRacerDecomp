@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Narrow string concatenation with buffer reuse",
+  "summary": "Recovered Game.exe VA 0x576e80..0x576edd (93 bytes, RVA 0x176e80) from direct immutable-PE disassembly. Despite the assigned HTTP name, the routine is a two-string narrow-string concatenation helper used while an HTTP request is assembled. It receives an uninitialized output slot in ECX, the left string in EDX and the right string as one caller-cleaned stack argument. It computes left.capacity-left.length; when the right length fits that spare it appends all of right into left through 0x4420b0 with position 0 and count UINT32_MAX. Otherwise, when right.capacity-right.length is at least left.length, it inserts all of left at offset 0 of right through 0x47ac40. If neither buffer suffices it falls back to the growing left append. The selected string is then move-constructed into the output through 0x416af0 and the output pointer is returned. The 32-bit unsigned spare arithmetic and short-circuit order are preserved. Only two callers exist, 0x5c1875 and 0x5c1af4, both inside request construction 0x5c1790; each consumes the result as the source text for 0x4b2f50. The routine never touches the request object itself, and its dead local initialized to zero at [EBP-4] is never read. The original register/stack entry convention is a compiler-internal form, not a portable source convention; the recovered C++ makes the output slot explicit and the harness reproduces the oracle ABI separately. No byte-matching claim is made.",
+  "targets": [
+    "http-request-header-append"
+  ],
+  "references": [
+    "http-request-header-append",
+    "narrow-append-substring",
+    "narrow-insert-string-range",
+    "narrow-move-construct",
+    "narrow-prepare-capacity",
+    "narrow-set-length",
+    "memcpy-import"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 differential harness with the fixed flags and no linked C/C++ runtime. It installs the trusted test FS backing (zero return required), verifies the FS head after every recovered and original call, and supplies a 4-byte .test_iat memcpy callback at 0x92d494 for the accepted append helper's 0x8f8d66 thunk. Fixtures carry guard words, two 256-byte backing buffers, poisoned unused inline tails and a deliberately nonzero old terminator. 893 deterministic configurations are enumerated over heap capacities 16,17,24,31,40,64,120 and inline capacity 15, lengths 0,1,2,half,capacity-1,capacity, and right capacities 16,24,31,64,120, plus explicit branch-boundary and empty cases. 580 append cases and 53 zero-count insert cases compare the recovered function directly with original_http_request_header_append, using canonicalized heap pointers and byte-comparing all three string objects, both backing buffers, unused storage bytes and guard words; helper-call identity, exact arguments, move source and return identity are asserted. 70 non-growing prepend cases with a nonempty left operand are checked against an independently computed expected state through a readable insert double, because that path reaches the insert helper's memmove IAT 0x92d4a4, for which the trusted stage supplies no binding. In a separate local-only build that bound 0x92d4a4 to a test memmove, those same 70 cases, plus the full matrix, matched the original insert helper and original target exactly, but that local fixture is not part of the submitted trusted test. 116 growth configurations and 74 inline-left append configurations are intentionally not executed.",
+  "known_limits": [
+    "The growth fallback (right.length greater than left spare and right spare less than left.length) is not executed: appending then needs the original capacity-growth reallocator at 0x416730/0x416890 and allocator imports, outside this bounded task.",
+    "Non-growing prepend with a nonempty left operand executes the accepted insert helper's tail shift through memmove IAT 0x92d4a4, for which no trusted test binding is supplied. Those 70 submitted cases are expected-state and insert-double checks; a local-only memmove binding additionally matched the original insert and target, but is not part of the trusted harness.",
+    "Append cases whose move source would be inline (capacity 15) are skipped because move construction then reaches the same unbound memmove IAT 0x92d4a4. Every executed move source is heap-backed with capacity at least 16.",
+    "Output aliasing either operand, left==right self-concatenation, malformed capacity/length metadata, invalid positions, allocation failure and throwing paths have no defined portable expectations here and are untested.",
+    "The original entry convention (output in ECX, left in EDX, right on a caller-cleaned stack word) is a compiler-internal register convention. The recovered source uses an explicit output pointer with cdecl; test.cpp models the oracle with GCC regparm(3) and an unused EAX first argument. No byte matching or matching-source credit is claimed.",
+    "The insert, append, move-construct, capacity, set-length and copy helpers are external accepted dependencies, not recovered here. The readable insert double is test scaffolding, not an original CRT, allocator or OS implementation.",
+    "Only one narrow-string layout (24 bytes: 16-byte inline/heap union, length at +0x10, capacity at +0x14) is modeled; 64-bit porting requires representation changes rather than pointer truncation."
+  ]
+}

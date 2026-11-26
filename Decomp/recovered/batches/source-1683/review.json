@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The recovered source is a reasonable unmatched reconstruction of the concatenation routine; it receives zero matching-source byte credit.",
+  "reason": "Independent disassembly of Game.exe confirms the unsigned branch conditions, helper arguments, selected move source, and return value. The submitted tests call the original for sampled append and empty-insert cases and check object state, buffers, guards, and helper calls. Nonempty inserts use a test double; growth, inline-source moves, aliasing, and error paths remain untested as disclosed. The source uses an explicit cdecl interface rather than the original internal register ABI. Sampled validation does not establish all-input equivalence."
+}
