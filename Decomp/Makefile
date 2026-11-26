@@ -9114,3 +9114,16 @@ test-cycle-graphics-pointer-vector-allocate: $(OUT)/reriff-match $(OUT)/graphics
 
 test-recovered: test-cycle-graphics-pointer-vector-allocate
 .PHONY: test-cycle-graphics-pointer-vector-allocate
+
+# Reviewed symbolic reference: http-connection-reset (assembly evidence only).
+$(OUT)/http_connection_reset.bin: native/http_connection_reset.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/http_connection_reset.o
+	ld -m elf_i386 -Ttext=0x5c1060 -e original_http_connection_reset $(OUT)/http_connection_reset.o -o $(OUT)/http_connection_reset.elf
+	objcopy -O binary --only-section=.text $(OUT)/http_connection_reset.elf $@
+
+test-cycle-http-connection-reset: $(OUT)/reriff-match $(OUT)/http_connection_reset.bin
+	$(OUT)/reriff-match native-check "$(GAME)" http-connection-reset $(OUT)/http_connection_reset.bin $(OUT)/http-connection-reset-comparison.json
+
+test-recovered: test-cycle-http-connection-reset
+.PHONY: test-cycle-http-connection-reset
