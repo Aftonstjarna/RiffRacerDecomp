@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as high-level unmatched source with zero matching-source byte credit.",
+  "reason": "The recovered control flow, 32-bit layout, calling convention, and dependency calls agree with the reference routine. The differential test calls the original and covers growth, no-growth, signed boundary behavior, argument independence, and relevant memory and allocator effects. An independent hash and arithmetic countercheck confirmed the recorded source and executable hashes and the unreachable length guard. Validation remains sampled; allocation failures, unwinding, malformed growth ranges, and extreme capacities are documented limitations, not established equivalence."
+}

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Wide-entry vector ensure one spare slot",
+  "summary": "Recovered Game.exe VA 0x561b80..0x561bea (RVA 0x161b80, 106 bytes) as a genuine i386 thiscall member WideEntryVector::ensure_spare. The header is three 32-bit addresses (begin, end, capacity_end) for a 28-byte-record vector. The routine computes spare slots as signed-32-bit (capacity_end - end) / 28 with truncation toward zero and returns when the result treated as unsigned is at least one. Otherwise it computes size as signed-32-bit (end - begin) / 28, tests 0x09249249 - size < 1, asks the accepted growth policy for max(size + 1, capacity + capacity/2), and passes that result to the accepted reallocator. The single stack argument is never read by the original; the observed callers at 0x561514 and 0x561550 push the current end pointer while 0x562019 pushes the vector itself, and RET 4 merely discards it. Independent direct disassembly confirmed the 106-byte extent and the 0x999938 \"vector<T> too long\" message. The max-size guard is retained for fidelity but is unreachable: signed 32-bit division by 28 ranges over only -76,695,844..76,695,844, far below 0x09249249. Growth-policy 0x49c050 and reallocator 0x561c80 (with move-elements 0x562260 and destroy-elements 0x5620e0) are accepted reference dependencies, not expanded scope. Native MSVC 2013 O1, O2 and O2 /Oy- compilation of the implementation succeeds. No matching-byte or whole-executable claim is made.",
+  "targets": [
+    "wide-entry-vector-ensure-spare"
+  ],
+  "references": [
+    "wide-entry-vector-ensure-spare",
+    "wide-entry-growth-policy",
+    "wide-entry-vector-reallocate",
+    "wide-entry-destroy-elements",
+    "wide-entry-move-elements"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 fixed-flag build with a local linker script placing the five accepted reference sections at their original VAs; all five were independently compared byte-equal to Game.exe (75+106+179+373+168 bytes) before execution. The test-owned .oracle_iat is exactly 4096 bytes at 0x92d000 and binds only operator new (0x4b4), std::_Xbad_alloc (0x164), memmove (0x4a4), operator delete (0x4b0) and std::_Xlength_error (0x168). test_main installs test-owned FS backing with test_install_fs, requires a zero return and a matching FS head, and checks the FS head after every recovered and original call. 156 differential cases prepare identical states for recovered and original calls: 36 no-growth cases with positive spare byte differences 28/29/56/100 over 0..8 elements, 32 no-growth cases with differences -28/-29/-56/-100, six raw wrapping/null address pairs, nine full-vector growth cases for 0..8 elements, 36 growth cases with partial spare differences 1/2/13/27, 36 growth cases with tiny negative differences -1/-2/-13/-27, and one all-zero header. Separate argument-independence checks vary the dead stack slot on both no-growth and growth states for the recovered and original routines. Assertions compare the complete header and guard words, complete old storage, complete allocator arena, ordered import events (operator new size/address, each inline-string memmove destination/source/count, old-block operator delete), an independent growth-policy model and required-count calculation, moved record leading/length/capacity and inline characters or heap pointer, moved-from source records, untouched bytes and guard bytes, helper call counts and exact arguments, zero length-error calls, and FS head restoration. Mutating the spare threshold, required count, divisor, or growth-policy call was confirmed to fail the harness. All local cases pass with a zero return.",
+  "known_limits": [
+    "The accepted growth-policy 0x49c050, reallocator 0x561c80, move-elements 0x562260 and destroy-elements 0x5620e0 are integration dependencies and are not recovered here; the port must supply equivalent routines.",
+    "operator new, operator delete and memmove are controlled test callbacks, not CRT, allocator or OS implementations. Allocation failure at 0x92d164, std::_Xlength_error at 0x92d168, exception dispatch and unwinding are not executed.",
+    "The max-size guard is unreachable for every 32-bit header because signed division by 28 cannot reach 0x09249249; the call and fixed message are retained only to preserve original source shape.",
+    "Growth is tested only for element-aligned live ranges. Non-element-aligned live ranges are not grown because the accepted move-elements loop would not terminate; malformed and wrapping addresses are exercised only on the immediate no-growth path.",
+    "The growth-policy overflow/clamp branch for negative or extremely large capacities is modeled from the accepted reference but is not directly executed by the safe differential cases; allocation-failure and multi-gigabyte states are outside the test.",
+    "The layout and calling convention are i386 MSVC2013 only. Address arithmetic is deliberately 32-bit and wraps like the original; this is not a 64-bit-ready container.",
+    "The exact original identifiers and the wider game meaning of the 28-byte record remain inferred; the record layout is used only to drive the accepted reallocator and element-transfer references.",
+    "No byte-matching, whole-executable or full-game equivalence claim is made; this is high_level_unmatched source validated on the sampled states."
+  ]
+}
