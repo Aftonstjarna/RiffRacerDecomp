@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 159522,
-  "remaining_bytes": 8475870,
-  "verified_percent": 1.8473046736036998,
-  "registered_blocks": 746,
-  "exact_blocks": 746,
+  "verified_bytes": 159615,
+  "remaining_bytes": 8475777,
+  "verified_percent": 1.8483816368729988,
+  "registered_blocks": 747,
+  "exact_blocks": 747,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -5276,6 +5276,15 @@
       "byte_equal": true,
       "reference_sha256": "9d96a49e104c81d1c251d7d19d94fc5cb7094d223b70358bab2a5149057e14fa",
       "candidate_sha256": "9d96a49e104c81d1c251d7d19d94fc5cb7094d223b70358bab2a5149057e14fa"
+    },
+    {
+      "name": "http-request-header-append",
+      "file_offset": 1532544,
+      "size": 93,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "089737504ff8d04bb980b23120cfa8e84e5cdf788b7a347bce22708182aca620",
+      "candidate_sha256": "089737504ff8d04bb980b23120cfa8e84e5cdf788b7a347bce22708182aca620"
     },
     {
       "name": "shader-carlights-ctor",

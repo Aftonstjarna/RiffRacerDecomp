@@ -9140,3 +9140,16 @@ test-cycle-http-response-string-assign: $(OUT)/reriff-match $(OUT)/http_response
 
 test-recovered: test-cycle-http-response-string-assign
 .PHONY: test-cycle-http-response-string-assign
+
+# Reviewed symbolic reference: http-request-header-append (assembly evidence only).
+$(OUT)/http_request_header_append.bin: native/http_request_header_append.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/http_request_header_append.o
+	ld -m elf_i386 -Ttext=0x576e80 -e original_http_request_header_append $(OUT)/http_request_header_append.o -o $(OUT)/http_request_header_append.elf
+	objcopy -O binary --only-section=.text $(OUT)/http_request_header_append.elf $@
+
+test-cycle-http-request-header-append: $(OUT)/reriff-match $(OUT)/http_request_header_append.bin
+	$(OUT)/reriff-match native-check "$(GAME)" http-request-header-append $(OUT)/http_request_header_append.bin $(OUT)/http-request-header-append-comparison.json
+
+test-recovered: test-cycle-http-request-header-append
+.PHONY: test-cycle-http-request-header-append
