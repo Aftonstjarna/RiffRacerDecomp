@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched high-level recovery with zero matching-source byte credit.",
+  "reason": "The recovered control flow, thiscall interface, field offsets, callback calls, and completion stores agree with the accepted assembly and an independent disassembly of the original executable. Source and executable hashes match the validation record. The differential tests call the original and cover meaningful state, result, and vector-mutation cases while comparing fixture bytes and callback logs. The two external-helper paths are tested only with recovered-side stubs, as disclosed. Sampled validation does not establish all-input equivalence."
+}

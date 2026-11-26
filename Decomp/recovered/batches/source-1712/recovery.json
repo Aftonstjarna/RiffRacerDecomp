@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker resource state-machine update",
+  "summary": "Readable C++ reconstruction of the thiscall routine at Game.exe VA 0x59efd0 (RVA 0x19dfd0, 222 bytes). It reads the pointer-vector range at list+0x04 and list+0x08, returns immediately when the range is empty, and otherwise walks the pointers by index. Both the element count and the begin pointer are re-read after each element, so a helper or virtual callback that shrinks, grows, or moves the range changes the following iteration; this is not a snapshot loop. For an element state of 1 the routine calls embedded-interface slot 0x08. Result 1 leaves the object unchanged; result 3 calls the out-of-scope helper at VA 0x5c1790 and then stores state 2; every other result calls slot 0x38 and commits the four observed fields: saved_result(+0xc4) = result_source(+0xc0), completed(+0xd0) = 1, result(+0xd4) = the slot 0x38 return value, and state(+0x64) = 0. For state 2 it calls slot 0x20 with stack argument 0. Result 2 performs the same commit; result 1 calls the out-of-scope helper at VA 0x5c1d70 and leaves state to that helper; all other results leave the object unchanged. Every other state value is ignored. The identical four-store completion block exists separately at VA 0x5c1060 and is represented by WorkerResource::commit_result; the assigned routine contains inlined copies of it. Object and list layouts, field offsets and vtable slot offsets were checked against original constructor 0x5c1090, the 0xf4-byte allocation caller 0x59ee40, the list constructor 0x59ed70, vtables 0xa060a0 and 0xa059a8, and the assigned routine's own disassembly. The two out-of-scope helpers remain explicit member-function dependencies rather than being expanded or guessed.",
+  "targets": [
+    "worker-resource-state-update"
+  ],
+  "references": [
+    "worker-resource-state-update"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "The GCC/i386 freestanding test installs a test-owned FS:[0] backing store, requires test_install_fs to succeed, and verifies that the head is restored after every original and recovered call. Direct differential testing executes both original_worker_resource_state_update and WorkerResourceList::update on identical full fixtures (a 0xf4-byte resource object per element, guard tails, list, pointer array and salt) and compares the complete byte image plus ordered callback logs and dependency-call counts. Twenty hand cases cover an empty non-null range, an empty null range, ignored states 0/3/-1/0x80000000, state 1 with query results 1/0/2/4/-1, state 2 with poll results 0/2/3/-1/0x80000000, commits with varied source/saved/result/flag values, mixed multi-element lists, vector shrink, growth after a slot 0x38 commit, shrink to zero, and begin-pointer movement. Each direct case checks slot 0x20 receives argument 0, exact callback identity/order, every commit store, untouched fields, and that neither dependency is called. Four thousand ninety-six deterministic randomized direct cases additionally vary states, statuses, field patterns, and callback-driven vector size or begin changes. The two original paths that make absolute calls to out-of-scope VAs 0x5c1790 and 0x5c1d70 are not executed in the original; three recovered-only checks use test-owned dependency stubs that mutate caller-visible fields, then verify call order, the caller's post-call state write (state 2 after 0x5c1790), the absence of a state overwrite after 0x5c1d70, unchanged completion fields, and untouched fixture bytes.",
+  "known_limits": [
+    "The original's direct absolute calls at VAs 0x5c1790 and 0x5c1d70 are outside the accepted reference registry. The original paths that take those calls cannot be executed by this harness, so they are checked only against the recovered source and documented test-owned dependency stubs, not by differential execution of the original.",
+    "The original has no null-element check and no bounds check; invalid element pointers, reversed ranges (end before begin), misaligned ranges, and mutation that makes the vector invalid are untested and would access invalid memory in both implementations.",
+    "The exact higher-level meanings of fields +0xc0, +0xc4, +0xd0 and +0xd4 and of vtable slots 0x08, 0x20 and 0x38 are not proven; names describe observed control flow and side effects. The main object vtable and unrelated object fields are not implemented.",
+    "The test fixtures are standalone vector/object layouts, not the complete game manager or full 0xf4-byte resource behaviour; bytes after +0xd4, including the original string fields, are represented as opaque untouched storage.",
+    "Callback exceptions, unwinding, nonlocal exits, reentrancy, concurrent mutation and real asynchronous I/O are untested. The FS fixture supports normal-path FS:[0] registration only; this routine itself has no FS, SEH or cookie instructions.",
+    "This is high-level unmatched source, not a byte-identical rebuild. Native MSVC 2013 output is structurally close but not byte-equal (register allocation and completion-block layout differ), so no matching-source, whole-executable or all-input equivalence claim is made.",
+    "WorkerResource::commit_result factors the identical four-store block that the original compiler inlined at both completion sites; behavioural side effects and order are compared, but the call structure is a source-level factoring choice."
+  ]
+}
