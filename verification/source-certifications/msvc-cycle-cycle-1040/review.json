@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "57e33c1004c3c12140ea99c93674e683ca584070693d903c56e12bc106b167df",
+  "behavior_sha256": "581d6c7ff31e6b1b35b8649ec75be67169ed2fc126806a3c95f586da5d61102e",
+  "functions": [
+    {
+      "scope": "secondary-interface-offset-16c-get",
+      "source_sha256": "7953da39f188599967688c16edc91c0982423115385464758fc63819a40796b0",
+      "approved": true,
+      "reason": "The readable C++ accessor independently compiled with the pinned MSVC toolchain into a complete, relocation-free seven-byte function section identical to the verified original. The ECX thiscall input and EAX return match the original instructions. An independent run of the submitted test executed both the compiled section and bytes extracted from the original, passing 4,112 cases covering address boundaries and unchanged buffer state. The routine has no branches; the tests are sampled evidence, not a full-game validation."
+    }
+  ],
+  "review_receipt_sha256": "c6d5424a9d956f08d3d65eeebd30ad33a49fa08d2b5c6d36ff4976f79e361a43",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}
