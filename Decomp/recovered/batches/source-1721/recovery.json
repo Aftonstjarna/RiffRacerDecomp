@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker thread constructor B",
+  "summary": "Recovered Game.exe VA 0x005a1850 (RVA 0x001a1850, 242 bytes) as a readable thiscall member initializer for a worker subobject. It records derived vtable 0x00a05a8c, clears priority mode, thread handle and thread ID, initializes the embedded Win32 critical section with spin count 0x80001000, stores -1 in +0x30/+0x34 and zero in +0x38/+0x3c/+0x40/+0x44/+0x1048 and bytes +0x104c/+0x104d, creates two unnamed auto-reset events at +0x28/+0x2c, and calls _beginthreadex with security 0, stack size 0, entry token 0x0048dc50, this, flags 0 and &thread_id. It stores the returned handle at +0x8 before checking only UINT32_MAX; otherwise it maps priority mode 0 to -1, 2 to +1, and all other values to 0, calls SetThreadPriority and ignores its result. Event creation failures are stored unchecked and the routine always returns this. The large +0x48..+0x1047 region is deliberately left untouched. Vtable slot +4 is the accepted worker-start routine 0x0048dbc0, consistent with this being an inlined constructor/start path distinct from that separate method.",
+  "targets": ["worker-thread-create-b"],
+  "references": ["worker-thread-create-b"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Freestanding GCC i386 harness at the fixed flags. 2304 deterministic cases crossed four initial byte patterns, critical-section callback returns 0/1, three event-return pairs including UINT32_MAX, thread handles 0/1/0x80000000/UINT32_MAX, six callback-written priority modes, written/untouched thread IDs and two priority return values. Each case runs both original_worker_thread_create_b and WorkerThreadCreateB::initialize over byte-identical fixtures and checks exact critical-section and CreateEventA arguments, event order and values, _beginthreadex security/stack/entry/this/flags/thread-ID-pointer arguments, priority mapping read after the begin callback, priority-call suppression only for UINT32_MAX, returned-this identity, complete object and guard-tail byte images, and all untouched bytes. A test-owned 4096-byte .oracle_iat is placed at 0x92D000 and binds only InitializeCriticalSectionAndSpinCount (+0x7c), SetThreadPriority (+0xd8), CreateEventA (+0x114) and _beginthreadex (+0x37c); the accepted reference is linked at 0x5a1850. Local assembly/link and 2304 direct original comparisons pass. If the fixture is not mapped at the fixed address the harness runs the recovered model cases only and prints an explicit LIMIT instead of calling an invalid original.",
+  "known_limits": [
+    "High-level unmatched source only; no matching-source, whole-executable or all-input equivalence claim.",
+    "Controlled callbacks model the audited import contracts. They do not implement Windows critical sections, events, CRT thread creation, scheduling or the worker body at 0x48dc50.",
+    "The object layout is partial through +0x104d. The +0x48..+0x1047 region is intentionally untouched by this routine, and the meanings of +0x30, +0x34, +0x38, +0x3c, +0x40, +0x44, +0x1048, +0x104c and +0x104d beyond their initialized values are unresolved; trailing padding has no recovered semantics.",
+    "Only the exact UINT32_MAX handle sentinel suppresses the priority call. A zero handle is treated as success and receives a SetThreadPriority call, matching the original.",
+    "Direct original execution requires the fixed .oracle_iat mapping at 0x92D000. Without it the harness reports reduced coverage and exercises only the recovered model rather than an invalid oracle call.",
+    "No SEH, Windows exception unwinding or FS registration is used by this routine; exceptional callbacks and real concurrent thread execution are untested.",
+    "The recovered ABI is x86 thiscall and the external vtable/entry addresses are original-image tokens. A Linux port must supply equivalent services and its own thread entry."
+  ]
+}

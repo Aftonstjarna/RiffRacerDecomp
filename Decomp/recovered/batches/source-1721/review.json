@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The implementation follows the reference control flow, field writes, calling conventions, import arguments, sentinel handling, and priority mapping. The submitted validation reports model-only coverage, but an independent fixed-address build ran 2,304 direct comparisons against the accepted reference routine and passed. The cases cover failure values, priority modes, callback effects, complete object images, and guard bytes. This sampled result does not establish all-input equivalence or validate real Windows concurrency and exception behavior."
+}
