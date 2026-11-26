@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched high-level recovery with zero matching-source byte credit.",
+  "reason": "The implementation’s 32-bit header layout, thiscall entry points, allocation and deletion order, signed element-count arithmetic, growth control flow, and error paths agree with the reference assembly on inspection. The tests call the original for no-growth cases and include conditional broader differential cases; recovered-only model checks cover additional behavior. An independent command inspected the submitted files and reference assembly. The validation is sampled, the broader original comparisons depend on a mapped helper fixture, and CRT exception behavior remains untested; these limitations are disclosed. No all-input equivalence or exact matching is established."
+}

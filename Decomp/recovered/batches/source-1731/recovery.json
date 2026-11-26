@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Request-resource vector reallocation and spare growth",
+  "summary": "Recover the 290-byte Game.exe extent at 0x52c880: the thiscall reallocator for a vector of 40-byte request-resource records and the adjacent count==1 spare-capacity helper at 0x52c910. The reallocator treats a zero capacity as a null destination without calling operator new, rejects capacities above 0x0666666 through std::_Xbad_alloc, otherwise allocates capacity*40 bytes and routes a null result to the same nonreturning import. It unconditionally forwards the complete old [begin,end) range to the 0x52c9b0 40-byte range-copy helper, recomputes the old size as signed (end-begin)/40, releases the old block through operator delete only when begin is nonzero, then stores begin, capacity_end and end with 32-bit wrapping arithmetic. The spare helper computes signed spare=(capacity_end-end)/40, returns when its unsigned value is at least one, and otherwise grows to max(capacity+capacity/2,size+1), clamping on the max_size arithmetic-overflow path; its length-error branch is retained but unreachable for a 32-bit signed division. The old capacity_end is never read by the reallocator. The two routines are modeled as genuine i386 thiscall members; allocation, deletion, error and range-copy operations remain explicit integration dependencies.",
+  "targets": [
+    "request-resource-vector-reallocate"
+  ],
+  "references": [
+    "request-resource-vector-reallocate"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 fixed-flag differential harness. The accepted 290-byte reference is linked at 0x52c880, so its second entry at 0x52c910 is called directly for safe no-growth comparisons; the weak local_range_copy_marker/0x52c9b0 helper and a 4096-byte .oracle_iat at 0x92d000 enable full local execution of the reallocator with operator new, operator delete, _Xbad_alloc and _Xlength_error bound only at the slots used; the local range-copy fixture reproduces the accepted record40-range-copy helper behavior at 0x52c9b0. Direct original/recovered comparisons cover no-growth spare edges (positive, negative, wrapped and non-multiple-of-40 differences), reallocation capacities 0, 1, 2, 3 and larger, old live sizes 0 through 4, zero/short/slack/wrapped capacity_end fields, zero-capacity deletion and dangling-end states, allocation failure, over-capacity fall-through, shrink requests, helper argument identity, complete header and guard words, storage bytes, allocator arena bytes, and ordered import events. Recovered-only model checks independently verify the growth formula, required-capacity clamp, the signed element-count arithmetic, allocation byte request, delete-only-when-begin-nonzero rule, and the zero-capacity dangling end. FS head restoration is checked after every original and recovered call. The range-copy helper is a controlled dependency double in the recovered path; no OS/CRT exception behavior is implied.",
+  "known_limits": [
+    "The 0x52c9b0 40-byte range-copy helper is outside the assigned extent and remains an integration dependency. Full direct original execution needs executable test code at 0x52c9b0; the local harness supplied a semantically equivalent copy of the accepted record40-range-copy helper, but the trusted stage only runs the no-growth original comparisons unless that address is mapped.",
+    "operator new, operator delete, std::_Xbad_alloc and std::_Xlength_error are controlled callbacks, not CRT or OS implementations. The original error imports do not return; tests may let the bad-allocation double return only to compare the instruction fall-through. Real exception dispatch and unwinding are untested.",
+    "The length-error branch is unreachable for any 32-bit header because signed (end-begin)/40 is at most 0x03333333, below 0x0666666. It is retained for source fidelity but not executed.",
+    "Live ranges must be valid multiples of 40 bytes and begin must not exceed end for the range-copy helper to terminate. Null destinations with more than one old element reproduce the original helper hazard of writing to addresses 40, 80, ...; such calls are deliberately not executed.",
+    "A shrink request makes the original copy the complete old live range into a smaller allocation. The test arena can contain those identical writes, but a real allocator would be corrupted; normal vector growth only requests larger capacities.",
+    "All address fields are 32-bit and intentionally wrap like the original. The source is not a 64-bit-ready container.",
+    "Native MSVC 2013 O1, O2 and O2 /Oy- compilation is expected but no matching-byte or whole-executable claim is made."
+  ]
+}
