@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource-name handle constructor",
+  "summary": "Readable C++ reconstruction of the original thiscall constructor at VA 0x418010. It initializes the four-byte handle to -1, normalizes a nonempty name, looks it up, inserts on every negative lookup result, stores the resulting handle, sign-extends the manager int16 map entry, increments the matching 8-byte record's dword reference count at +4, and releases a heap-form temporary string after the increment. The original SEH/cookie mechanics and the larger normalize/lookup/insert/manager helpers are explicit dependencies rather than expanded recovery scope. Null and empty paths are differentially checked against the accepted original reference; nonempty behavior is checked through the documented dependency interfaces, an independent deterministic specification model, and side-effect/guard comparisons.",
+  "targets": [
+    "worker-resource-name-handle-construct"
+  ],
+  "references": [
+    "worker-resource-name-handle-construct",
+    "resource-name-normalize",
+    "resource-name-insert",
+    "worker-resource-singleton-58-f8-get",
+    "cookie-check",
+    "operator-delete-import"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "The test installs a test-owned Windows FS:[0] backing store and a 4-byte .oracle_cookie fixture, requires test_install_fs to succeed, and verifies head restoration after original and recovered calls. Null, empty, and zero-first-byte names are compared directly with original_worker_resource_name_handle_construct: returned this, handle -1, untouched guard words, no dependency calls, and unchanged manager state. Nonempty cases exercise lookup hits (handles 0, 1, 7 and 0x7fff), lookup misses, negative lookup and insertion results, a signed int16 map slot of -1 addressing record[-1], a full-width handle of 0x1234, exact +4 reference-count increments, untouched pool offsets/neighbors/manager fields, SSO versus capacity-16 heap c_str selection, and release-callback ordering and pointer identity after the count update. One thousand deterministic randomized cases are compared against a separate specification model; the final run also checks that FS backing remained intact.",
+  "known_limits": [
+    "The accepted reference registry contains no block for the resource-name lookup at VA 0x419ec0, which every nonempty original call reaches. Nonempty differential execution against original_worker_resource_name_handle_construct is therefore not possible under the supplied registry; those paths use a documented test-owned lookup/normalize/insert/manager contract and an independent deterministic model.",
+    "The original insertion helper depends on unaccepted resource-vector growth code at VA 0x41c300 and related pool/vector internals; those routines are not reimplemented or claimed by this recovery.",
+    "The original normalizer consults the manager singleton at global 0xc0d3f8 and its embedded separator/case flags; non-default manager flag states are not exercised.",
+    "The original SEH frame registration, stack-cookie check and operator-delete IAT binding at 0x92d4b0 are represented by the FS fixture and dependency callbacks. Throwing paths, allocation failure, invalid manager/vector state and concurrent mutation are untested.",
+    "Only null and empty paths are compared directly with the original reference. Nonempty normalized/lookup/insert/cleanup behavior is validated against the dependency contract and specification model, not against the missing original lookup implementation.",
+    "The manager singleton returns a wrapper W; the original constructor accesses manager fields at W+4 and W+0x28. The recovered struct models the manager base M at offsets 0x00 and 0x24, but the wrapper prefix and all unreferenced manager fields remain unresolved.",
+    "This is high-level unmatched source. No instruction, calling-convention byte match or whole-executable equivalence is claimed, and the original SEH/cookie epilogue is not reproduced."
+  ]
+}
