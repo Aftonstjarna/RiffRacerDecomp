@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched C++ recovery of item-set-scale, with zero matching-source byte credit.",
+  "reason": "The source follows the reference control flow, observed 32-bit layouts, attachment updates, dirty flag behavior, and callback ordering. The differential test calls the original reference routine and compares complete fixtures, callback events, and MXCSR flags across meaningful edge cases. An independent countercheck confirmed that the assembled reference equals the 236 bytes in Game.exe and that submitted source hashes match validation.json. The reported testing is sampled and does not establish all-input equivalence; compiler-dependent NaN payload behavior and other stated limitations remain."
+}

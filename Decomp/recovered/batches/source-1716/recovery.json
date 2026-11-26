@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Item scale propagation",
+  "summary": "Readable C++ reconstruction of Game.exe VA 0x00448a10 (RVA 0x00048a10), 236 bytes, ending in RET 4. The original is a thiscall member: ECX is the item and the single stack argument is a pointer to two consecutive floats. It stores that pair at item+0xAC/+0xB0 (reading the first value and storing it before reading the second, then loading record_begin before storing the second), walks the vector of 0x14-byte records at item+0x184..+0x188, and for each non-null attachment computes (factor_x * (base_x * scale_x), factor_y * (base_y * scale_y)) from item+0xC4/+0xC8 and item+0xE4/+0xE8. When either prior attachment float at +0x70/+0x74 differs, including unordered/NaN comparisons, it ORs bit 3 into attachment+0x170; both new floats are then written at +0x70/+0x74 even when the dirty bit is set. Afterwards it invokes vtable slot 0x74 on the item and then on every pointer in item+0x178..+0x17C; child_begin is read once after the self callback while child_end is re-read after every callback. The method is vtable slot 0x24 (index 9) in the observed tables at 0x9f9c44 and 0xba5740; virtual callers at 0x448a5d/0x448ac6 pass &item+0xAC (an aliasing case) and direct caller 0x450d7b passes an external pair. Slot 0x74 resolves to 0x449130, which is outside this target and is represented by controlled callbacks in tests. The accepted reference assembly span was independently assembled and matched byte-for-byte against the 236 original bytes.",
+  "targets": [
+    "item-set-scale"
+  ],
+  "references": [
+    "item-set-scale"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 test installs test-owned FS:[0] backing (requires test_install_fs to return zero and verifies the head after every original and recovered call), then runs original_item_set_scale and ScaleItem::set_scale on byte-identical full fixtures. 4530 differential comparisons cover empty null/non-null ranges; one, multiple, null-hole, duplicate and aliased 0x14-byte records; 0..8 child callbacks with begin/end mutation during callbacks; argument pointers aliasing item+0xAC, +0xB0, +0xC4 and +0x184; signed zeros; NaN and signaling-NaN payloads; 16 MXCSR rounding/FTZ/DAZ control variants; a 20x20 float-bit-pattern matrix (zeros, subnormals, normals, infinities, quiet/signaling NaNs); and 4096 deterministic randomized fixtures. Each comparison checks the complete fixture byte image (untouched fields and guard tails included), ordered callback this/sequence, cumulative MXCSR exception flags, and direct assertions for stored input scale, propagated attachment results and dirty-bit OR behavior. Test-owned vtable callbacks exercise the ECX thiscall shape and side-effect capture.",
+  "known_limits": [
+    "High-level unmatched source only; no byte-matching, whole-executable or all-input equivalence claim. Native MSVC 2013 O1, O2 and O2 /Oy- source compilation was checked, but optimized MSVC output is not byte-identical and may reassociate commutative float multiplies, so NaN-payload propagation there is not claimed.",
+    "Field names base_x/base_y and factor_x/factor_y are descriptive, not recovered original identifiers. Complete class identities and sizes of the item, attachment and child objects are unresolved; the header models only observed offsets through +0x188 (item), +0x18F (attachment) and the 0x14 record prefix.",
+    "The slot 0x74 implementation at VA 0x449130 and all self/child callback effects are outside this recovery scope. Tests substitute controlled callbacks and make no claim about that method's game behavior.",
+    "Malformed or reversed record/child ranges, null child entries, objects overlapping the item, invalid attachment pointers, callback exceptions, unwinding and real rendering are untested. The original has no null walk checks and such inputs would fault or invoke undefined behavior.",
+    "Concurrent mutation is untested. The original's OR of bit 3 at attachment+0x170 is a memory read-modify-write; the recovered C++ source does not add atomicity.",
+    "Exact NaN-payload equality relies on the fixed GCC i386 -O0 build, where named locals keep the original left operand as the SSE destination. C++ does not guarantee NaN payload propagation order, so other compilers or optimization levels may differ."
+  ]
+}
