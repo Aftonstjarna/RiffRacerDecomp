@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The source’s allocation guards, helper calls, signed size calculation, destruction order, and header updates agree with the reference instructions. The differential test calls the original routine and compares header fields, storage, allocator arena, text fixtures, and ordered import events across meaningful growth, shrink, empty, and zero-capacity cases. Independent SHA-256 checks matched the validation manifest. Failure paths and unsafe malformed ranges remain untested as disclosed; sampled validation does not establish all-input equivalence."
+}
