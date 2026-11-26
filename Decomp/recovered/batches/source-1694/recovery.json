@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "UI item text setter and byte-oriented narrow cache",
+  "summary": "Recovered Game.exe RVA 0x50930 (VA 0x450930..0x4509D0) as a genuine thiscall member: ECX is the item, [EBP+8] is a NUL-terminated UTF-16 string, and RET 4 removes the one pointer argument with a void result. It forwards the text, the primary/alternate visual pointers at +0x1C4/+0x1C8, the two-float position at +0x28, the alignment values at +0x1D0/+0x1D4 and the four scalars at +0x1D8/+0x1DC/+0x1E0/+0x1DE to the font layout member at 0x455520, copies the two returned floats to +0x30/+0x34, then assigns to the narrow string at +0x194 using a byte-oriented strlen over the UTF-16 pointer. The byte scan is original behavior: an ASCII first code unit contributes one byte and U+0100 contributes zero. Caller 0x4508E9 independently confirms that a selected UTF-16 string is passed and that the same byte-strlen idiom fills the separate narrow cache at +0x1AC. The +0x1DC argument is forwarded but never read in the inspected 0x455520..0x45644D body. The 0x455520 layout routine remains unrecovered and is not expanded into. A test-only double using the exact original ECX/stack/RET 0x2C ABI is placed in .oracle_genvis so the original setter can be executed and compared; runners that do not map that section at 0x455520 get an explicit reduced-coverage result. The inferred eight-byte alignment of the returned extent pair reproduces the original AND ESP,-8 frame. MSVC 18.00.40629 /O2 compiles the source to a close but non-identical 161-byte function versus the original 160 bytes; no matching-source or whole-game claim is made.",
+  "targets": [
+    "ui-item-text-setter"
+  ],
+  "references": [
+    "ui-item-text-setter",
+    "narrow-assign-range",
+    "memcpy-import"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 differential harness. Sixteen UTF-16 text shapes cover empty, ASCII, U+0100 with a zero low byte, high-byte-zero code units, odd/even byte lengths 1,2,3,15,16,17,62,63, embedded U+0000 and 0xFFFF. Per shape, up to six applicable storage/length configurations give 73 configurations total: inline capacity 15 and heap capacities 16,17,18,31,32,62,63, with varied old lengths and patterned old contents. Each configuration runs 24 setting variants covering H/V alignment {0,1,2,3,-1,0x7FFFFFFF}, float bit patterns {+0,-0,1.0,-2.5,quiet NaN,Inf} for the three float positions and the two returned extents, and byte values {0,1,0x7F,0x80,0xFF}, for 1,752 recovered/original cases. The recovered member and the exact original at 0x450930 are both executed with a controlled layout double mapped at 0x455520 using the original ECX=font, stack={sret,text,primary,alternate,position,hAlign,vAlign,f1,b1,f2,b2} and RET 0x2C ABI. A shared recorder checks the font ECX, text pointer, both visual pointers, item+0x28 position contents, alignment, all four scalar bits, and that the double's two returned floats become +0x30/+0x34. Both sides use the accepted original range assignment at 0x416520 end to end through the accepted memcpy-import thunk at 0x8F8D66 and a 4-byte .test_iat callback. Full guarded item bytes, inline and heap backing plus guards, capacity, length, copied bytes, terminator, the untouched second string at +0x1AC, text-buffer immutability and all other fields are compared against independent expectations. The recovered adapter also requires the layout call and extent publication to finish before the narrow assignment. FS head restoration is checked after every original call. Locally linked references were independently byte-compared with the immutable original (160, 247 and 6 bytes, all equal). The mapped build passes all 1,752 original comparisons; the build without .oracle_genvis at 0x455520 passes recovered/expected checks and prints the reduced-coverage limit. impl.cpp compiles with GCC C++11/C++17 and with supplied MSVC at O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The layout member at 0x455520 is not recovered. The test double supplies only the eight-byte return and records its arguments; real glyph lookup, atlas work, visual mutation, reference counting, allocation, SEH and exception behavior remain unvalidated.",
+    "The original setter can only run end to end when a runner maps .oracle_genvis at 0x455520. The harness checks that address and never calls the original without it; an unmapped run reports reduced coverage instead of claiming the differential.",
+    "Input must be a readable, NUL-terminated UTF-16 buffer. Null text, unterminated input, invalid pointers, aliasing of the text pointer into the narrow-string storage, and byte counts larger than capacity (growth at 0x416890) are not executed.",
+    "The byte-oriented strlen and the one-byte-per-ASCII-code-unit cache contents are preserved original behavior, not a proposed text conversion or intentional fix. The second cache at +0x1AC is not written by this setter.",
+    "Field names and meanings beyond the observed offsets are inferred. UiItemText is a prefix view, the complete original object size is unknown, and the purpose of the forwarded +0x1DC byte is unresolved because the inspected 0x455520 body never reads that argument.",
+    "GCC's i386 thiscall plus structure-return convention differs from the original MSVC convention: GCC places the hidden return pointer in ECX and moves the font/this to the stack. The test therefore uses separate doubles for each side. A native port must bind the dependency with the original MSVC ABI, which the supplied MSVC build does.",
+    "MSVC O1, O2 and O2 /Oy- compile successfully, but the O2 fragment is close, not byte-identical, to the original. No matching-byte or whole-game completion claim is made.",
+    "FS support covers normal-path registration only. Windows exception dispatch, unwinding, TEB services, throwing paths and allocator failure remain unavailable or untested.",
+    "The test's controlled memcpy callback validates ordinary copy semantics, not CRT internals, and no 32-bit C/C++ runtime library is used."
+  ]
+}

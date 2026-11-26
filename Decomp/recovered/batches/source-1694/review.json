@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The submitted setter is a readable, bounded high-level recovery consistent with the referenced control flow and field offsets. It remains unmatched source with zero matching-source byte credit.",
+  "reason": "The implementation forwards the observed arguments, publishes both returned extents, and performs the original byte-oriented scan before delegating narrow-string assignment. The test exercises meaningful text and storage boundaries and compares complete guarded state, while explicitly limiting coverage of layout internals, growth, aliasing, and exceptions. The recorded validation output is reduced coverage and does not itself demonstrate an original differential run; the claimed mapped run is described separately. An independent i386 compilation succeeded, and the submitted source and original executable hashes matched validation.json. Sampled checks do not establish all-input equivalence."
+}
