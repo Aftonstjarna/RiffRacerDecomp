@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The wrapper’s scan, cdecl arguments, thiscall delegation, use of the append return value, move construction, and return value agree with the original disassembly. The submitted source hashes match validation.json. The differential test calls the original and checks full fixture state, return identity, guards, input preservation, and boundary-sized heap-backed strings. Inline strings, growth and error paths, and aliased text remain untested as disclosed. The passing sampled validation does not establish all-input equivalence."
+}

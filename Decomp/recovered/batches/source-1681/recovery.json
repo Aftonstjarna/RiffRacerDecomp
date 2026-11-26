@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Narrow string append-C-string move helper",
+  "summary": "Recovered Game.exe 0x4b2f50 as a cdecl helper that measures a NUL-terminated input text, calls the existing narrow-string range append at 0x442170 with the source string as ECX and the measured byte count, move-constructs the append result into the output object through 0x416af0, and returns the output pointer. The wrapper itself touches no string fields. Direct Game.exe disassembly confirms the scan precedes delegation, empty text yields count zero, the append return value (not the source argument) feeds move construction, and the source is consumed. Callers use the returned output as a temporary string for further moves or comparisons.",
+  "targets": [
+    "narrow-string-assign-cstr"
+  ],
+  "references": [
+    "narrow-string-assign-cstr",
+    "narrow-append-range",
+    "narrow-move-construct",
+    "narrow-prepare-capacity",
+    "narrow-append-substring",
+    "memcpy-import"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "A trusted-boundary differential harness compares the recovered helper against original_narrow_string_assign_cstr on identical fixtures. Each of 187 cases uses a heap-backed source string (capacities 16, 17, 31 and 255; lengths 0..32) and text with a first NUL at counts 0..255, including high-bit bytes and nonzero tails after the terminator. For every case the harness runs the recovered helper, checks return identity, expected output heap ownership, length = source length + count, unchanged capacity, prefix and appended bytes, NUL termination, moved-from source state (length 0, capacity 15, zeroed storage word), untouched output/source inline tails, untouched heap tail, guard words and unchanged input text, then resets the same fixture and runs the original routine and requires byte-identical full-fixture state plus FS head restoration. The append path uses the trusted 4-byte .test_iat memcpy callback at 0x92d494. All inputs avoid capacity growth so no allocator or exception import is reached.",
+  "known_limits": [
+    "Inline source strings with capacity below 16 are untested: move construction would then enter the original memmove IAT at 0x92d4a4, for which this task provides no trusted binding. Heap-backed capacities 16 and above are covered.",
+    "Capacity-growth, allocation, free, length-error and out-of-range imports are external dependencies and are not exercised; test inputs always fit the existing source capacity.",
+    "Text pointers aliasing the source string are not exercised, so the 0x4420b0 self/subrange append branch and its mutation semantics remain unvalidated.",
+    "Null and unterminated text are invalid in the original and are not given artificial handling or bounded scanning.",
+    "The target and its helpers do not use Windows exception registration on the tested path; only normal-path FS head preservation is checked.",
+    "This is readable high-level unmatched source, not a compiler-built byte match; Windows code-generation parity is not claimed."
+  ]
+}
