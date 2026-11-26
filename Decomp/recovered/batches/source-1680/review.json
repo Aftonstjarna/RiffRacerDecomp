@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as an unmatched high-level recovery of the HTTP connection reset routine, with zero matching-source byte credit.",
+  "reason": "The source’s field offsets, store widths and order, and thiscall declaration agree with the reference assembly. An independent disassembly of the 42 bytes extracted from Game.exe confirmed the reference instructions and fragment hash. The differential test calls the original oracle and compares the complete backing storage across edge and randomized inputs, including all written fields and surrounding bytes. The stated limitations, including the original EAX residue and partial object view, are disclosed. The validation is sampled and does not establish all-input equivalence or source-level byte matching."
+}

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "HTTP connection state reset",
+  "summary": "Recovered the 42-byte thiscall routine at Game.exe VA 0x5c1060 (RVA 0x1c1060, file offset 0x1c0460) as HttpConnection::reset(uint32_t). It empties the input/response buffer at +0xc0..+0xc8 by copying the begin pointer to the cursor at +0xc4, sets the one-byte flag at +0xd0 to 1, stores the caller-supplied dword at +0xd4, and clears the state word at +0x64. It makes no calls, dereferences no pointer members, allocates/frees nothing, and touches no FS/TLS state. Callers in http_response_parse (VA 0x5c1efa and 0x5c206f, the latter using a vtable-slot +0x38 result) and the parser's own inline equivalent stores corroborate the field roles; original member names remain unresolved. Instructions were verified against the original PE bytes and the accepted assembly reference. A local pinned MSVC 18.00.40629 /O2 /Oy- build of impl.cpp reproduced the original 42 bytes exactly (same SHA-256 as the accepted reference fragment), while /O1 and /O2 differ; this local observation is not a trusted certification and the classification stays high_level_unmatched.",
+  "targets": [
+    "http-connection-reset"
+  ],
+  "references": [
+    "http-connection-reset"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "GCC i386 differential harness against the accepted original_http_connection_reset oracle. 581 calls compare complete 0x400-byte backing stores containing a 0xd8-byte object view at offset 0x40 plus leading/trailing guards: two all-zero/all-ones edges, 64 value/begin/cursor/capacity combinations (equal, reordered, high-bit, -1 and wrap-adjacent words), three uniform-0x5A backings, and 512 deterministic pseudorandom field/value cases. Assertions require the cursor to become the pre-call begin, the byte flag to become exactly 1, the recorded value to equal the argument, the state word to become 0, begin and capacity to be preserved, and every byte outside +0x64..0x68, +0xc4..0xc8, +0xd0 and +0xd4..0xd8 to match a pre-call snapshot. The MSVC2013 implementation is also compiled at O1, O2 and O2 /Oy- by the trusted stage; that is a compile check, not behavioral or matching credit.",
+  "known_limits": [
+    "Original member names and the precise semantics of +0x64, +0xd0 and +0xd4 remain unresolved; names are offset-based and inferred from the response-parser caller.",
+    "The original returns with EAX still holding the argument (the residue of the argument load); no inspected caller consumes it, and the void member declaration intentionally does not expose that scratch-register residue.",
+    "HttpConnection is only a partial view ending at +0xd8; the real object has further fields (for example +0xd8 in the parser), so reset must not be called on null, short or otherwise invalid storage.",
+    "Pathological overlap between the object and the caller's stack argument slot, unmapped this values, concurrent mutation and exception/nonlocal-exit paths are untested.",
+    "No live network, socket, allocation or response-parsing behavior is exercised; only the isolated state reset is validated.",
+    "A local MSVC 18.00.40629 /O2 /Oy- compilation of this source emitted exactly the original 42 bytes, but that reproduction is recorded as local evidence only; no trusted byte certification or matching credit is claimed."
+  ]
+}
