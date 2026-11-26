@@ -3,7 +3,8 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"http-connection-reset",0x1c1060,42},
+  return {NativeBlock{"http-response-string-assign",0x1a07d0,74},
+                     NativeBlock{"http-connection-reset",0x1c1060,42},
                      NativeBlock{"graphics-pointer-vector-allocate",0x9c900,284},
                      NativeBlock{"request-resource-vector-reallocate",0x12c880,290},
                      NativeBlock{"resource-pointer-vector-reallocate",0x1c3a0,203},

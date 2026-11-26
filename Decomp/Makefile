@@ -9127,3 +9127,16 @@ test-cycle-http-connection-reset: $(OUT)/reriff-match $(OUT)/http_connection_res
 
 test-recovered: test-cycle-http-connection-reset
 .PHONY: test-cycle-http-connection-reset
+
+# Reviewed symbolic reference: http-response-string-assign (assembly evidence only).
+$(OUT)/http_response_string_assign.bin: native/http_response_string_assign.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/http_response_string_assign.o
+	ld -m elf_i386 -Ttext=0x5a07d0 -e original_http_response_string_assign $(OUT)/http_response_string_assign.o -o $(OUT)/http_response_string_assign.elf
+	objcopy -O binary --only-section=.text $(OUT)/http_response_string_assign.elf $@
+
+test-cycle-http-response-string-assign: $(OUT)/reriff-match $(OUT)/http_response_string_assign.bin
+	$(OUT)/reriff-match native-check "$(GAME)" http-response-string-assign $(OUT)/http_response_string_assign.bin $(OUT)/http-response-string-assign-comparison.json
+
+test-recovered: test-cycle-http-response-string-assign
+.PHONY: test-cycle-http-response-string-assign
