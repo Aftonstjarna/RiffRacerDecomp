@@ -9088,3 +9088,16 @@ test-cycle-resource-pointer-vector-reallocate: $(OUT)/reriff-match $(OUT)/resour
 
 test-recovered: test-cycle-resource-pointer-vector-reallocate
 .PHONY: test-cycle-resource-pointer-vector-reallocate
+
+# Reviewed symbolic reference: request-resource-vector-reallocate (assembly evidence only).
+$(OUT)/request_resource_vector_reallocate.bin: native/request_resource_vector_reallocate.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/request_resource_vector_reallocate.o
+	ld -m elf_i386 -Ttext=0x52c880 -e original_request_resource_vector_reallocate $(OUT)/request_resource_vector_reallocate.o -o $(OUT)/request_resource_vector_reallocate.elf
+	objcopy -O binary --only-section=.text $(OUT)/request_resource_vector_reallocate.elf $@
+
+test-cycle-request-resource-vector-reallocate: $(OUT)/reriff-match $(OUT)/request_resource_vector_reallocate.bin
+	$(OUT)/reriff-match native-check "$(GAME)" request-resource-vector-reallocate $(OUT)/request_resource_vector_reallocate.bin $(OUT)/request-resource-vector-reallocate-comparison.json
+
+test-recovered: test-cycle-request-resource-vector-reallocate
+.PHONY: test-cycle-request-resource-vector-reallocate
