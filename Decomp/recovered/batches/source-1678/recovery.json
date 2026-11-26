@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Typed JSON string accessor",
+  "summary": "Recovered Game.exe VA 0x5d0e90..0x5d0eb4 (RVA 0x1d0e90, 36 bytes) as a genuine 32-bit thiscall member with one caller-cleaned stack argument and RET 4. It pushes its path argument, calls the out-of-scope JSON lookup at 0x5d0d00 while leaving the incoming ECX (this) untouched for that callee, then returns the value's +4 payload only when the 32-bit tag at +0 is exactly 2. A null lookup result or every other tag returns the original empty C-string literal at 0x9998bc. The accessor performs no writes, does not dereference the returned payload, does not read the +8 string length, and does not validate the path or document. The JSON value layout is confirmed by the original parser at 0x5d1c37..0x5d1c73 (tag 2 at +0, malloc'd char pointer at +4, byte length at +8) and by the sibling numeric accessor at 0x5d0ec0 (tag 1, float at +4). No direct caller exists in executable disassembly; the routine is exposed through the JSON class's thiscall interface. MSVC2013 /O2 /Oy- compiles the recovered branch structure to the same 36-byte layout with only the lookup call and empty-string address relocations, but the empty string is not placed at 0x9998bc, so no byte-match or source-rebuild claim is made.",
+  "targets": [
+    "json-typed-accessor"
+  ],
+  "references": [
+    "json-typed-accessor"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 -O0 fixed-flag harness. Candidate checks cover null lookup and tag classes INT_MIN,-1,0,1,3,4,5,6,INT_MAX,0x40000000,-2147483647, tag 2 with null, empty, non-empty, non-NUL, low, high and original-sentinel payload pointers, empty/relative/slash-separated/null path pointers, exact lookup this/path/call-count forwarding, repeated-call idempotence, stable empty fallback, and bytewise unchanged document/value/string/guard storage. JsonDocument::find is a controlled thiscall double for the out-of-scope 0x5d0d00 lookup. A local full-oracle link places the accepted reference at 0x5d0e90, a test-only thiscall stub at 0x5d0d00 and a 0xe0000-byte .oracle_rdata at 0x92d000; it executes the same cases against original_json_typed_accessor and compares exact payload pointers, sentinel address 0x9998bc, lookup forwarding, repeated calls and untouched bytes. The exact local linker recipe is recorded in test.cpp. The ordinary trusted link, which does not place the stub at 0x5d0d00, reports that concrete limitation and still runs every candidate and independent expectation; the local full-oracle build passed.",
+  "known_limits": [
+    "The accepted 0x5d0e90 reference contains an absolute call to 0x5d0d00. No accepted reference block exists for 0x5d0d00, so an ordinary trusted link cannot execute the original target: the callee address is unmapped. The direct original-vs-candidate subset therefore requires the local fixed placements recorded in test.cpp (.oracle_lookup=0x5d0d00, .text.oracle=0x5d0e90, .oracle_rdata=0x92d000); without them the harness prints LIMIT and exercises the candidate and independent expectations only.",
+    "The recovered miss path returns a stable empty C string, matching the original's empty-string contents but not the original pointer identity 0x9998bc. A portable Linux port cannot return an address from the Windows image; tests compare the original address against the recovered fallback and verify both are empty.",
+    "The lookup at 0x5d0d00 and its JSON object/array traversal, std::string path construction, allocation, security cookie and SEH frame are dependency behavior and are neither recovered nor validated. The test double does not validate malformed paths, allocation failure, exceptions, unwinding or concurrent mutation.",
+    "The original class and method source names are unknown. JsonDocument, JsonValue, find and get_string are descriptive recovery names; the root pointer and tag/payload/length offsets are evidenced, not the complete original type names or ownership policy.",
+    "The original class instance may be larger than the modeled JsonDocument prefix; only the root pointer at +0 is evidenced and touched. The method names and const qualifiers are inferred from the read-only control flow, not recovered from symbols or a PDB.",
+    "The accessor does not validate the path, document or payload. Null document/root behavior belongs to the lookup; invalid pointers in the accessor's own tag/payload reads are not executed. A null path is only forwarded through the controlled stub and is not a claim about the original lookup's null-path behavior.",
+    "The 32-bit field layout is the original ABI. A 64-bit port must translate the JSON representation rather than reuse the +0/+4/+8 pointer offsets directly.",
+    "No matching-byte, source-rebuild or whole-executable equivalence is claimed. The MSVC structural shape is evidence of readable-source fidelity only; the fallback symbol address and the lookup binding are unresolved, and this recovery earns zero matching credit."
+  ]
+}

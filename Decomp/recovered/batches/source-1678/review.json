@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched source with zero matching-source byte credit.",
+  "reason": "The implementation follows the original accessor’s lookup, tag check, and payload return control flow. An independent fixed-address build ran the submitted edge cases against the original reference and passed, including forwarding and unchanged-storage checks. The trusted validation run itself skipped the original; the separate comparison uses a controlled lookup stub. The fallback pointer identity difference and out-of-scope lookup behavior are disclosed. These sampled checks do not establish all-input equivalence."
+}
