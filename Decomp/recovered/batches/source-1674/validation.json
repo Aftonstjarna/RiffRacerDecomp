@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "5a88762ffc7991922dbdda8de560293cc6a88158209f276dfec44e27a088a395",
+    "impl.hpp": "7e8807f70da07601f400b1929a2f64975ee172f78175afef6779599d052a7cad",
+    "test.cpp": "eddbeb29e60d9b12e91b9ec3285a31a4064536abbab18fbe001efcbe7352a47e"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 151,
+      "candidate_size": 151,
+      "candidate_sha256": "a5ddf88ce3777d78fe5a442002747e8673a2aa9adc2d48986dfeef40fe23f47f",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "a5ddf88ce3777d78fe5a442002747e8673a2aa9adc2d48986dfeef40fe23f47f",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "ui-sprite-set-handle-134",
+      "rva": 128992,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 151,
+      "candidate_size": 151,
+      "candidate_sha256": "c0dd12c42173fd6acdb6c0335a9d076a2bd02af95088705a967ef1735adc1ef6",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "c0dd12c42173fd6acdb6c0335a9d076a2bd02af95088705a967ef1735adc1ef6",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "ui-sprite-set-handle-138",
+      "rva": 129152,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 861,
+      "candidate_size": 861,
+      "candidate_sha256": "6ddb94e40684ec245b80bb54efd93c9617d5f8f24e35c73aa9b6a8a3bcdc3ee0",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "6ddb94e40684ec245b80bb54efd93c9617d5f8f24e35c73aa9b6a8a3bcdc3ee0",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "ui-item-set-as-menu-item",
+      "rva": 308528,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "76885b15b53c46b40d62ee6df1a637ea7ed06faa",
+  "test_output": "LIMIT: accepted setter comparison skipped (references/.oracle_rdata not mapped); per-slot and target model checks still ran\nOK: material slots, negative destinations, flags, reference accounting and target cases passed\n"
+}
