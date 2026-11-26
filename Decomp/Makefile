@@ -9101,3 +9101,16 @@ test-cycle-request-resource-vector-reallocate: $(OUT)/reriff-match $(OUT)/reques
 
 test-recovered: test-cycle-request-resource-vector-reallocate
 .PHONY: test-cycle-request-resource-vector-reallocate
+
+# Reviewed symbolic reference: graphics-pointer-vector-allocate (assembly evidence only).
+$(OUT)/graphics_pointer_vector_allocate.bin: native/graphics_pointer_vector_allocate.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/graphics_pointer_vector_allocate.o
+	ld -m elf_i386 -Ttext=0x49c900 -e original_graphics_pointer_vector_allocate $(OUT)/graphics_pointer_vector_allocate.o -o $(OUT)/graphics_pointer_vector_allocate.elf
+	objcopy -O binary --only-section=.text $(OUT)/graphics_pointer_vector_allocate.elf $@
+
+test-cycle-graphics-pointer-vector-allocate: $(OUT)/reriff-match $(OUT)/graphics_pointer_vector_allocate.bin
+	$(OUT)/reriff-match native-check "$(GAME)" graphics-pointer-vector-allocate $(OUT)/graphics_pointer_vector_allocate.bin $(OUT)/graphics-pointer-vector-allocate-comparison.json
+
+test-recovered: test-cycle-graphics-pointer-vector-allocate
+.PHONY: test-cycle-graphics-pointer-vector-allocate
