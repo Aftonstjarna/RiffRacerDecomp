@@ -3,7 +3,8 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"ui-item-set-as-menu-item",0x4b530,861},
+  return {NativeBlock{"resource-pointer-vector-reallocate",0x1c3a0,203},
+                     NativeBlock{"ui-item-set-as-menu-item",0x4b530,861},
                      NativeBlock{"archive-member-clone",0x8a260,125},
                      NativeBlock{"decode-worker-record-destroy",0xf8a90,792},
                      NativeBlock{"decode-worker-name-free",0xf87e0,681},

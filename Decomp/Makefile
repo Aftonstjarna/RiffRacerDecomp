@@ -9075,3 +9075,16 @@ test-cycle-ui-item-set-as-menu-item: $(OUT)/reriff-match $(OUT)/ui_item_set_as_m
 
 test-recovered: test-cycle-ui-item-set-as-menu-item
 .PHONY: test-cycle-ui-item-set-as-menu-item
+
+# Reviewed symbolic reference: resource-pointer-vector-reallocate (assembly evidence only).
+$(OUT)/resource_pointer_vector_reallocate.bin: native/resource_pointer_vector_reallocate.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_pointer_vector_reallocate.o
+	ld -m elf_i386 -Ttext=0x41c3a0 -e original_resource_pointer_vector_reallocate $(OUT)/resource_pointer_vector_reallocate.o -o $(OUT)/resource_pointer_vector_reallocate.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_pointer_vector_reallocate.elf $@
+
+test-cycle-resource-pointer-vector-reallocate: $(OUT)/reriff-match $(OUT)/resource_pointer_vector_reallocate.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-pointer-vector-reallocate $(OUT)/resource_pointer_vector_reallocate.bin $(OUT)/resource-pointer-vector-reallocate-comparison.json
+
+test-recovered: test-cycle-resource-pointer-vector-reallocate
+.PHONY: test-cycle-resource-pointer-vector-reallocate

@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 158629,
-  "remaining_bytes": 8476763,
-  "verified_percent": 1.836963510168386,
-  "registered_blocks": 741,
-  "exact_blocks": 741,
+  "verified_bytes": 158832,
+  "remaining_bytes": 8476560,
+  "verified_percent": 1.8393143009605122,
+  "registered_blocks": 742,
+  "exact_blocks": 742,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -344,6 +344,15 @@
       "byte_equal": true,
       "reference_sha256": "4e9738f47283873a3bcee69c4b4172b246963e0083e29abc2fd7dd437162e27b",
       "candidate_sha256": "4e9738f47283873a3bcee69c4b4172b246963e0083e29abc2fd7dd437162e27b"
+    },
+    {
+      "name": "resource-pointer-vector-reallocate",
+      "file_offset": 112544,
+      "size": 203,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "e936e78d406c0d8d1fad6d5ce3bc5e3ea016f9e660c92b84d522850bcb89153e",
+      "candidate_sha256": "e936e78d406c0d8d1fad6d5ce3bc5e3ea016f9e660c92b84d522850bcb89153e"
     },
     {
       "name": "u16-vector-ensure-spare",
