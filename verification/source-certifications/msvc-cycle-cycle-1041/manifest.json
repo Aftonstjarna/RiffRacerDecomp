@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1041",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "secondary-interface-offset-26c-get",
+      "stem": "cycle_secondary_interface_offset_26c_get",
+      "source": "Decomp/recovered/msvc/cycle_secondary_interface_offset_26c_get.cpp",
+      "sha256": "f505fafee57f7a938f4c38f9941b39c1ca519842954152f3db4fa3e3a864a008"
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1041",
+  "classification": "source_match_pending_review",
+  "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "original_size": 8635392,
+  "sections": [
+    {
+      "name": ".text",
+      "rva": 4096,
+      "size": 5421056,
+      "offset": 1024
+    },
+    {
+      "name": ".rdata",
+      "rva": 5427200,
+      "size": 2574848,
+      "offset": 5422080
+    },
+    {
+      "name": ".data",
+      "rva": 8003584,
+      "size": 160256,
+      "offset": 7996928
+    },
+    {
+      "name": "_RDATA",
+      "rva": 8450048,
+      "size": 2560,
+      "offset": 8157184
+    },
+    {
+      "name": ".rsrc",
+      "rva": 8454144,
+      "size": 274944,
+      "offset": 8159744
+    },
+    {
+      "name": ".reloc",
+      "rva": 8732672,
+      "size": 200704,
+      "offset": 8434688
+    }
+  ],
+  "source_commit": "a4c0ecd35734afe3c22ae0e3014ab48d0baf0d6b",
+  "manifest_sha256": "51a5838a2972db9fde9c23a755b2b6cf88e16cbb04bac80a9323f72e323278a6",
+  "compiler": "18.00.40629 for x86",
+  "profile": "O2-frame",
+  "flags": "/O2 /Oy- /GS- /GR- /EHsc /Zl /Gy /arch:SSE2 /fp:precise",
+  "independence": "wine-dual",
+  "isolated_toolchain_manifest": "663a537894a7ad9d0698931863c652acbd86406b07905f637c7dad96fcc69c41",
+  "checker_sha256": "e7e53c70b6abb7a78bc75c1fa1a546966b4dcfe3fad6ee4d4dbac92470ec7632",
+  "whole_executable_compared": false,
+  "certified_matching_credit": 0,
+  "functions": [
+    {
+      "scope": "secondary-interface-offset-26c-get",
+      "source": "Decomp/recovered/msvc/cycle_secondary_interface_offset_26c_get.cpp",
+      "source_sha256": "f505fafee57f7a938f4c38f9941b39c1ca519842954152f3db4fa3e3a864a008",
+      "rva": 323792,
+      "file_offset": 320720,
+      "size": 7,
+      "section": ".text",
+      "code_sha256": "b4523b275fb4411009e899da00cee20ded7bc68fc30f1cdb5223cbb8c8312ab7",
+      "primary_object_sha256": "53a448b89c58d0b9d3fcf6b89c230b17fddde2883b4adeaf7b2af251eb0f0409",
+      "independent_object_sha256": "16cb34eff7e3c988b3f61e2abfd6c2136d17fbe5c676193475cbbffd1da696da",
+      "independent_code_sha256": "b4523b275fb4411009e899da00cee20ded7bc68fc30f1cdb5223cbb8c8312ab7",
+      "comparison": {
+        "schema": 1,
+        "byte_equal": true,
+        "different_bytes": 0,
+        "original_size": 7,
+        "candidate_size": 7,
+        "candidate_sha256": "b4523b275fb4411009e899da00cee20ded7bc68fc30f1cdb5223cbb8c8312ab7",
+        "masked_bytes": 0,
+        "source_rebuild_verified": false,
+        "note": "Binary equality alone does not prove reconstruction from source.",
+        "difference_ranges": [],
+        "reference_fragment_sha256": "b4523b275fb4411009e899da00cee20ded7bc68fc30f1cdb5223cbb8c8312ab7",
+        "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+        "scope": "secondary-interface-offset-26c-get",
+        "rva": 323792,
+        "whole_executable_compared": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "17025b4c39f0fc03aa06f284dd731d3f17d10bc44d47eef13a39e528fa9cfd3a",
+  "behavior_sha256": "846425af3cf5add77f854f3e0af7ef59d6a652b536d8d1a654e9d4e61c3666f8",
+  "functions": [
+    {
+      "scope": "secondary-interface-offset-26c-get",
+      "source_sha256": "f505fafee57f7a938f4c38f9941b39c1ca519842954152f3db4fa3e3a864a008",
+      "approved": true,
+      "reason": "An independent MSVC 18.00.40629 x86 build produced a seven-byte code section identical to the verified original at 0x44f0d0. The member-function ABI passes this in ECX and returns the address at offset 0x26c in EAX. An independent run of the supplied test executed both the compiled section and bytes extracted from the original for 4,096 cases, checking returned offsets and untouched buffer state. The routine has no branches. The submitted receipt does not include its referenced build and executable artifacts, so those particular provenance claims were not independently verified; the rebuild and behavioral countercheck establish the candidate's result separately."
+    }
+  ],
+  "review_receipt_sha256": "8142bf05eb9404a952ad8f7fead5be0c6d7bb17b9883dcf57809cec63bee77bb",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}
