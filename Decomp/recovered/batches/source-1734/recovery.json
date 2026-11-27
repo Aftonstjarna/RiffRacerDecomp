@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource-manager record insertion",
+  "summary": "Readable C++ reconstruction of the original thiscall routine at VA 0x41BF60. It publishes a new record slot from the 16-bit live-record count, raises the signed 16-bit high-water field, grows the 8-byte record vector and the slot-to-handle int16 map when needed, copies the source descriptor's pool string and reference count unless the source address is the destination record itself, obtains a handle by popping the free-handle stack or by advancing the fresh-handle counter, publishes the handle-to-slot and slot-to-handle mappings, and returns the sign-extended handle. The four original helper calls at 0x41C3A0, 0x41C300, 0x426BE0 and 0x426A30 are explicit dependency interfaces rather than expanded recovery scope. Direct original comparisons cover the no-copy path, including free-stack pops, fresh handles, signed 16-bit high-water transitions, both maps, guard bytes and untouched fields; growth and pool-copy paths are checked against an independent expected-state specification using test doubles for the documented dependencies.",
+  "targets": [
+    "resource-manager-insert"
+  ],
+  "references": [
+    "resource-manager-insert",
+    "resource-manager-construct",
+    "resource-handle-remove",
+    "resource-pointer-vector-reallocate",
+    "pool-string-allocate",
+    "pool-slot-release"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "The freestanding GCC i386 test builds poisoned twin manager fixtures containing the four pointer vectors, 32K+ record/map backing storage, free-handle stack and guard bytes. Seven fixed and sixty-four deterministic randomized cases call both original_resource_manager_insert and the recovered ResourceManager::insert with the source argument equal to the destination record, so no unaccepted helper is reached. They compare the returned handle and the complete logical state: live/max 16-bit counters (including 0x7FFF to 0x8000 signed wrap), fresh-handle counter, free-stack end, handle-to-slot and slot-to-handle entries, record contents, vector capacities and all untouched/guard bytes. Cases cover fresh handles 0 and 63 with no resize, free-stack pops, nonzero destination pool offsets that must not be released, and high-water updates. Five additional recovered-only cases exercise dependency call order and effects for non-growth copy with and without an old allocation, record growth to round_up(slot+8,8) plus slot-map fill -1, fresh-handle map growth, and free-stack bypass of fresh-handle growth. These use test doubles and an independent expected fixture, not the missing original helpers.",
+  "known_limits": [
+    "The accepted registry has no block for the int16 vector-resize helper at VA 0x41C300, although the original insertion calls it whenever the record vector grows or a fresh handle needs a larger handle-to-slot map. That helper is therefore a declared dependency and its growth paths are not executed by the original reference comparison.",
+    "The original copy path also reads the shared pool base global at VA 0xBFCB38 and calls accepted pool helpers at 0x426BE0/0x426A30. No test fixture for 0xBFCB38 is provided for this target, so direct original comparisons cover only the source==destination path where the release/allocate block is skipped.",
+    "Growth, string-copy and pool-release effects are checked against test-owned dependency doubles and an independent expected-state model. They are not a byte-level or behavioral validation of the unregistered vector-resize helper or the real Windows pool allocator.",
+    "The nonreturning bounds/assert import at IAT 0x92D16C is represented by a noreturn test hook. Invalid slots, corrupted vector ranges, allocation failure and helper exceptions are outside the exercised normal path.",
+    "The 16-bit signed boundary at live_records == 0x7FFF is tested directly; negative slots, record counts above 0x7FFF requiring a larger allocation, and handle counters that wrap into negative signed values are not exercised.",
+    "This is high-level unmatched source. The original SEH/cookie mechanics are absent from this particular routine; no instruction-byte match, whole-executable equivalence or exact compiler reproduction is claimed."
+  ]
+}

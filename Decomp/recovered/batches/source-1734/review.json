@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched reconstruction with zero matching-source byte credit.",
+  "reason": "The implementation’s control flow, 32-bit layout, signed comparisons, bounds checks, helper arguments, and map updates agree with the inspected reference instructions. The submitted differential tests call the original and cover meaningful no-growth cases, including free handles and the signed high-water boundary, while comparing returned values and fixture state. Growth and pool-copy tests use doubles rather than the original helpers, as disclosed; sampled tests do not establish all-input equivalence. An independent i386 compilation of the submitted implementation succeeded, and the submitted source and original executable hashes matched validation.json."
+}
