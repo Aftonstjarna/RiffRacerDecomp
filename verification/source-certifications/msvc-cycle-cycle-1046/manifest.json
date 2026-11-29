@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1046",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "controller-indexed-float-get",
+      "stem": "cycle_controller_indexed_float_get",
+      "source": "Decomp/recovered/msvc/cycle_controller_indexed_float_get.cpp",
+      "sha256": "aba7a22a1669515d79d72af91cf49f81a96bee909886b31d30e952df7fd3029e"
+    }
+  ]
+}

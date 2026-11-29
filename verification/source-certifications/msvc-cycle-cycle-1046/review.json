@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "338a48f81340dbe3e0cd593ca573ae18889c826d53e4b3676f7932a5c9abc516",
+  "behavior_sha256": "a2089d1e5160289bf21af639dcf674b09541b86f269ddd86f5ed7c7fccfc0134",
+  "functions": [
+    {
+      "scope": "controller-indexed-float-get",
+      "source_sha256": "aba7a22a1669515d79d72af91cf49f81a96bee909886b31d30e952df7fd3029e",
+      "approved": true,
+      "reason": "The original executable hash and function boundary were verified. An independent pinned MSVC build with /O2 /Oy- /GS- produced a complete, relocation-free 14-byte code section identical to the original, including the thiscall argument handling, x87 return and callee stack cleanup. The submitted 512-case test was independently rebuilt and run against both the compiled section and bytes extracted from the original; it passed for both indices, varied float patterns and unchanged surrounding state. The routine has no internal branches. This establishes the sampled behavior and section match, not full-game equivalence; the source's stated index range remains a caller precondition."
+    }
+  ],
+  "review_receipt_sha256": "45d2e30b289f0641324afdf706cf5b2f243d854231e80f7f1acbea3fff37c6ee",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}
