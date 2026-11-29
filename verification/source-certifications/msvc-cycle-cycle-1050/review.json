@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "65234b5c1c741b7627c03968819d6665901a5bdcb0a07aac2b0002b4faa27d4e",
+  "behavior_sha256": "de32c69c6f3fe49cb0cc2e4e93e0c0bac9765be27ec07151f0c935a1bdf0736f",
+  "functions": [
+    {
+      "scope": "handle-record-flag10-present",
+      "source_sha256": "042c033103d2785102779499b12a68c1269fc0cec8c4df99d59ad9ace6baf2ba",
+      "approved": true,
+      "reason": "The readable C++ implements the original null-pointer and byte-at-offset-0x10 checks with the matching 32-bit thiscall ABI. An independent pinned-MSVC build produced a complete 18-byte code section identical to the verified original, with no code relocations. The submitted test passed 8,192 cases when independently linked to the freshly compiled section and bytes extracted from Game.exe, covering both pointer branches, every flag value, varied alignment, and unchanged surrounding state. The supplied validation summary does not include its underlying build report or executable; the approval rests on the independent rebuild and test, not that receipt."
+    }
+  ],
+  "review_receipt_sha256": "7e7c14dcf45c791c7dd65bc4acdb8c0a9de574095699586b3fa5fe2c6d03fd1e",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}

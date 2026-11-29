@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1050",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "handle-record-flag10-present",
+      "stem": "cycle_handle_record_flag10_present",
+      "source": "Decomp/recovered/msvc/cycle_handle_record_flag10_present.cpp",
+      "sha256": "042c033103d2785102779499b12a68c1269fc0cec8c4df99d59ad9ace6baf2ba"
+    }
+  ]
+}
