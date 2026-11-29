@@ -3,7 +3,9 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"controller-state-update",0xf8260,982},
+  return {NativeBlock{"resource-base-construct",0x53430,199},
+                     NativeBlock{"resource-object-construct",0x23b70,385},
+                     NativeBlock{"controller-state-update",0xf8260,982},
                      NativeBlock{"cloud-device-select",0x16ca20,58},
                      NativeBlock{"script-resource-load",0x53150,389},
                      NativeBlock{"viewport-add-content",0x57bb0,303},

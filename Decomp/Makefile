@@ -9218,3 +9218,29 @@ test-cycle-controller-state-update: $(OUT)/reriff-match $(OUT)/controller_state_
 
 test-recovered: test-cycle-controller-state-update
 .PHONY: test-cycle-controller-state-update
+
+# Reviewed cycle reference: resource-object-construct (assembly evidence only).
+$(OUT)/resource_object_construct.bin: native/resource_object_construct.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_object_construct.o
+	ld -m elf_i386 -Ttext=0x423b70 -e original_resource_object_construct $(OUT)/resource_object_construct.o -o $(OUT)/resource_object_construct.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_object_construct.elf $@
+
+test-cycle-resource-object-construct: $(OUT)/reriff-match $(OUT)/resource_object_construct.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-object-construct $(OUT)/resource_object_construct.bin $(OUT)/resource-object-construct-comparison.json
+
+test-recovered: test-cycle-resource-object-construct
+.PHONY: test-cycle-resource-object-construct
+
+# Reviewed cycle reference: resource-base-construct (assembly evidence only).
+$(OUT)/resource_base_construct.bin: native/resource_base_construct.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_base_construct.o
+	ld -m elf_i386 -Ttext=0x453430 -e original_resource_base_construct $(OUT)/resource_base_construct.o -o $(OUT)/resource_base_construct.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_base_construct.elf $@
+
+test-cycle-resource-base-construct: $(OUT)/reriff-match $(OUT)/resource_base_construct.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-base-construct $(OUT)/resource_base_construct.bin $(OUT)/resource-base-construct-comparison.json
+
+test-recovered: test-cycle-resource-base-construct
+.PHONY: test-cycle-resource-base-construct

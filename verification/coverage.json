@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 161558,
-  "remaining_bytes": 8473834,
-  "verified_percent": 1.8708820630262066,
-  "registered_blocks": 752,
-  "exact_blocks": 752,
+  "verified_bytes": 162142,
+  "remaining_bytes": 8473250,
+  "verified_percent": 1.8776449291473971,
+  "registered_blocks": 754,
+  "exact_blocks": 754,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -731,6 +731,15 @@
       "byte_equal": true,
       "reference_sha256": "fe1b334fca456d1396d37789ecee34dc93714d5efca4a107d40fda4b193d033e",
       "candidate_sha256": "fe1b334fca456d1396d37789ecee34dc93714d5efca4a107d40fda4b193d033e"
+    },
+    {
+      "name": "resource-object-construct",
+      "file_offset": 143216,
+      "size": 385,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "b2b862e10efc8acdaa5c3d88fe852bdbda2db171bcbd2cb00446fe188afd0204",
+      "candidate_sha256": "b2b862e10efc8acdaa5c3d88fe852bdbda2db171bcbd2cb00446fe188afd0204"
     },
     {
       "name": "worker-state-construct",
@@ -2153,6 +2162,15 @@
       "byte_equal": true,
       "reference_sha256": "d471cd138fe1988f11bb73f8362184b93371c09af90e29f3b0e64f4ea373073c",
       "candidate_sha256": "d471cd138fe1988f11bb73f8362184b93371c09af90e29f3b0e64f4ea373073c"
+    },
+    {
+      "name": "resource-base-construct",
+      "file_offset": 337968,
+      "size": 199,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "14b123fe739d5080013481d2b3f36e587f8669404b259c68fac684922ff9789c",
+      "candidate_sha256": "14b123fe739d5080013481d2b3f36e587f8669404b259c68fac684922ff9789c"
     },
     {
       "name": "pool32-chain-set-bitmap",
