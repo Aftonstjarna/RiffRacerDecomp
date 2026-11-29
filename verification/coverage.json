@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 160129,
-  "remaining_bytes": 8475263,
-  "verified_percent": 1.8543338854796632,
-  "registered_blocks": 749,
-  "exact_blocks": 749,
+  "verified_bytes": 160518,
+  "remaining_bytes": 8474874,
+  "verified_percent": 1.8588386028103878,
+  "registered_blocks": 750,
+  "exact_blocks": 750,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -2144,6 +2144,15 @@
       "byte_equal": true,
       "reference_sha256": "6d682facd7375cf32b068bfdd23fdab8ef99009b00632e388206004636419980",
       "candidate_sha256": "6d682facd7375cf32b068bfdd23fdab8ef99009b00632e388206004636419980"
+    },
+    {
+      "name": "script-resource-load",
+      "file_offset": 337232,
+      "size": 389,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "d471cd138fe1988f11bb73f8362184b93371c09af90e29f3b0e64f4ea373073c",
+      "candidate_sha256": "d471cd138fe1988f11bb73f8362184b93371c09af90e29f3b0e64f4ea373073c"
     },
     {
       "name": "pool32-chain-set-bitmap",

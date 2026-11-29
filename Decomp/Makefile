@@ -9179,3 +9179,16 @@ test-cycle-viewport-add-content: $(OUT)/reriff-match $(OUT)/viewport_add_content
 
 test-recovered: test-cycle-viewport-add-content
 .PHONY: test-cycle-viewport-add-content
+
+# Reviewed cycle reference: script-resource-load (assembly evidence only).
+$(OUT)/script_resource_load.bin: native/script_resource_load.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_resource_load.o
+	ld -m elf_i386 -Ttext=0x453150 -e original_script_resource_load $(OUT)/script_resource_load.o -o $(OUT)/script_resource_load.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_resource_load.elf $@
+
+test-cycle-script-resource-load: $(OUT)/reriff-match $(OUT)/script_resource_load.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-resource-load $(OUT)/script_resource_load.bin $(OUT)/script-resource-load-comparison.json
+
+test-recovered: test-cycle-script-resource-load
+.PHONY: test-cycle-script-resource-load
