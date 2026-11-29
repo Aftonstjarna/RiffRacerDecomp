@@ -9205,3 +9205,16 @@ test-cycle-cloud-device-select: $(OUT)/reriff-match $(OUT)/cloud_device_select.b
 
 test-recovered: test-cycle-cloud-device-select
 .PHONY: test-cycle-cloud-device-select
+
+# Reviewed cycle reference: controller-state-update (assembly evidence only).
+$(OUT)/controller_state_update.bin: native/controller_state_update.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/controller_state_update.o
+	ld -m elf_i386 -Ttext=0x4f8260 -e original_controller_state_update $(OUT)/controller_state_update.o -o $(OUT)/controller_state_update.elf
+	objcopy -O binary --only-section=.text $(OUT)/controller_state_update.elf $@
+
+test-cycle-controller-state-update: $(OUT)/reriff-match $(OUT)/controller_state_update.bin
+	$(OUT)/reriff-match native-check "$(GAME)" controller-state-update $(OUT)/controller_state_update.bin $(OUT)/controller-state-update-comparison.json
+
+test-recovered: test-cycle-controller-state-update
+.PHONY: test-cycle-controller-state-update

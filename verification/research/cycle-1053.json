@@ -1,0 +1,186 @@
+{
+  "classification": "research_evidence_not_source_credit",
+  "matching_credit": 0,
+  "lead": {
+    "note_id": "e4831eaa878fddc2cb2b3870d470549c48b5083878f100d841a124ba1bd1bbf4",
+    "finding_index": 2,
+    "va": 5210720,
+    "priority": "medium"
+  },
+  "triage": {
+    "schema": 1,
+    "id": "e4831eaa878fddc2cb2b3870d470549c48b5083878f100d841a124ba1bd1bbf4",
+    "note_sha256": "e4831eaa878fddc2cb2b3870d470549c48b5083878f100d841a124ba1bd1bbf4",
+    "bytes": 4063,
+    "status": "pending",
+    "matching_credit": 0,
+    "origins": [
+      {
+        "repository": "/var/home/afton/.dev/ReRiff",
+        "commit": "7e7c441184d3cf80d0873b7a6bf9669e820b2a3c",
+        "path": "reports/NATIVE-MANUAL-SPEED-TRIGGERS.md",
+        "git_status": "?? reports/NATIVE-MANUAL-SPEED-TRIGGERS.md\n"
+      }
+    ],
+    "related_ids": [],
+    "history": [
+      {
+        "time": 1793678582,
+        "action": "submitted",
+        "reason": "Unreviewed research; original evidence and mod claims require separate review"
+      },
+      {
+        "time": 1793678608,
+        "action": "triage_running",
+        "reason": "Inspecting original evidence in isolated reviewer"
+      },
+      {
+        "time": 1793678697,
+        "action": "triage_complete",
+        "reason": "The original supports the note’s trigger-to-manual-speed path. The getter and managed controller mapper are useful recovery candidates; the native update requires broader stateful recovery. No duplicate was found in the searched recovered C++ or native registry. No execution tests were run."
+      }
+    ],
+    "triage": {
+      "status": "complete",
+      "summary": "The original supports the note’s trigger-to-manual-speed path. The getter and managed controller mapper are useful recovery candidates; the native update requires broader stateful recovery. No duplicate was found in the searched recovered C++ or native registry. No execution tests were run.",
+      "classification": "research_hints_not_certified",
+      "note_sha256": "e4831eaa878fddc2cb2b3870d470549c48b5083878f100d841a124ba1bd1bbf4",
+      "baseline": {
+        "commit": "27eb1328375b687888c58eb231f5dde0c2b59ee2",
+        "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+        "note_sha256": "e4831eaa878fddc2cb2b3870d470549c48b5083878f100d841a124ba1bd1bbf4"
+      },
+      "matching_credit": 0,
+      "analysis": {
+        "summary": "The original supports the note’s trigger-to-manual-speed path. The getter and managed controller mapper are useful recovery candidates; the native update requires broader stateful recovery. No duplicate was found in the searched recovered C++ or native registry. No execution tests were run.",
+        "corrections": [
+          "Native trigger decoding is not simple byte/255 normalization: the original multiplies by 129, applies a 30-unit dead zone, divides by 32737, and clamps.",
+          "The native update also handles connection transitions, packet caching, button history, vibration and combined-device writes; decoding alone is not a complete reconstruction.",
+          "tickX360 also handles steering overrides, reset and button flags. Its trigger subsection is not a standalone original method.",
+          "The submitted Wine probe and its results were not independently reproduced. No original bug or intentional ReRiff fix was established by this review."
+        ],
+        "findings": [
+          {
+            "reference": "VA 0x004F8180, RVA 0x000F8180",
+            "priority": "high",
+            "classification": "original_candidate",
+            "hint": "Recover the complete 14-byte unchecked trigger getter as an x86 thiscall member: ECX holds the object, the stack supplies index, ST0 returns the float, and ret 4 removes the argument.",
+            "evidence": [
+              "Original disassembly confirms fld DWORD PTR [ecx+eax*4+0x38], followed by pop ebp and ret 4.",
+              "The function occupies 0x4F8180–0x4F818D; INT3 padding separates the next entry at 0x4F8190.",
+              "Original data at 0x9FDB98 contains pointer 0x004F8180.",
+              "Address/name searches found no corresponding recovered C++ or native registry entry; a registry interval check found no overlapping registered span."
+            ],
+            "dependencies": [
+              "Readable object storage at offset 0x38 + index*4; no calls, imports or global data."
+            ],
+            "validation_plan": [
+              "Compare original and recovered getter returns through an x86 ABI wrapper for indices 0 and 1, including signed zero, infinities and representative NaN payloads.",
+              "Check stack balance and complete object preservation."
+            ],
+            "limits": [
+              "No differential execution performed.",
+              "The original has no index bounds check; adding one would change behavior."
+            ]
+          },
+          {
+            "reference": "Token 0x06000C5E, RVA 0x0029464C — gaInputManager.tickX360",
+            "priority": "high",
+            "classification": "original_candidate",
+            "hint": "Recover the full 280-byte IL method with explicit 32-bit layouts and virtual-call signatures. Preserve its null-interface early return, callback order, steering overrides and flag writes.",
+            "evidence": [
+              "MethodDef row 3166 identifies tickX360 with CallConvThiscall metadata. Emitted original IL identifies RVA 0x29464C and code size 0x118.",
+              "IL_0000–IL_000E obtains the X360 interface through controller vtable offset 0x4C and returns when null.",
+              "IL_007D–IL_009A reads trigger index 1 through interface slot +0x20, calls elMath.deadZone with 0.1 and 1.0, and stores input +0.",
+              "IL_009B–IL_00BA similarly reads index 0 and stores input +4.",
+              "Other paths write steering +0x10 and bytes +0x18, +0x19 and +0x1B, and can call quickReset.",
+              "The original 12-byte header plus 280-byte IL hash agrees with the note: ca0c137204f778bf10387ff10d214e1f975b36e9855c103e3b5eeb7c94068923."
+            ],
+            "dependencies": [
+              "elMath.deadZone, token 0x06000103.",
+              "gaInputManager.quickReset, token 0x06000C62.",
+              "Original controller and X360 virtual slots; calli signatures 0x11000BFC, 0x11000B8F, 0x11000B34, 0x11000BFA and 0x11000C00.",
+              "28-byte input record and 32-bit pointer layout."
+            ],
+            "validation_plan": [
+              "Execute original managed method with instrumented interface callbacks and compare complete input records and callback traces.",
+              "Cover null interface, trigger dead-zone boundaries, simultaneous steering buttons, reset and button combinations.",
+              "Resolve and preserve calli calling conventions before constructing native adapters."
+            ],
+            "limits": [
+              "Monodis aborted late in full disassembly, but emitted this complete method; its raw original body was independently inspected and hashed.",
+              "No managed execution performed.",
+              "No matching recovery was found in the searched reference source or registry."
+            ]
+          },
+          {
+            "reference": "VA 0x004F8260–0x004F8635, RVA 0x000F8260",
+            "priority": "medium",
+            "classification": "original_candidate",
+            "hint": "Recover the complete 982-byte controller update as a state machine. Keep trigger arithmetic as an internal helper; do not present that slice as a separate original routine.",
+            "evidence": [
+              "Entry preserves ECX in ESI and saves elapsed time from XMM1; the epilogue checks the security cookie and returns at 0x4F8635, followed by INT3 padding.",
+              "0x4F8299 loads the state-call pointer from 0x92D620. The zero-index failure loop retries the same object index up to four times.",
+              "Connection handling clears offsets +0x18 and +0x28 through +0x3C on a connected-to-disconnected transition.",
+              "0x4F8371–0x4F837A skips decoding when the packet number is unchanged and nonzero.",
+              "Trigger byte loads at 0x4F84D1 and 0x4F8538 lead to stores at +0x38 and +0x3C. Inspected constants are 129, 30, 32737, -30, 1 and -1.",
+              "0x4F85EF–0x4F8625 writes remapped buttons and axes to the backing object at this+4, including triggers at backing +0x28/+0x2C.",
+              "The inspected 982-byte original span hashes to 561ad476c3f9d01ce146f144a93984e931bb5ecf47bfe02f95ad5b33ada33f8b."
+            ],
+            "dependencies": [
+              "IAT slots 0x92D620 and 0x92D624 for state and vibration calls; import names were not independently resolved.",
+              "Security cookie at 0xBAABC0 and checker at 0x8F8958.",
+              "Original floating-point constants, connection flags, packet/history fields, vibration fields +0x40 through +0x44 and writable backing object."
+            ],
+            "validation_plan": [
+              "Compare complete object/backing memory and ordered API traces against original execution.",
+              "Enumerate all 256 values for each trigger, then cover repeated packets, packet zero, failures, reconnects and nonzero controller indices.",
+              "Exercise vibration enable/dirty/timer combinations and signed stick boundaries with original floating-point settings."
+            ],
+            "limits": [
+              "No differential execution or submitted probe inspection performed.",
+              "The repeated-index retry behavior is observed original behavior; whether it is a bug is unresolved.",
+              "No corresponding recovery or overlapping registry span was found."
+            ]
+          },
+          {
+            "reference": "Tokens 0x060005B8, 0x06000C5D, 0x06000C5F; RVAs 0x00212844, 0x00294770, 0x00294008",
+            "priority": "low",
+            "classification": "original_candidate",
+            "hint": "Use these methods as integration context. The manual-speed arithmetic is a useful small semantic extraction, but it is an interior block of tickInput and must retain its surrounding guards and subsequent automatic throttle/brake call.",
+            "evidence": [
+              "Method metadata identifies all three cited tokens; original header-plus-IL hashes agree with all three hashes in the note.",
+              "tickInput copies 28 bytes to player +560 using cpblk.",
+              "tickInput IL_01D3–IL_01DC tests manager byte +132; zero enters the manual-speed block.",
+              "The block computes accel*24 - brake*8 - (1-accel)*0.1875*paceSpeed using double intermediates, converts to float, limits the adjustment against negative pace speed, and stores player +0x58.",
+              "IL_025E calls gaPlayerLocal.calcAutoAccelBrake after that branch.",
+              "tick IL_00A1 calls tickX360 before the conditional tickPC call at IL_00B0; tickPC’s raw IL contains conditional full-value acceleration/braking stores."
+            ],
+            "dependencies": [
+              "gaPaceMarker.get and pace marker float +0x40.",
+              "gaPlayerLocal.calcAutoAccelBrake, token 0x060005B7.",
+              "Original input-manager selection, keyboard callbacks, player state and surrounding tickInput calls."
+            ],
+            "validation_plan": [
+              "Compare original managed execution across manual/automatic state, trigger pairs and pace-speed boundaries.",
+              "Preserve float/double conversion points and unordered comparison behavior.",
+              "Test keyboard/controller composition and callback order before end-to-end controller testing."
+            ],
+            "limits": [
+              "These larger methods were not exhaustively reviewed path by path.",
+              "No execution or physical-controller validation performed.",
+              "This evidence does not recover vehicle force/contact integration or justify enabling driving.",
+              "No corresponding recovery was found in the searched reference."
+            ]
+          }
+        ]
+      },
+      "attempt": 1
+    }
+  },
+  "review": {
+    "approved": true,
+    "summary": "Approved as assembly-reference evidence for VA 0x4f8260–0x4f8635, a complete 982-byte function. The supplied 128-byte span ends inside the function. The trigger conversion uses 129, 30 and 32737 with clamping; it is not simple division by 255. This approval carries zero source credit and does not establish behavioral execution, physical-controller behavior or managed integration.",
+    "reason": "Independently assembled and linked the symbolic instructions at the original VA, then compared all 982 bytes with Game.exe without masking; they match. Original disassembly shows internal branches reaching the later body, a sole return at 0x4f8635, and INT3 padding before the next entry. The registered assembly and source coverage intervals do not overlap this span. The caller, imports, cookie checker and floating-point constants support the stated ABI and dependencies. The candidate’s hashes and validation receipt agree with the independent checks."
+  }
+}

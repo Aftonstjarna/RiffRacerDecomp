@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 160576,
-  "remaining_bytes": 8474816,
-  "verified_percent": 1.8595102573224238,
-  "registered_blocks": 751,
-  "exact_blocks": 751,
+  "verified_bytes": 161558,
+  "remaining_bytes": 8473834,
+  "verified_percent": 1.8708820630262066,
+  "registered_blocks": 752,
+  "exact_blocks": 752,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -4277,6 +4277,15 @@
       "byte_equal": true,
       "reference_sha256": "fa9105dc857409594b005e91ba3b8c8d1db30765ebf4a7c32ff999404c1ff64a",
       "candidate_sha256": "fa9105dc857409594b005e91ba3b8c8d1db30765ebf4a7c32ff999404c1ff64a"
+    },
+    {
+      "name": "controller-state-update",
+      "file_offset": 1013344,
+      "size": 982,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "561ad476c3f9d01ce146f144a93984e931bb5ecf47bfe02f95ad5b33ada33f8b",
+      "candidate_sha256": "561ad476c3f9d01ce146f144a93984e931bb5ecf47bfe02f95ad5b33ada33f8b"
     },
     {
       "name": "decode-worker-name-free",
