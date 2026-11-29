@@ -9153,3 +9153,29 @@ test-cycle-http-request-header-append: $(OUT)/reriff-match $(OUT)/http_request_h
 
 test-recovered: test-cycle-http-request-header-append
 .PHONY: test-cycle-http-request-header-append
+
+# Reviewed cycle reference: resource-name-handle-construct (assembly evidence only).
+$(OUT)/resource_name_handle_construct.bin: native/resource_name_handle_construct.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_name_handle_construct.o
+	ld -m elf_i386 -Ttext=0x418460 -e original_resource_name_handle_construct $(OUT)/resource_name_handle_construct.o -o $(OUT)/resource_name_handle_construct.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_name_handle_construct.elf $@
+
+test-cycle-resource-name-handle-construct: $(OUT)/reriff-match $(OUT)/resource_name_handle_construct.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-name-handle-construct $(OUT)/resource_name_handle_construct.bin $(OUT)/resource-name-handle-construct-comparison.json
+
+test-recovered: test-cycle-resource-name-handle-construct
+.PHONY: test-cycle-resource-name-handle-construct
+
+# Reviewed cycle reference: viewport-add-content (assembly evidence only).
+$(OUT)/viewport_add_content.bin: native/viewport_add_content.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/viewport_add_content.o
+	ld -m elf_i386 -Ttext=0x457bb0 -e original_viewport_add_content $(OUT)/viewport_add_content.o -o $(OUT)/viewport_add_content.elf
+	objcopy -O binary --only-section=.text $(OUT)/viewport_add_content.elf $@
+
+test-cycle-viewport-add-content: $(OUT)/reriff-match $(OUT)/viewport_add_content.bin
+	$(OUT)/reriff-match native-check "$(GAME)" viewport-add-content $(OUT)/viewport_add_content.bin $(OUT)/viewport-add-content-comparison.json
+
+test-recovered: test-cycle-viewport-add-content
+.PHONY: test-cycle-viewport-add-content

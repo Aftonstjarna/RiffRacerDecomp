@@ -3,7 +3,9 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"http-request-header-append",0x176e80,93},
+  return {NativeBlock{"viewport-add-content",0x57bb0,303},
+                     NativeBlock{"resource-name-handle-construct",0x18460,211},
+                     NativeBlock{"http-request-header-append",0x176e80,93},
                      NativeBlock{"http-response-string-assign",0x1a07d0,74},
                      NativeBlock{"http-connection-reset",0x1c1060,42},
                      NativeBlock{"graphics-pointer-vector-allocate",0x9c900,284},
