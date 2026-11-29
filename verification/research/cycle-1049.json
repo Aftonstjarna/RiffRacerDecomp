@@ -1,0 +1,244 @@
+{
+  "classification": "research_evidence_not_source_credit",
+  "matching_credit": 0,
+  "lead": {
+    "note_id": "dddee3327113e667f40cf12fe23b4ec888c7060a8e72049a69f47d5ed25f6cb6",
+    "finding_index": 3,
+    "va": 5687840,
+    "priority": "medium"
+  },
+  "triage": {
+    "schema": 1,
+    "id": "dddee3327113e667f40cf12fe23b4ec888c7060a8e72049a69f47d5ed25f6cb6",
+    "note_sha256": "dddee3327113e667f40cf12fe23b4ec888c7060a8e72049a69f47d5ed25f6cb6",
+    "bytes": 35839,
+    "status": "pending",
+    "matching_credit": 0,
+    "origins": [
+      {
+        "repository": "/var/home/afton/.dev/ReRiff",
+        "commit": "2a350319bc0b4b99b9184e43d0d5a65b7727469b",
+        "path": "reports/PRESTIGE-NATIVE-BOUNDARIES.md",
+        "git_status": "?? reports/PRESTIGE-NATIVE-BOUNDARIES.md\n"
+      }
+    ],
+    "related_ids": [
+      "07298de1cf7b29dee6864f465812d0ba864a89a190d515c26d860e92390a5cf3",
+      "1206a568fc68a20b3bfcc417860e0447ada6a6d475b2eb9a6513c9c277aeb977",
+      "14ddac9cd3a416ff24baf28d5c25eb8789ac1e69d2d2b087046a0c69f6c892f4",
+      "1b7d70401d8746429e2146ca5e731646150e2c8dd5ff3ce2868297f319eab944",
+      "3cd264855cd62542d6945f16ecd9e1ed053dad06daeb51c9939fa5b1e57e27b1",
+      "46c17b2bf2a9898564116282e5c38fd84b2b5d96bb20cc6757d6e20c2f31d75f",
+      "6c8247ac1f68b75ed71a1029fa860474365c11827465530a7c80f99bdecbc16e",
+      "70d7468320a12d36fdeaede858fb389d973512130dcb1c552ab2a3d0f85e082c",
+      "8697a5cef5be7f6d3d4814204441e2feeb8cb32157eeeea102c2991775af7fa4",
+      "8e9136119ffe5deaa097056041ac633f4d7142239a59effd6c96921183f23cff",
+      "9c8f05aabf64c0eacb9ea24f306d10be01673565a02459c6cede9a08d0e0f55f",
+      "9d46bf6dd9a29ac87d9873a67d577036d76838e29fe944e99b5c84b6a0f2c56b",
+      "a5cb5d4119031822279377532c7177d9adb6153e5f00e1e9af7938f2cf29cf1a",
+      "bc89d84bc785e762423eda0afb5db6c39ecf1c04533a76c36858745722d2c235",
+      "c7a0b2ae439e301830252191d251fa0c026c62c3cf6e65b13e25901716b06fc1",
+      "c8ce8c34605290889451aebcadb8ec34aed9bd80d2912573f8d8dc1294bd7ef5",
+      "cb829be9e94bc1c8a441f01897039374870c45734c008cb727a7f9256df1fe4d",
+      "d8c07662f3609c2b0c71d3b42ca648de6e2540e459f93a7ed53bad762d3ac2d3",
+      "f563136966dc07f1322253bad65adba4ff5cb3583a5d6738d4c19869637b3edc"
+    ],
+    "history": [
+      {
+        "time": 1794673905,
+        "action": "submitted",
+        "reason": "Unreviewed research; original evidence and mod claims require separate review"
+      },
+      {
+        "time": 1794673962,
+        "action": "triage_running",
+        "reason": "Inspecting original evidence in isolated reviewer"
+      },
+      {
+        "time": 1794674052,
+        "action": "triage_complete",
+        "reason": "Useful original recovery leads include small coin/XP helpers, pack-price lookup, fractional driver-level calculation and native accessors/device switching. Local save close is already recovered. Original SHA-256 matched the note. Actual native instructions and selected complete IL bodies were inspected; no integration or differential execution was performed."
+      }
+    ],
+    "triage": {
+      "status": "complete",
+      "summary": "Useful original recovery leads include small coin/XP helpers, pack-price lookup, fractional driver-level calculation and native accessors/device switching. Local save close is already recovered. Original SHA-256 matched the note. Actual native instructions and selected complete IL bodies were inspected; no integration or differential execution was performed.",
+      "classification": "research_hints_not_certified",
+      "note_sha256": "dddee3327113e667f40cf12fe23b4ec888c7060a8e72049a69f47d5ed25f6cb6",
+      "baseline": {
+        "commit": "35cc306a9441ed7a041ccf5a83a43705cfbfd930",
+        "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+        "note_sha256": "dddee3327113e667f40cf12fe23b4ec888c7060a8e72049a69f47d5ed25f6cb6"
+      },
+      "matching_credit": 0,
+      "analysis": {
+        "summary": "Useful original recovery leads include small coin/XP helpers, pack-price lookup, fractional driver-level calculation and native accessors/device switching. Local save close is already recovered. Original SHA-256 matched the note. Actual native instructions and selected complete IL bodies were inspected; no integration or differential execution was performed.",
+        "corrections": [
+          "Local close clears mode +12 only when stream +16 is nonzero; a null stream leaves both fields unchanged. Its true AL result ignores fclose failure.",
+          "getDriverProfileLevel returns float32 with fractional interpolation, not merely an integer level. Preserve its explicit float/double conversion sequence.",
+          "The displayed-achievement exclusion is supported by actual IL: index 18 branches to the increment. This does not establish an original prestige eligibility rule or justify assigning that slot a new meaning.",
+          "The options switch maps action 3 to state 44; action 2 maps to state 25.",
+          "Signed-add overflow in the original coin and XP helpers must be preserved explicitly in faithful C++ recovery; saturation before addition is an intentional modification.",
+          "monodis aborted during the full dump. Selected bodies completed before that failure were inspected, but this review does not validate the note's exhaustive award-call audit or all managed claims."
+        ],
+        "findings": [
+          {
+            "reference": "0x06001263, RVA 0x2FC948; 0x06001262, RVA 0x2FC8F8",
+            "priority": "high",
+            "classification": "original_candidate",
+            "hint": "Recover incTokens and addPlayerExperience as separate pointer-based helpers with explicit 32-bit wrapping arithmetic, signed comparisons and exact dirty-byte behavior. No corresponding names or cited RVAs were found in searched recovered C++ or native registry.",
+            "evidence": [
+              "Metadata method rows 4707 and 4706 identify the original thiscall-modified managed signatures.",
+              "incTokens has 56 IL bytes: +284 receives unchecked add at IL_0010, signed blt.s at IL_0024 clamps a negative result to zero, and +4 is set to one at IL_0036.",
+              "addPlayerExperience has 68 IL bytes: nonpositive delta branches directly to IL_0043; positive delta adds at IL_0014, applies signed upper clamp 2000000000, then sets +4.",
+              "Complete declared bodies through their terminal returns were inspected."
+            ],
+            "dependencies": [
+              "Writable progression object through offset +287; original bodies contain no external calls.",
+              "32-bit IL arithmetic and signed comparison semantics."
+            ],
+            "validation_plan": [
+              "Execute preserved original IL against guarded synthetic progression memory and compare all bytes with recovered helpers.",
+              "Exercise zero, negative and positive deltas, wraparound in both directions, XP near 2000000000, and coin results around zero.",
+              "Check that rejected XP deltas preserve the dirty byte and that coin operations set it even for zero delta."
+            ],
+            "limits": [
+              "No differential fixture was run.",
+              "Reward multipliers, award-source classification and reset adapters are separate intentional modifications."
+            ]
+          },
+          {
+            "reference": "0x0600138D, RVA 0x3196C8",
+            "priority": "high",
+            "classification": "original_candidate",
+            "hint": "Recover getPackPrice as a raw native-layout lookup: read the car pack-array pointer at this + 12*car, then read int32 at array + 176*pack + 36. Preserve absence of bounds checks.",
+            "evidence": [
+              "Metadata row 5005 identifies getPackPrice(this, int32 car, int32 pack), returning int32 with thiscall modifier.",
+              "Actual IL declares 20 code bytes and MaxStack 3.",
+              "IL_0001 multiplies pack by 176; IL_0008 multiplies car by 12; IL_000D dereferences the car-array pointer; IL_0012 reads the price; IL_0013 returns.",
+              "Searches found no corresponding recovered C++ name or cited RVA."
+            ],
+            "dependencies": [
+              "32-bit native pointer layout and valid per-car pack storage.",
+              "Original definition data, including later configuration updates."
+            ],
+            "validation_plan": [
+              "Compare original IL and recovered lookup over synthetic car arrays with distinct pack prices and sentinel fields.",
+              "Mutate prices between calls to establish that lookup reads current definitions.",
+              "Use valid indices for behavioral comparisons; separately document unchecked invalid-input behavior."
+            ],
+            "limits": [
+              "Purchase quote lifecycle and configuration setter were not independently traced.",
+              "Discounts and runtime IL replacements are intentional modifications."
+            ]
+          },
+          {
+            "reference": "0x06001036, RVA 0x2CBCFC",
+            "priority": "high",
+            "classification": "original_candidate",
+            "hint": "Recover the complete 162-byte fractional level routine, including both XP sources, last-threshold clamp, threshold scan and rounding conversions. Keep malformed-vector rejection outside the faithful helper.",
+            "evidence": [
+              "Actual IL selects explicit XP pointer at IL_0002..0009, otherwise save singleton -> +32 progression -> +280 XP.",
+              "Vector begin/end are loaded from this +0/+4; count is derived by signed shift of their difference.",
+              "IL_0039..0045 applies the upper XP clamp; IL_004B branches to the distinct count-minus-one return at IL_0097.",
+              "IL_005A..0070 scans thresholds; IL_007A..0095 performs interpolation with explicit conv.r4/conv.r8 operations.",
+              "Both returns and the complete declared body were inspected; no corresponding recovered C++ name or cited RVA was found."
+            ],
+            "dependencies": [
+              "Native int32 threshold vector and original threshold contents.",
+              "Save singleton for the null-XP-pointer path.",
+              "CLR floating-point conversion behavior."
+            ],
+            "validation_plan": [
+              "Compare original IL and recovered source at every threshold and neighboring XP values, including negative XP and values above the final threshold.",
+              "Compare float bit patterns for intermediate positions and test both XP-source paths.",
+              "Record malformed and duplicate-threshold behavior separately without adding guards to the original routine."
+            ],
+            "limits": [
+              "The reported live 41-entry threshold table was not independently inspected.",
+              "No execution or floating-point parity test was run."
+            ]
+          },
+          {
+            "reference": "VA 0x56CA20–0x56CA59",
+            "priority": "medium",
+            "classification": "original_candidate",
+            "hint": "Recover the complete 58-byte native cloud-device selector with both return paths. Model ECX this, one stack boolean argument, ret 4, local-device global and active-device global.",
+            "evidence": [
+              "Original disassembly compares byte [ebp+8], conditionally selects ECX, and tests the selected pointer.",
+              "Enabled path computes this+4 and stores the selected device at VA 0xBFCB4C.",
+              "Disabled/null-selection path loads VA 0xBFCD08 and stores it at VA 0xBFCB4C.",
+              "Returns occur at 0x56CA42 and 0x56CA57; padding starts at 0x56CA5A and a separate routine starts at 0x56CA60.",
+              "No cited VA/RVA entry was found in searched recovered C++ or native_blocks.hpp."
+            ],
+            "dependencies": [
+              "Original globals VA 0xBFCD08 and VA 0xBFCB4C.",
+              "Secondary-interface adjustment +4 and 32-bit pointer arithmetic."
+            ],
+            "validation_plan": [
+              "Run an isolated x86 original-byte fixture with remapped globals and compare active-device writes for false, true and null-this cases.",
+              "Verify stack cleanup, preserved registers and absence of object-memory writes."
+            ],
+            "limits": [
+              "Backend availability, cloud I/O and startup ordering were not established by this selector.",
+              "Always disabling cloud for isolation is an intentional modification."
+            ]
+          },
+          {
+            "reference": "VA 0x4150E0–0x4150E6; token 0x06001742, VA 0x451110–0x451119",
+            "priority": "low",
+            "classification": "original_candidate",
+            "hint": "Two small native accessor candidates: return uint32 at incoming-this +0x1D4, and return uint32 at *(this+0x1CC)+0x64. Preserve raw pointer assumptions and ECX-based ABI.",
+            "evidence": [
+              "0x4150E0 contains exactly mov eax,[ecx+0x1D4]; ret, followed by padding and a separate entry at 0x4150F0.",
+              "0x451110 contains mov eax,[ecx+0x1CC]; mov eax,[eax+0x64]; ret, followed by padding and a separate entry at 0x451120.",
+              "Metadata row 5954 identifies elUIItemText.getFontSize as native unmanaged preservesig, returning uint32 with thiscall modifier.",
+              "No cited VA/RVA was found in searched recovered C++ or native registry."
+            ],
+            "dependencies": [
+              "Valid object storage and font pointer.",
+              "Account getter's incoming secondary-interface pointer; caller adjustment requires separate verification."
+            ],
+            "validation_plan": [
+              "Compare original native entries against synthetic objects with distinct sentinel values at neighboring offsets.",
+              "Verify EAX results, preserved registers and unchanged memory."
+            ],
+            "limits": [
+              "The account getter's vtable binding and primary-object +0x1D8 interpretation were not independently inspected.",
+              "Font glyph layout, badge positioning and text bounds were not validated."
+            ]
+          },
+          {
+            "reference": "VA 0x535C20–0x535C45",
+            "priority": "low",
+            "classification": "existing_recovery",
+            "hint": "Reuse existing source-7 save_device_close recovery; this note supplies context rather than a new source candidate.",
+            "evidence": [
+              "native_blocks.hpp registers save-device-close at RVA 0x135C20, size 38.",
+              "recovered/batches/source-7/impl.cpp already implements the conditional mode clearing, injected close dependency, stream clearing and unconditional true return.",
+              "Original disassembly confirms branch 0x535C28 skips all mutations for null stream, indirect call through VA 0x92D470, and AL=1 tail.",
+              "PE import inspection identifies fclose; existing validation metadata was read but its tests were not rerun."
+            ],
+            "dependencies": [
+              "Stream at +16, mode at +12, fclose import at VA 0x92D470."
+            ],
+            "validation_plan": [
+              "Use the existing fixture when extending save-device work, retaining null-stream and fclose-error cases.",
+              "Check callback-visible mutation order: mode clears before fclose and stream clears afterward."
+            ],
+            "limits": [
+              "Successful return does not establish durable storage.",
+              "Checkpoint callbacks and save-generation ledgers are intentional ReRiff state."
+            ]
+          }
+        ]
+      },
+      "attempt": 1
+    }
+  },
+  "review": {
+    "approved": true,
+    "summary": "Approved as assembly-reference evidence for VA 0x56ca20–0x56ca59, 58 bytes. The complete function includes both return paths; the 128-byte research lead extends into separate routines. The enabled path also falls back to the local pointer for null this or when this+4 wraps to zero, correcting the note’s simplified description. Byte equality provides no source-recovery credit or behavioral execution evidence.",
+    "reason": "Independently verified the Game.exe and research-note hashes, inspected the candidate files and validation receipt, and disassembled the original function and its neighbors. Reassembled the symbolic instructions, linked them at the original VA, and compared all 58 bytes without masking; they match. The branch, global accesses, register effects and ret 4 are preserved, and the native registry has no overlapping range. Constructor, table and global references support the stated device-selection context, but actual invocation, backend availability and runtime integration remain unverified."
+  }
+}

@@ -9192,3 +9192,16 @@ test-cycle-script-resource-load: $(OUT)/reriff-match $(OUT)/script_resource_load
 
 test-recovered: test-cycle-script-resource-load
 .PHONY: test-cycle-script-resource-load
+
+# Reviewed cycle reference: cloud-device-select (assembly evidence only).
+$(OUT)/cloud_device_select.bin: native/cloud_device_select.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/cloud_device_select.o
+	ld -m elf_i386 -Ttext=0x56ca20 -e original_cloud_device_select $(OUT)/cloud_device_select.o -o $(OUT)/cloud_device_select.elf
+	objcopy -O binary --only-section=.text $(OUT)/cloud_device_select.elf $@
+
+test-cycle-cloud-device-select: $(OUT)/reriff-match $(OUT)/cloud_device_select.bin
+	$(OUT)/reriff-match native-check "$(GAME)" cloud-device-select $(OUT)/cloud_device_select.bin $(OUT)/cloud-device-select-comparison.json
+
+test-recovered: test-cycle-cloud-device-select
+.PHONY: test-cycle-cloud-device-select
