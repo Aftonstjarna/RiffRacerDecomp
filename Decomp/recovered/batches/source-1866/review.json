@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level, unmatched recovery of wide-move-elements, with zero matching-source byte credit.",
+  "reason": "The readable C++ matches the reference’s zero-count return, overlapping move behavior, 32-bit byte-count wrap, and forwarding of the memmove result. The internal calling-convention difference and test limitations are disclosed. An independent build and differential run passed the submitted edge cases, and the assembled reference bytes independently matched the corresponding 30 bytes in Game.exe. This sampled validation does not establish all-input equivalence or exact source matching."
+}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Move 16-bit elements with overlap",
+  "summary": "At VA 0x44e140 the helper returns destination for zero count; otherwise it calls the memmove import at 0x92d4a4 with count doubled modulo 2^32 and returns its result. Direct original disassembly and the accepted reference show destination in ECX, source in EDX, and caller-cleaned count. The caller at 0x5362b8 uses it for overlapping 16-bit string storage.",
+  "targets": ["wide-move-elements"],
+  "references": ["wide-move-elements"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare the original and recovered function on patterned buffers across both overlap directions, identical, disjoint, unaligned and zero-length ranges; check return values, callback arguments, full buffers, guards and FS head restoration. Controlled memmove callback also checks nonzero counts whose doubled 32-bit length wraps, without accessing oversized memory.",
+  "known_limits": [
+    "The portable entry point does not reproduce the original internal ECX/EDX and caller-cleaned stack ABI.",
+    "The test callback models successful memmove on bounded memory, not the actual Windows CRT implementation or invalid-pointer faults.",
+    "Counts wrap to a 32-bit byte length as in the original even on wider hosts; large calls require valid storage for the resulting byte count."
+  ]
+}
