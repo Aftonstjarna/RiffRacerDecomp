@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource flag bitmap update",
+  "summary": "At VA 0x41f500 the thiscall method stores the raw byte at object offset 0x14, computes an odd bit index from the 32-bit byte offset from the arena base in 32-byte units, and, if below the unsigned bit count, clears or sets that bit according to whether the byte is zero. Original globals at 0xbfcc0c, 0xc007b0 and 0xc007b4 are represented by port-bindable globals. Direct callers at 0x421c19 and 0x44881d corroborate the object and flag argument; the original field names and wider ownership are unresolved.",
+  "targets": ["resource-flag-bitmap-update"],
+  "references": ["resource-flag-bitmap-update"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Differential i386 thiscall tests compare original and recovered full object arenas and bitmap words for zero and multiple nonzero byte values, within-slot offsets, bitmap word boundaries, zero/equal/greater bounds and initialized bit patterns. Out-of-range cases include wrapped address subtraction and null bitmap. The three original globals and FS head are checked for preservation.",
+  "known_limits": ["The true object type, field name, arena ownership, and bitmap lifetime are unknown.", "Invalid object pointers, in-range invalid bitmap pointers, concurrent mutation and asynchronous observation are not tested.", "The recovered globals require integration with the port's equivalent engine state; this source is not a drop-in original-address patch.", "No matching-byte or whole-game equivalence is claimed."]
+}

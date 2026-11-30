@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched high-level recovery of the resource flag bitmap update, with zero matching-source byte credit.",
+  "reason": "The source follows the original routine’s byte store, unsigned address calculation, bounds check, and bitmap update for the stated single-threaded scope. The submitted tests call the byte-checked original and compare complete arenas and bitmap arrays across flag values, word boundaries, bounds, and wrapped subtraction. An independent i386 rebuild and differential run passed, and the assembled reference matched all 86 original bytes. The GCC implementation uses its native member-call ABI rather than the original x86 thiscall ABI; integration must account for that and bind the globals. Invalid pointers, concurrency, asynchronous observation, and full engine integration remain outside the tested scope. Sampled validation does not establish all-input equivalence."
+}
