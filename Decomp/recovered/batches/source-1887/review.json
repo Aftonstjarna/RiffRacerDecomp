@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, behavior-oriented unmatched source with zero matching-source byte credit.",
+  "reason": "The implementation and cdecl interface reflect the original wrapper’s float-to-double conversion, floor call, and float return. Independent disassembly of Game.exe confirms the reference instructions and import thunk; an independent 32-bit compilation confirms the submitted implementation calls floor with a double and returns a float through x87. The submitted test calls the original reference and compares callback arguments, call counts, return bits, and FS head across meaningful edge cases and sampled finite values. Its controlled callback does not test the original CRT’s internals, errno, or floating-point exceptions; signaling NaNs and nondefault floating-point modes remain uncharacterized. Sampled validation does not establish all-input equivalence."
+}

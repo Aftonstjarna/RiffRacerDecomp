@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Float floor wrapper",
+  "summary": "At 0x426d20 a cdecl float argument is widened to double, passed to the imported CRT floor at 0x8f8f40, then converted to float and returned in x87 ST(0). Calls include 0x4a1c69 and 0x4a1cb0. No object fields are accessed.",
+  "targets": ["floor-float"],
+  "references": ["floor-float", "floor-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare the original wrapper and C++ wrapper against the same controlled cdecl double floor callback using signed zeros, subnormals, boundary values, infinities, quiet NaNs and 10,000 pseudorandom bit patterns under default MXCSR. Check return bits, callback count and promoted argument, and verify the installed FS head after each original call. The callback is test support, not the original MSVCR120 floor.",
+  "known_limits": ["The test controls the imported floor function and does not establish MSVCR120 floor internals, errno, floating-point exception behavior, or equivalence of other C runtimes.", "Signaling NaNs, nondefault rounding and denormal modes, x87 control settings, and exception traps are not characterized.", "The implementation is behavior-oriented and is not claimed to match original code bytes."]
+}
