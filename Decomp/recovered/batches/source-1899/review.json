@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The readable C++ recovery is consistent with the reference control flow for UI handle assignment. It is unmatched source and receives zero matching-source byte credit.",
+  "reason": "The implementation preserves the observed signed handle checks, 16-bit dense mapping, wrapping reference counts, removal and reload order, return value, and i386 pool offsets. The submitted test calls the original routine and compares meaningful state across equal, negative, self-assignment, removal, remapping, and counter-wrap cases. Independent compilation and i386 layout checks passed, and the assembled target reference hash agrees with validation.json. The evidence is sampled, not all-input equivalence; allocation, nonempty names, invalid mappings, throwing paths, concurrent mutation, and complete dependency semantics remain outside the tested scope."
+}

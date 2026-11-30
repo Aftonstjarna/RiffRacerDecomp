@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "UI resource handle assignment",
+  "summary": "Recover Game.exe VA 0x4183c0 as a 32-bit handle member assignment. Equal values do nothing. For a different nonnegative old handle, decrement the mapped dense record's 32-bit reference count and remove the handle if it becomes zero; then copy the source value and increment its mapped record if nonnegative. Return the destination. Original callers include 0x41f86b, 0x41f90b and 0x41f9ab. The singleton getter and pool removal are integration dependencies rather than recovered scope.",
+  "targets": ["ui-handle-assign"],
+  "references": ["ui-handle-assign", "worker-resource-singleton-e4-get", "resource-handle-remove", "pool-string-allocate", "pool-slot-release", "u16-vector-append-one"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "160 direct original-versus-C++ cases cover equal and different negative and nonnegative handles, both dense slots, counts 0, 1, 2 and 0xffffffff, plus two self-assignment cases. Removal invokes the accepted original pool helper on each side with a preinitialized singleton, empty names, spare free-list capacity and valid mappings. Compare return pointers, values, all map, reverse-map, record, free-list and arena entries, pool pointers and untouched padding/prefix, guards, helper call counts and fixed global pointers. Install test-owned FS backing and verify its head after every original call.",
+  "known_limits": [
+    "The pool is modeled with the observed 32-bit i386 layout; a 64-bit native port needs an adapted layout and integration with its real pool implementation.",
+    "The getter and remove method are external integration dependencies; their own complete semantics are outside this target.",
+    "Direct removal tests use empty names, preallocated pool storage and valid two-record mappings. Allocation, nonempty names, invalid handles, throwing paths and concurrent mutation are not tested.",
+    "Original names and complete object meanings remain unresolved; reference counts are represented as unsigned words to preserve x86 wraparound.",
+    "No matching-byte credit or whole-game equivalence is claimed."
+  ]
+}
