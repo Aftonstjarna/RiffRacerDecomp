@@ -9491,3 +9491,29 @@ test-cycle-sprite-record-reserve-44bc30: $(OUT)/reriff-match $(OUT)/sprite_recor
 
 test-recovered: test-cycle-sprite-record-reserve-44bc30
 .PHONY: test-cycle-sprite-record-reserve-44bc30
+
+# Reviewed cycle reference: resource-key-lookup (assembly evidence only).
+$(OUT)/resource_key_lookup.bin: native/resource_key_lookup.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_key_lookup.o
+	ld -m elf_i386 -Ttext=0x41ab30 -e original_resource_key_lookup $(OUT)/resource_key_lookup.o -o $(OUT)/resource_key_lookup.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_key_lookup.elf $@
+
+test-cycle-resource-key-lookup: $(OUT)/reriff-match $(OUT)/resource_key_lookup.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-key-lookup $(OUT)/resource_key_lookup.bin $(OUT)/resource-key-lookup-comparison.json
+
+test-recovered: test-cycle-resource-key-lookup
+.PHONY: test-cycle-resource-key-lookup
+
+# Reviewed cycle reference: resource-index-assign (assembly evidence only).
+$(OUT)/resource_index_assign.bin: native/resource_index_assign.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_index_assign.o
+	ld -m elf_i386 -Ttext=0x43f070 -e original_resource_index_assign $(OUT)/resource_index_assign.o -o $(OUT)/resource_index_assign.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_index_assign.elf $@
+
+test-cycle-resource-index-assign: $(OUT)/reriff-match $(OUT)/resource_index_assign.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-index-assign $(OUT)/resource_index_assign.bin $(OUT)/resource-index-assign-comparison.json
+
+test-recovered: test-cycle-resource-index-assign
+.PHONY: test-cycle-resource-index-assign

@@ -94,10 +94,10 @@ completion. They describe the accepted recovery on the
 | Evidence | Whole executable | `.text` section |
 |---|---:|---:|
 | Compiler-built matching high-level source | 4,968 / 8,635,392 bytes (0.05753%) | 4,968 / 5,421,056 bytes (0.09164%) |
-| Existing assembly-level byte matches | 165,311 / 8,635,392 bytes (1.91434%) | 165,283 / 5,421,056 bytes (3.04891%) |
+| Existing assembly-level byte matches | 165,588 / 8,635,392 bytes (1.91755%) | 165,560 / 5,421,056 bytes (3.05402%) |
 
 The [legacy assembly byte-comparison ledger](verification/coverage.json)
-contains 773 matching spans. Their provenance is assembly
+contains 775 matching spans. Their provenance is assembly
 sources, including mechanical transcription. Assembly alone earns no high-level
 source credit. The separate source ledger admits only reviewed, independently
 rebuilt C++ function spans. Its certified ranges overlap existing assembly evidence;
