@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as high-level unmatched source with zero matching-source byte credit.",
+  "reason": "The readable implementation follows the original routine’s observed initialization, helper-call order, temporary descriptor handling, and return path. An independent disassembly and source-hash check agreed with the submitted evidence. The differential test calls the original and covers meaningful name lengths, arena initialization, existing slots, and fresh and recycled handles while comparing relevant state. Singleton construction, vector growth, failure, exhaustion, exceptions, and SEH unwind remain untested as documented; sampled validation does not establish all-input equivalence. The stated MSVC compilation is not independently evidenced in validation.json and does not contribute matching credit."
+}

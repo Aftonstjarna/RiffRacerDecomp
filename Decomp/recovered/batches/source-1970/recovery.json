@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Pooled resource name insertion",
+  "summary": "Recovered the thiscall routine at VA 0x41a790 (RVA 0x1a790), independently checked against Game.exe disassembly and accepted assembly. Its ECX is the NUL-terminated name address, as confirmed by calls at 0x4184e0 and 0x41865c. It lazily allocates and clears a 0x20000-byte arena at global 0xbfcb38, writes initial block headers 0x80000001 and 0x4000bfff, creates a zero-initialized two-word pooled descriptor, inserts it into the model-resource singleton's manager at +4, releases the temporary slot, and returns the inserted handle. Pool operations and manager access remain explicit integration interfaces; the original's singleton is at 0xc0d3e0. No allocation failure check is present.",
+  "targets": ["resource-name-pool-insert"],
+  "references": ["resource-name-pool-insert", "pool-string-allocate", "pool-block-commit", "pool-slot-release", "worker-model-resource-get", "resource-manager-insert", "resource-manager-construct", "resource-pointer-vector-reallocate", "array-new-forward", "operator-new-import", "memset-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct i386 comparisons with the original execute 46 cases: empty and nonempty names around eight-byte block boundaries, a longer name, existing and empty destination slots, fresh and recycled handles, record slots 0, 3 and 15, and both preinitialized and lazily initialized arenas. Controlled allocator and zero-fill callbacks support original lazy initialization, while accepted original pool and manager helpers perform actual name copying, release and insertion. Initialized singleton and preallocated manager vectors avoid unregistered growth and construction paths. Tests compare return values, manager fields and backing vectors, complete arena including untouched bytes and guards, globals, IAT and cookie, and check expected handle, zero reference count, dependency order, call counts, initial temporary fields and FS restoration after every original invocation. The original's lazy allocator receives exactly 0x20000 bytes and its zero callback clears the same region. Freestanding GCC i386 execution passed; implementation compiled with pinned MSVC 2013 at O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The allocation and manager helper interfaces must be bound to the engine or a native equivalent; they are not separately recovered in this bounded task.",
+    "Manager singleton construction and vector growth are outside the exercised original paths; existing manager and sufficient vector capacity are supplied. The 0x41c300 vector resize helper is not an accepted reference.",
+    "Allocation failure, pool exhaustion, invalid or unterminated input, concurrent access, exceptions and Windows SEH unwind behavior are not tested. Original allocation failure is unchecked; no alternate behavior is invented.",
+    "The member models the original ECX address of character storage and requires a valid terminated name. Its original type identity is unresolved. A 64-bit port must provide suitable pointer and layout adaptation.",
+    "This is high-level unmatched source; no compiler-byte, full-game, or CRT equivalence is claimed."
+  ]
+}
