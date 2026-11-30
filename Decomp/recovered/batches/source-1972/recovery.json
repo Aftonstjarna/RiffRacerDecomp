@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Application worker construction and startup",
+  "summary": "Recovered the thiscall constructor-like routine at VA 0x528120 (RVA 0x127120). Its caller allocates 0x2c bytes and passes an opaque owner pointer. It initializes the outer and embedded worker vtable identity words, normal priority, thread handle and ID, and stop byte; creates two unnamed nonsignaled manual-reset events at +0x1c and +0x18; starts the thread with embedded subobject +8 and entry 0x48dc50; applies the priority mapping after the begin call unless the handle equals 0xffffffff; and waits indefinitely on the +0x1c event before returning this. The wait and API results are ignored. Fields +0x20, +0x24 and trailing padding are not initialized. Original direct disassembly, caller 0x528714 and the neighboring worker dispatch support this interpretation.",
+  "targets": ["worker-thread-create"],
+  "references": ["worker-thread-create"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct GCC i386 comparison against the accepted original using controlled shared IAT callbacks and an installed test-owned FS head. Crosses four initial patterns, three event result pairs, zero, positive, high-bit and UINT32_MAX thread results, default and six callback-mutated priority modes, written or unwritten thread IDs, and priority callback mutation of the wait handle. Checks the complete 44-byte object and surrounding guards at every callback and return, exact ordering and arguments, return identity, ignored callback results, priority suppression and mapping, and FS head after every original call.",
+  "known_limits": [
+    "The vtable words and thread entry are original-image identities; a native port must supply equivalent vtables, entry and platform services.",
+    "Controlled callbacks do not implement Windows events, CRT thread creation, scheduling, concurrency or the worker body. Real blocking, event failures and concurrent observation are not tested.",
+    "The original tests the thread result against UINT32_MAX rather than zero; zero therefore still reaches SetThreadPriority. Event failures and wait results are unchecked.",
+    "Owner and field meanings beyond the observed use remain partially unresolved. Invalid object pointers and exceptional callbacks are outside these normal-path tests.",
+    "This is behavior-validated, unmatched source; no matching-byte credit or complete equivalence is claimed."
+  ]
+}
