@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1175",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "narrow-set-length",
+      "stem": "cycle_narrow_set_length",
+      "source": "Decomp/recovered/msvc/cycle_narrow_set_length.cpp",
+      "sha256": "47ae107757440799c11cc334737f53845a3a54339cd19cb41d09796a6c4fe126"
+    }
+  ]
+}

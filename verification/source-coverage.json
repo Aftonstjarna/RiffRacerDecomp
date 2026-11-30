@@ -4,10 +4,10 @@
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
   "text_size": 5421056,
-  "certified_bytes": 4935,
-  "certified_percent": 0.05714853477410174,
-  "certified_text_bytes": 4935,
-  "certified_text_percent": 0.09103392401775595,
+  "certified_bytes": 4968,
+  "certified_percent": 0.05753068303094984,
+  "certified_text_bytes": 4968,
+  "certified_text_percent": 0.09164266150358896,
   "whole_executable_compared": false,
   "note": "Exact compiler-built function spans only. Assembly reference overlaps are not added. This is not a complete rebuilt EXE or port-completion percentage.",
   "entries": [
@@ -54,6 +54,22 @@
       "isolated_object_sha256": "fedbfca694f00767b0f5c41900add6dd1eee69f74693950d88bbbaa860179ab3",
       "classification": "compiler_built_matching_source",
       "evidence": "verification/source-certifications/msvc-cycle-cycle-124",
+      "source_rebuild_verified": true
+    },
+    {
+      "scope": "narrow-set-length",
+      "source": "Decomp/recovered/msvc/cycle_narrow_set_length.cpp",
+      "source_sha256": "47ae107757440799c11cc334737f53845a3a54339cd19cb41d09796a6c4fe126",
+      "rva": 91904,
+      "file_offset": 88832,
+      "size": 33,
+      "section": ".text",
+      "code_sha256": "3dd43028789db5eba1b52eea803129ce780cc39f16fe16f997cb2b4c46c52f61",
+      "primary_object_sha256": "73447b28229e3d5bce95a7e224ab69ea6614dacc267f80245fdba37b0b64a334",
+      "independent_object_sha256": "d103ce51de4d79f784ae76c2ec8a798aa1c63b5c3a8c2834bd7b3f22b27024bd",
+      "independent_code_sha256": "3dd43028789db5eba1b52eea803129ce780cc39f16fe16f997cb2b4c46c52f61",
+      "classification": "compiler_built_matching_source",
+      "evidence": "verification/source-certifications/msvc-cycle-cycle-1175",
       "source_rebuild_verified": true
     },
     {

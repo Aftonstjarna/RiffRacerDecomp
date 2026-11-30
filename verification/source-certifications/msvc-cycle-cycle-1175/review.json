@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "c811b0d71e63ea0a2b22469e616ad8eba9e2d8c89d9c47e8feec4263b4d64642",
+  "behavior_sha256": "3260f2bc553e104977c0157ed84c771118e08f092c16d7e7967401fce6e4c228",
+  "functions": [
+    {
+      "scope": "narrow-set-length",
+      "source_sha256": "47ae107757440799c11cc334737f53845a3a54339cd19cb41d09796a6c4fe126",
+      "approved": true,
+      "reason": "Independent review confirmed the original executable hash, function boundaries, field offsets, branch threshold, and thiscall ABI. The pinned MSVC rebuild produced a complete 33-byte code section with no relocations, identical to the original function. An independently built 32-bit test executed both the compiled candidate and bytes extracted from the original; all 56 cases passed, covering both storage branches and checking surrounding and untouched state. This validates the sampled function behavior and matching function bytes, not a whole-executable rebuild."
+    }
+  ],
+  "review_receipt_sha256": "b9f88dae8949feb77274e4454e2c97b571afb30e54ab741717f06444d6e0f711",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}
