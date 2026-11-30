@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched behavioral source recovery with zero matching-source byte credit.",
+  "reason": "The recovered control flow, 32-bit layout, counter updates, allocation calls, vector operations, and slot ordering agree with an independent disassembly of the original routine. The differential test calls the original and compares return values, pool state, backing storage, arena contents, and allocator events across meaningful branches and edge cases. Source and original executable hashes match the validation record. The stated exclusions, including throwing paths and problematic allocation sizes, remain unverified; sampled tests do not establish all-input equivalence."
+}

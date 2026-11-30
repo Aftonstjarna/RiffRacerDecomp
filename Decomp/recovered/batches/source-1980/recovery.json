@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Fixed-stride pool allocation",
+  "summary": "Recovered the i386 thiscall allocator at VA 0x442bd0. Unequal sizes use operator new; matching sizes use a LIFO free-slot vector or, when empty and the active count becomes one, allocate a block, record it, reserve pointer capacity, and push slot addresses in descending order. The result is raw storage, not a constructed object. The two counters and last stride follow the original branch-specific updates.",
+  "targets": [
+    "fixed-stride-array-construct"
+  ],
+  "references": [
+    "fixed-stride-array-construct",
+    "worker-pointer-vector-append",
+    "worker-pointer-ensure-spare",
+    "u32-vector-reallocate",
+    "array-new-forward",
+    "operator-new-import"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "2,163 differential i386 cases compare return values, the complete pool header, guard words, vector backing storage, allocation arena and ordered allocator events with the original. Inputs cover unequal sizes including zero, existing free entries, empty pools with outstanding requests, initial block allocation with and without both vector growth paths, counter wrapping, zero-size safe paths, strides 1 through 17 and block counts 1 through 9. The shared IAT binds controlled allocation, deletion, move and failure callbacks. Test FS is installed and checked after every original call. The original target reference was independently compared byte-for-byte with Game.exe.",
+  "known_limits": [
+    "The original vector append, vector reallocation, operator new, array new, and nonreturning length error are integration dependencies; the test forwards the vector operations to accepted original references.",
+    "Allocation failures, throwing paths, malformed vector storage, zero stride on first block allocation (which may loop forever), and overflowing or impossibly large allocations are not exercised.",
+    "Field names beyond the observed data flow are descriptive; ownership and lifetime policies outside this routine remain unresolved.",
+    "This is behavioral source recovery, not a matching-byte claim; the layout and raw address arithmetic model the original 32-bit ABI."
+  ]
+}
