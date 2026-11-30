@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Viewport content insertion",
+  "summary": "Recover the thiscall routine at VA 0x457bb0. If flag 0x1000 at viewport +0x180 is set, call the global service's virtual slot +0x168 before inspecting the vector at +0x1b0. Return for an existing identical pointer, otherwise retain a temporary, grow the vector when full, append a retained pointer (including null), and release the temporary. The content reference count is at +4 within the virtual base located by the displacement at +4 in the object's virtual-base table. Original Game.exe disassembly and accepted references also show callers at 0x421f8a, 0x4402f7 and 0x443fa4. Class and service names are provisional; vector growth is an external engine helper.",
+  "targets": ["viewport-add-content"],
+  "references": ["viewport-add-content", "resource-pointer-vector-ensure-spare", "worker-view-pointer-vector-reallocate", "worker-ref-pointer-range-copy", "worker-view-pointer-range-destroy"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct i386 original comparisons over empty and populated vectors, spare and full capacity, all duplicate positions, absent pointers, null, service flag combinations and existing null entries. Controlled allocator and free callbacks check capacities, allocation and release order, and reference counts observed during growth; service callbacks check ordering and can replace an entry before the duplicate search. Compare vector contents and normalized pointers, item counts, guards, callback traces and every unaffected viewport byte. Check a second virtual-base displacement, 32-bit reference-count wrap and the resulting deleting-destructor callback. Install test-owned FS backing and check its head after every original call. Compile implementation with MSVC 2013 under O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The service and grow routine are external engine dependencies. The test grow adapter models normal successful allocation using the separately referenced original helpers; production integration must provide the original grow semantics, including allocation failure and overflow handling.",
+    "Exception dispatch and unwind cleanup, allocation failures, invalid or malformed vector/object pointers, and concurrent mutation are not exercised. The FS fixture supports normal returns only.",
+    "The inlined vector alias check involving the callee's local temporary is equivalent to the external-value branch for valid non-overlapping object and stack storage; pathological overlap with that private stack slot is not modeled.",
+    "The 32-bit layout and thiscall ABI match the original; 64-bit port layouts and virtual table conventions require adaptation. Service identity and full class layouts remain unresolved.",
+    "Behavioral source recovery is not a matching-byte reconstruction."
+  ]
+}

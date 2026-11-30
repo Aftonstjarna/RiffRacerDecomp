@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as an unmatched, sampled behavioral recovery of viewport content insertion, with zero matching-source byte credit.",
+  "reason": "The readable implementation follows the reference routine’s service-call ordering, duplicate search, vector growth, insertion, and intrusive reference-count operations for the stated valid-input scope. The comparison test calls the original and covers duplicates, nulls, growth, service mutation, alternate base displacement, and reference-count wrap. An independent 32-bit syntax check passed, and the submitted source and original executable hashes match validation.json. Exception cleanup, allocation failure, malformed inputs, and pathological overlap remain stated limitations; sampled validation does not establish all-input equivalence."
+}
