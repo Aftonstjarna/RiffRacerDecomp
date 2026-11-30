@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched high-level recovery of the cloud device selector, with zero matching-source byte credit.",
+  "reason": "The selector’s control flow agrees with the original disassembly, including low-byte flag handling, null receivers, 32-bit address wraparound, and local-device fallback. The submitted differential test calls a byte-checked original reference and covers meaningful edge cases and relevant global and receiver changes. An independent rebuild and rerun passed. This is sampled validation, not proof of all-input equivalence or native-game integration; the unresolved layout, return contract, and global binding remain stated limitations."
+}

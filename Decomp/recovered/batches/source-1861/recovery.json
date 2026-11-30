@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Cloud device selection",
+  "summary": "At VA 0x56CA20 the thiscall selector stores either the address four bytes into the receiver or the local-device global in the active-device global. It treats the low argument byte as a nonzero flag, rejects a null receiver, and falls back to the local device if the adjusted 32-bit address wraps to zero. The body does not dereference or modify the receiver. Original evidence: Game.exe SHA-256 2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2, direct disassembly and accepted cloud_device_select.S. The original vtable at 0xA00EB4 contains this method; no direct call was found. The adjacent constructor establishes a subobject at offset 4. Return EAX happens to contain the stored address, but a source-level return contract is not established.",
+  "targets": ["cloud-device-select"],
+  "references": ["cloud-device-select"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Differential i386 calls compare the original against the portable address adapter for null, ordinary, near-wrap and real object addresses, zero and nonzero low bytes with varied upper argument bytes, and four local-device values. The test checks the stored and returned original address, local global, all other shared-global bytes, receiver bytes and FS head, and exercises the member method on a real object.",
+  "known_limits": ["The original class name, full layout, source-level return type, and indirect call sites are unresolved.", "The implementation exposes portable 32-bit global storage for the port; integration must bind it to the engine's device state.", "The C++ is behavior-oriented; matching-byte credit is not claimed."]
+}
