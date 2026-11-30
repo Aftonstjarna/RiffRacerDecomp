@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level, unmatched recovery of the cosine bridge, with zero matching-source byte credit.",
+  "reason": "The readable implementation follows the reference’s float-to-double conversion, single cosine call, and double-to-float conversion. Its callback interface intentionally substitutes for the original SSE-register import ABI, and the submission states that integration must provide the appropriate binding. I independently rebuilt and ran the submitted differential test against the accepted original bridge and thunk; it passed. The test covers representative finite values, signed zero, subnormals, infinities, NaNs, rounding boundaries, four MXCSR rounding modes, callback observations and side effects, and floating-point flags. It uses a controlled callback, so it does not establish the original CRT cosine’s numerical behavior or side effects, and sampled results do not prove all-input equivalence. The stated limits also exclude traps, DAZ/FTZ, alternate x87 settings, and nonlocal exits."
+}

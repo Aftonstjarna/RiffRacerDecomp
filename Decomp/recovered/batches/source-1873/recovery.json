@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Float cosine bridge",
+  "summary": "The cdecl bridge at 0x41f4a0 promotes its float argument to double, calls the precise SSE2 cosine import at 0x92d42c through thunk 0x8f8f22, and converts its double result back to float for the x87 return. The source exposes the imported operation as a callback.",
+  "targets": ["float-cos-precise-bridge"],
+  "references": ["float-cos-precise-bridge", "sse2-cos-precise-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct comparison with the original and accepted thunk, using an SSE-register test callback in the shared IAT. Exercises signed zero, finite values, subnormals, infinities and NaNs, representative callback outputs including rounding boundaries, four MXCSR rounding modes, output bits, converted callback input, callback count and side effects, floating-point flags, and unchanged IAT bytes.",
+  "known_limits": ["The controlled callback tests the bridge and import ABI, not the original CRT cosine implementation, its numerical accuracy, errno, or other CRT side effects.", "Tests use masked floating-point exceptions and do not cover traps, DAZ or FTZ, alternate x87 settings, or nonlocal callback exits.", "The callback adapter is a portable representation of the dependency, not the original SSE-register calling convention; integration must bind the platform's appropriate cosine implementation.", "No matching-byte credit is claimed."]
+}
