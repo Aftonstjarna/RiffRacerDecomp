@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as sampled, high-level unmatched recovery of input-deactivate, with zero matching-source byte credit.",
+  "reason": "The readable implementation matches the reference’s field offsets, store order, XInput call, and 256-byte clear. I independently rebuilt the submitted differential test against the reference routines; it passed, and I confirmed the assembled target fragment matches the original executable. The test covers patterned state, repeated calls, surrounding bytes, callback arguments, and state at the original callbacks. It does not directly instrument the recovered memset call, and controlled callbacks and sampled inputs do not establish all-input or platform equivalence. The stated layout and exceptional-path limitations remain applicable."
+}

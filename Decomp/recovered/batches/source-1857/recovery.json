@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Deactivate input state",
+  "summary": "The thiscall method at VA 0x48d240 clears its active byte, calls XInput1_3 ordinal 5 with false, clears nine 32-bit fields, and zeroes 256 bytes. The inactive branch of the window message handler calls it. Field names beyond these offsets remain unknown.",
+  "targets": ["input-deactivate"],
+  "references": ["input-deactivate", "memset-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare original and recovered methods on eight patterned objects, including repeated deactivation, with surrounding bytes and uncleared offsets checked. Controlled XInput and memset callbacks verify argument, call count, order, state visible at the XInput call, and memset destination, value and length. Install test FS and check its head after each original call.",
+  "known_limits": ["XInput and CRT behavior are represented by controlled callbacks; actual platform behavior is not tested.", "The names and meaning of the cleared fields and the full object layout remain unresolved.", "The method requires a valid writable object; invalid pointers and exceptional behavior are not tested."]
+}
