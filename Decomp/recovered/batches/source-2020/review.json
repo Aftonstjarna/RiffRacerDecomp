@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a readable, high-level unmatched recovery of the normal destruction path, with zero matching-source byte credit.",
+  "reason": "The source follows the reference control flow for virtual-base reference release, callback ordering, signed handle checks, pool reference decrement, conditional removal, and handle reset. The test calls the original routine and compares meaningful state changes across empty and multi-record ranges, reference-count boundaries, negative handles, removal cases, and callback mutation. An independent disassembly of Game.exe corroborated the target routine, and source and executable hashes matched validation.json. The portable adapter and external singleton/removal dependencies are explicit. Validation is sampled; singleton construction, failures, unwinding, nonempty names, pool growth, invalid inputs, and concurrency remain outside its demonstrated coverage."
+}

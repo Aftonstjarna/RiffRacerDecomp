@@ -1,0 +1,11 @@
+{
+ "schema": 1,
+ "classification": "high_level_unmatched",
+ "title": "Worker 12-byte record range destruction",
+ "summary": "Recover the normal path at VA 0x41db40: release each optional virtual-base reference, then decrement and conditionally remove its nonnegative resource handle and set that handle to -1. The caller supplies begin in ECX and end in EDX; the C++ entry is a portable adapter. The singleton getter and pool removal remain integration dependencies.",
+ "targets": ["worker-record12-range-destroy"],
+ "references": ["worker-record12-range-destroy", "resource-handle-remove", "pool-string-allocate", "pool-slot-release", "u16-vector-append-one"],
+ "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+ "test_description": "Direct comparisons cover empty, single and multi-record ranges; null and live objects, zero, one, two and wrapping reference counts, negative and live handles, mapped pool counts, last and non-last dense removal, callback mutation of the current handle, destructor arguments and ordering. Compare pool maps, records, free list, arena, object counts and untouched fields, and verify FS restoration after each original call. Removal uses the accepted original helper for both sides with initialized singleton, empty names and spare free-list capacity.",
+ "known_limits": ["Observed layouts and virtual-base offsets are i386-specific; a 64-bit port requires adapted integration.", "Singleton construction, allocator failures, exceptions and unwinding are not tested; singleton getter and handle removal are external integration dependencies.", "Removal comparisons use valid initialized mappings, empty names and preallocated pool and arena; nonempty names, pool growth, invalid pointers and concurrent mutation are outside these tests.", "Original type and field names are unresolved; counts use unsigned words to preserve x86 wraparound.", "No matching-byte credit or whole-game equivalence is claimed."]
+}
