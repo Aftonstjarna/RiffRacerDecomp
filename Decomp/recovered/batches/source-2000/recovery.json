@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Embedded worker construction",
+  "summary": "The thiscall constructor at 0x482bc0 initializes its 0x70-byte embedded object, preserves bytes 0x62-0x63, and appends its address to the pointer vector at offset 4 of the manager held at 0xc0d424. The object is embedded at offset 0xb8 in a caller at 0x43f3e4. The matrix identity constructor and vector append remain integration dependencies, with the former expressed directly and the latter exposed as a method.",
+  "targets": [
+    "worker-embedded-construct"
+  ],
+  "references": [
+    "worker-embedded-construct",
+    "matrix3-identity-construct",
+    "worker-pointer-vector-append",
+    "worker-pointer-ensure-spare",
+    "u32-vector-reallocate"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding i386 direct comparison with the original constructor, including 16 initial byte patterns, empty vectors, existing elements, spare capacity and growth. It compares complete guarded objects, manager, vector storage, allocator arena, import events and return pointer, checks the registered address and untouched bytes, and verifies FS head restoration. Controlled IAT callbacks implement allocation, move and delete for normal-path vector growth. All five linked accepted reference sections were compared byte-for-byte with Game.exe. GCC i386 execution returned zero; MSVC 2013 compiled impl.cpp with /O1, /O2 and /O2 /Oy-.",
+  "known_limits": [
+    "The manager lookup and vector append are port integration points; actual engine manager lifetime and allocation are not recovered here.",
+    "Windows exception dispatch, allocation failure and unwinding are not exercised; controlled callbacks only model successful allocations.",
+    "The semantic roles of most fields and the vtable identity remain unresolved; original 32-bit address layout is required.",
+    "No matching-byte claim is made."
+  ]
+}

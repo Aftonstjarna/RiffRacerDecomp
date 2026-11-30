@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The recovered constructor is acceptable as unmatched high-level source, with zero matching-source byte credit.",
+  "reason": "The source follows the reference constructor’s normal-path field initialization, preserves bytes 0x62–0x63, and delegates registration through the stated integration points. The direct-comparison test calls the original and covers varied initial bytes, empty and populated vectors, spare capacity and growth, while comparing object, vector, allocator and event state. I independently verified the submitted hashes and compiled the actual implementation as i386. The recorded tests are sampled evidence, not all-input equivalence; allocation failure, Windows exception dispatch and unwinding remain untested as disclosed."
+}
