@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker pair vector reallocation",
+  "summary": "Recover the thiscall vector reallocation at VA 0x41c5e0. It allocates eight-byte pairs, reconstructs each pooled string and copies the second word, releases the old strings and buffer, and updates the three vector pointers. Pool and allocator operations are explicit integration points.",
+  "targets": ["worker-pair-vector-reallocate"],
+  "references": ["worker-pair-vector-reallocate", "worker-pair-copy-construct-range", "pool-string-allocate", "pool-block-commit", "pool-slot-release", "array-new-forward", "operator-new-import", "memset-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare the original and recovered methods on empty, allocated-empty and populated vectors with empty and nonempty pooled strings and different valid capacities. Controlled callbacks and accepted pool helpers check allocation and release, copied values, old slots, whole pool contents, spare space, adjacent fields and FS restoration.",
+  "known_limits": ["Pool and allocation interfaces must be bound to equivalent engine or port facilities; they are outside the recovered function scope.", "Allocation failure, pool exhaustion, invalid vectors, insufficient capacity, concurrent mutation, and Windows exception dispatch and unwinding are not covered by the normal-path oracle.", "The vector and pool use original 32-bit layouts; adapting these types to a 64-bit port requires care. No byte matching is claimed."]
+}

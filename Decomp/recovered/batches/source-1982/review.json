@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level, unmatched recovery of the worker pair vector reallocation routine, with zero matching-source byte credit.",
+  "reason": "The source follows the reference’s normal-path allocation, pair construction, release, and vector update order. The submitted test calls the original routine and exercises empty and populated vectors, pooled strings, capacities, pool contents, guards, and relevant side effects. An independent 32-bit compilation succeeded, and the source and original executable hashes matched validation.json. The evidence is sampled rather than all-input equivalence; allocation failure, pool exhaustion, invalid inputs, concurrency, and Windows exception dispatch remain stated limitations. No native Windows compilation record was present."
+}
