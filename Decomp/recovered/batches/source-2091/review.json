@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The recovered routine is acceptable as high-level unmatched source with zero matching-source byte credit.",
+  "reason": "The source follows the reference control flow, including signed index checks, wrapping reference counts, removal before reloading the source, and the unconditional dirty-byte write. The direct comparisons exercise equal and differing indices, count boundaries, removal and compaction, and self-aliasing, while comparing the affected fixture state. An independent 32-bit compilation and disassembly confirmed the field offsets and control flow; source and original executable hashes also match validation.json. The Linux build uses its own member-function ABI, so integration with the original Windows thiscall ABI and external singleton and removal dependencies remains necessary. The documented tests use initialized pools and sampled valid inputs; they do not establish all-input equivalence or validate allocation, exceptions, concurrency, or nonempty names."
+}

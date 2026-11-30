@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource index assignment",
+  "summary": "Recover Game.exe VA 0x43f070: when the destination index differs from the pointed-to source, decrement the old nonnegative index's mapped reference count, remove it if the count reaches zero, copy the source index, and increment its mapped count if nonnegative. Always set the byte at object offset 0x29 to one. This thiscall routine consumes two stack arguments; the second is unused. A caller is at 0x44046e. Singleton access and pool removal are external integration dependencies.",
+  "targets": ["resource-index-assign"],
+  "references": ["resource-index-assign", "worker-animation-resource-singleton-get", "resource-handle-remove", "pool-string-allocate", "pool-slot-release", "u16-vector-append-one"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct original-versus-C++ comparisons cover equal and differing negative and nonnegative indices, both dense slots, reference counts zero, one, two and 0xffffffff, and source aliasing the destination index. The zero-count path uses the accepted removal helper with preinitialized singleton, empty names, valid mappings and spare free-list capacity. Compare all object bytes, source, pool maps, records, free list, arena, guards and untouched storage; check helper call counts, fixed globals and FS head restoration.",
+  "known_limits": [
+    "The pool layout models 32-bit pointers; a 64-bit port must adapt the layout and connect the actual singleton and removal implementations.",
+    "Removal and singleton initialization are external dependencies, not recovered here. Tests initialize the singleton and use empty names, spare storage and valid mappings; allocation, nonempty names, invalid mappings, exceptions and concurrency are not tested.",
+    "Object and field names remain unresolved; the second argument and return register have no observed semantics in this routine.",
+    "No matching-byte credit or whole-game equivalence is claimed."
+  ]
+}
