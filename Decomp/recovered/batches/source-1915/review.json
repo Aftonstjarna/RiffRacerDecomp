@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as sampled, high-level unmatched recovery of ui-visual-handle-update, with zero matching-source byte credit.",
+  "reason": "The readable C++ follows the original routine’s control flow, signed handle mapping, reference-count updates, removal and reload order, dirty flag update, and bitmap-helper call. The submitted differential test calls the accepted original routine and checks meaningful boundary cases and affected state; its documented dependency and exception limitations remain. Independently verified the source and executable hashes, inspected the original disassembly, compiled the actual implementation for 32-bit GCC and MSVC 2013, and checked the generated control flow and Windows thiscall ABI. The validation is sampled and does not establish all-input or whole-game equivalence."
+}
