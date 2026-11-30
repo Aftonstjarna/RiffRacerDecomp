@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Reallocate a vector of 12-byte records",
+  "summary": "At VA 0x429b50, the thiscall method allocates capacity times 12 bytes subject to a 0x15555555 record limit, copies the current range, deletes the old allocation, and replaces begin, end and capacity-end. Direct callers include the growth helper at 0x429be0 and calls at 0x4275de and 0x490caf. The three words per record have unknown meaning.",
+  "targets": ["record12-vector-reallocate"],
+  "references": ["record12-vector-reallocate", "record12-copy-range"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare original and recovered methods with empty, allocated-empty, one-record and multi-record vectors, zero and nonzero capacities, the allocation limit and overflow, and controlled allocation failure. Shared IAT callbacks record allocation size, failure and deletion order, vector state at callbacks, and destination contents at deletion; compare resulting pointers, records, untouched storage and object guards. Install FS and check its head after each original call.",
+  "known_limits": ["Allocator, delete and failure hooks are controlled test callbacks, not the Windows CRT. The failure import normally does not return; a returning callback is exercised only for empty ranges to inspect the observed continuation.", "Capacity must be sufficient for existing elements; the original copy helper does not enforce this, and undersized storage, invalid ranges, allocation overlap and exceptions are not tested.", "The individual record fields, allocator implementation and full owning object are unresolved. This is high-level recovery, not byte-matching credit."]
+}

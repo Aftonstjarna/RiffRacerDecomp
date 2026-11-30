@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level, unmatched recovery of the record-vector reallocation routine, with zero matching-source byte credit.",
+  "reason": "The readable source follows the reference allocation limit, copy, deletion, and pointer-update sequence for the stated valid-range cases. The submitted tests call the original and compare callback order, vector state, copied data, storage, and guards across meaningful boundary and failure cases. Source and executable hashes agree with the validation record, and an independent 32-bit compilation succeeded. Validation is sampled rather than proof of all-input equivalence; invalid ranges, undersized allocations, overlap, exceptions, and the real CRT allocator remain outside the stated coverage. Native Windows compilation was not recorded."
+}
