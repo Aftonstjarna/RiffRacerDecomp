@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a readable, high-level unmatched recovery of the worker byte-vector reallocation routine. Matching-source byte credit remains zero.",
+  "reason": "The implementation follows the reference control flow, 32-bit field layout, callback order, field reloads, deletion, and updates. An independent i386 build and differential test passed, and the 111-byte reference routine was independently checked against the original executable. The submitted cases cover meaningful empty, nonempty, resizing, callback-mutation, and controlled failure scenarios. These are sampled checks, not all-input equivalence; real allocation failure and exception unwinding remain untested as documented."
+}

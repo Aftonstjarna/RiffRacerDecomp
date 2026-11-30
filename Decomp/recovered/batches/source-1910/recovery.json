@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker byte vector reallocation",
+  "summary": "Recover the thiscall method at Game.exe VA 0x51a450 (RVA 0x11a450, 111 bytes). The three i386 pointer fields at offsets 0, 4 and 8 are the allocation start, logical end and capacity end. For nonzero requested capacity it allocates that many bytes and invokes the bad-allocation helper if allocation returns null. It unconditionally moves the old logical byte range, reloads its fields, conditionally deletes the old allocation, and writes the new start, capacity end and logical end. Direct callers at 0x59c929 and 0x59c943 reserve 0x10000 bytes; 0x5c1dbf requests the current size plus one. The accepted assembly was compared with the immutable original, SHA-256 2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2. Allocation, move, deletion and failure are external integration dependencies.",
+  "targets": ["worker-byte-vector-reallocate"],
+  "references": ["worker-byte-vector-reallocate"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Thirteen direct original-versus-C++ cases use the exact 4096-byte shared IAT at 0x92d000 with controlled allocator, bad-allocation, memmove and delete callbacks. Cover empty null and non-null storage, zero, equal, larger, smaller and UINT32_MAX requested capacities, nonempty data, a callback that changes the end pointer during memmove, and controlled allocator failure with a returning failure stub. Compare fields, all old and new bytes, guards, call order and arguments, and field states at allocation, move and deletion; independently check expected calls and contents. Install initialized FS backing and check its head after each original call. The original assembly is linked at 0x51a450 and its 111 bytes were checked against Game.exe. GCC i386 behavioral test passed; implementation also compiled with MSVC 2013 O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The original failure import is std::_Xbad_alloc; real throwing and unwinding are not tested. Returning from the controlled failure stub only probes the literal continuation and does not model the real CRT.",
+    "Zero capacity with nonempty storage, or a requested capacity smaller than the current size, causes the original to request an unsafe move with a real allocator or memmove; such cases use a controlled no-access callback or overprovisioned test storage and are not safe usage guarantees.",
+    "The UINT32_MAX test uses a controlled allocator returning a small buffer, with zero bytes copied; it does not validate actual large allocation or memory accessibility. The unsigned comparison against 0xffffffff in the original cannot be true for a 32-bit argument.",
+    "The fields and pointer arithmetic model the observed 32-bit ABI; a native 64-bit port needs its own layout and valid allocation-size constraints. The integration functions must implement the relevant allocator, deallocator, memmove and failure semantics.",
+    "No claim is made for invalid object pointers, concurrency, allocator internals, exception dispatch, or matching compiled bytes."
+  ]
+}
