@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched recovery of worker stop cleanup, with zero matching-source byte credit.",
+  "reason": "The source follows the reference routine’s preparation, registry initialization, retention checks, reference release, pool marking, and cleanup flag transitions for the stated valid-object assumptions. The test calls the original and compares fixture bytes, globals, callback order, allocation counts, and FS restoration across empty, populated, retained, null-entry, and reference-count cases. An independent 32-bit compilation succeeded, and the submitted source and original executable hashes matched validation.json. The sampled test does not establish all-input equivalence; allocation failure, exceptions, scheduling, and OS event semantics remain outside the stated scope. No native_windows_compilation evidence is present, and fragment byte equality does not establish source matching."
+}

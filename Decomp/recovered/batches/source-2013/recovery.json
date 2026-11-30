@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker stop cleanup",
+  "summary": "Recover the 0x498e00 worker cleanup: prepare the worker, temporarily set its cleanup flag, lazily obtain the resource registry, and release eligible resource references and mark their pool chains.",
+  "targets": ["worker-stop-cleanup"],
+  "references": ["worker-stop-cleanup", "worker-prepare-cleanup", "worker-collect-slot", "worker-flush-slot", "worker-slot-reset", "worker-record-range-clear", "worker-pair-vector-construct", "u32-vector-reallocate", "pool32-chain-set-bitmap"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare the original and recovered method with shared accepted preparation and pool helpers, controlled synchronization, reference-release and allocator callbacks, and valid empty and populated registries. Check full fixture bytes, callback ordering, registry allocation, bitmap updates, retained groups, null entries, reference counts, worker flag and restored FS head.",
+  "known_limits": ["The 32-bit object layout and names are inferred from field accesses; engine integration must provide the existing helper and registry bindings.", "The constructor and preparation helpers are dependencies, not recovered here. Normal allocation success and valid object graphs are assumed; allocation failure leads the original to dereference null.", "Controlled single-threaded callbacks do not model real thread scheduling, exceptions or operating-system event semantics.", "No machine-code matching claim is made."]
+}
