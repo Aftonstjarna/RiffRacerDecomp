@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The submitted bridge is a readable high-level recovery of the original promotion, power-call, and narrowing sequence, with zero matching-source byte credit.",
+  "reason": "The accepted assembly confirms the two float-to-double conversions, precise-power thunk call, double-to-float conversion, and x87 return. The callback-based interface and its ABI difference are explicitly documented. The differential test calls the original bridge and exercises signed zeros, subnormals, infinities, NaNs, rounding boundaries, MXCSR modes, callback arguments and side effects. An independent GCC i386 compilation and disassembly confirmed the submitted implementation's control flow; source and original executable hashes also matched validation.json. The controlled callback does not validate the CRT power implementation, traps, or all possible inputs, so the passing sampled test is not all-input equivalence."
+}

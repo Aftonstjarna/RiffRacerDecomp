@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Float precise power bridge",
+  "summary": "The cdecl bridge at VA 0x4f2590 promotes two float arguments to double, calls the precise SSE2 power import at 0x92d424 through thunk 0x8f8f2e, and narrows the result to float for an x87 return. Caller 0x512250 passes two stack arguments and pops them; other direct calls occur at 0x544957, 0x5453ec, 0x5a3238, 0x5a4c83, 0x5a5dd8 and 0x5b5c9c. The source represents the imported operation with a portable callback.",
+  "targets": ["float-pow-precise-bridge"],
+  "references": ["float-pow-precise-bridge", "sse2-pow-precise-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare directly against the original bridge and accepted thunk using a controlled SSE-register callback in the shared IAT. Cross product of signed zeros, normal values, subnormals, infinities and quiet and signaling NaNs in both argument positions, and controlled double outputs including rounding boundaries, overflow, underflow and NaNs, under all MXCSR rounding modes and DAZ/FTZ combinations. Compare output bits, both promoted callback arguments, invocation count, callback side effect and MXCSR flags; verify the remaining IAT bytes are unchanged.",
+  "known_limits": [
+    "The controlled callback tests the bridge and import ABI, not the original CRT power implementation, its numerical results, errno or other CRT side effects.",
+    "The callback adapter uses a portable ordinary function pointer rather than the original private SSE-register ABI; integration must supply a suitable power dependency.",
+    "Tests use masked floating-point exceptions and do not cover traps, alternate x87 control settings, or nonlocal callback exits.",
+    "C++ conversions depend on compiler and floating-point configuration; the differential tests use the specified GCC i386 SSE build.",
+    "No matching-byte credit is claimed."
+  ]
+}
