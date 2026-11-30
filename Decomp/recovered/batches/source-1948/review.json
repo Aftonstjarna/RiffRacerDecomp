@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as an unmatched high-level recovery with zero matching-source byte credit.",
+  "reason": "The source control flow and 32-bit count arithmetic agree with the reference routine for the modeled paths. The tests call the original and compare vector fields, allocation and deletion effects, copied records, untouched storage, and FS state across empty, full, partially filled, and selected offset cases. Source and executable hashes match the validation record, and an independent 32-bit compilation of the submitted implementation succeeded. Error and allocation failures, huge capacities, malformed vectors, and native Windows compilation remain unverified as stated; sampled testing does not establish all-input equivalence."
+}

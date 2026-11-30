@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Ensure spare capacity for 12-byte records",
+  "summary": "At 0x429be0 a thiscall vector method ignores its stack argument, returns when at least one record fits, otherwise checks the size limit and invokes the 0x429b50 reallocator with the larger of size plus one and 1.5 times the existing capacity, or the minimum when geometric growth exceeds the limit.",
+  "targets": ["record12-vector-ensure-spare"],
+  "references": ["record12-vector-ensure-spare", "record12-vector-reallocate", "record12-copy-range"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare original and recovered methods for empty/null vectors and all valid sizes up to capacities 24, varying the ignored argument, and non-growing partial or negative spare offsets. Controlled allocation and delete callbacks compare allocation size, old pointer, vector fields, copied records, untouched storage and FS head.",
+  "known_limits": ["The reallocator and length-error function are integration dependencies, not recovered implementations; the test provides controlled substitutes for them.", "Throwing length and allocation failures, huge capacities and malformed vectors are not exercised against the original. The original error import is expected not to return.", "Only the 32-bit original layout and normal-path behavior are modeled; native 64-bit vector layout differs."]
+}
