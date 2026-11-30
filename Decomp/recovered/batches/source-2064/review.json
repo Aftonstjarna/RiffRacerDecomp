@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, behavior-validated unmatched source with zero matching-source byte credit.",
+  "reason": "The recovered control flow agrees with the referenced append routine for the documented 32-bit normal-path scope, including internal-source relocation, growth, reference retention and null destination handling. The tests call the original reference and cover meaningful vector, aliasing, null and side-effect cases. An independent 32-bit compilation succeeded, and the submitted source and original executable hashes matched the validation record. Allocation failures, exceptions, malformed inputs and 64-bit adaptation remain documented limitations; sampled validation does not establish all-input equivalence."
+}

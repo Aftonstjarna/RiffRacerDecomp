@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource reference append",
+  "summary": "The thiscall routine at 0x442880 appends a four-byte resource reference to a three-pointer vector. If the source slot lies within the existing range it saves its index before growth and reloads it afterward. It copies the pointer and increments the count at the reference subobject located by the object's offset table. Growth is delegated to the existing helper at 0x4428f0.",
+  "targets": ["resource-record-append"],
+  "references": ["resource-record-append", "pointer-vector-ensure-spare-4428f0", "worker-view-pointer-vector-reallocate", "worker-ref-pointer-range-copy", "worker-view-pointer-range-destroy"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare the original and recovered append with accepted growth and reallocation references, controlled allocation and deletion callbacks, and initialized FS storage. Exercise external and internal references including nulls and repeated objects, an external source at end, allocated and unallocated empty vectors, spare and full capacities through 24, all internal indices, and a synthetic null destination that advances without reading its source. Verify vector contents, pointer fields, allocation and deletion, reference counts, guards, untouched object fields and FS restoration.",
+  "known_limits": ["The surrounding port supplies resource_record_ensure_spare with the behavior of the original 0x4428f0 helper; allocation failures, exceptions and unwind paths are not exercised.", "The original layout is 32-bit; a 64-bit port must adapt slot widths and address arithmetic. Resource and owner types remain unresolved.", "Malformed pointers, unaligned internal slots, impossible sizes and null destination following growth are outside the controlled normal-path fixture.", "Behavioral recovery is not a byte-matching claim."]
+}
