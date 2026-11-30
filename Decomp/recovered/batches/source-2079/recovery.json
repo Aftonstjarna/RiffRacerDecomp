@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Sprite record range release",
+  "summary": "At 0x44bdd0, traverse a half-open range of 20-byte records. For each non-null first field, read the signed owner offset from its first table at +4, decrement the owner count at +4 with 32-bit wrapping, and invoke owner virtual slot zero with argument 1 when it becomes zero. Records are not cleared. Callers at 0x443698, 0x44b96d and 0x44bcd5 release the range before freeing its storage.",
+  "targets": ["sprite-record-release-range"],
+  "references": ["sprite-record-release-range"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare original and recovered routines for empty, null, interior and full ranges, aliased references, zero count wrapping, decrements to nonzero and zero, and a callback that mutates a future record. Compare callback identity, flags, count and order, all record fields, object counters and sentinel fields, and FS head restoration after each original call.",
+  "known_limits": ["The original class names, record payload, table meaning, and virtual operation semantics are unresolved.", "Valid 32-bit layouts, an end reachable by 20-byte increments, and valid object and callback pointers are required; invalid ranges and pointers are not tested.", "Throwing or nonlocal-exit callbacks, concurrent mutation, real object destruction and full engine integration are not tested.", "Behavioral samples do not establish compiler byte matching or 64-bit ABI compatibility."]
+}
