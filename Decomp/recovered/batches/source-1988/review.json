@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched recovery of the worker slot collection routine, with zero matching-source byte credit.",
+  "reason": "The submitted control flow and 32-bit layouts agree with the reference for the stated valid-input scope, including preserving the pre-wait result index, re-reading the selected slot after waiting, recycling records, and resetting the slot. The tests call the original and cover both slots, wait and skip-wait paths, growth, callback side effects, and changes to the active range. An independent SHA-256 check confirmed the submitted source and original executable hashes recorded in validation. The helper implementations, exceptional and concurrent behavior, and the unusual stack-alias branch remain outside the stated scope; sampled validation does not establish all-input equivalence."
+}

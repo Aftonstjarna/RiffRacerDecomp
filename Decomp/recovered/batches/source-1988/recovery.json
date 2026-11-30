@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Collect worker slot",
+  "summary": "Recover the worker thiscall at 0x492610: conditionally wait, return the owner's indexed result, reset and recycle the selected slot's records, and reset the slot using engine helper bindings.",
+  "targets": [
+    "worker-collect-slot"
+  ],
+  "references": [
+    "worker-collect-slot",
+    "worker-record-reset",
+    "worker-reference-range-clear",
+    "worker-pointer-ensure-spare",
+    "u32-vector-reallocate",
+    "worker-slot-reset"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Compare directly with the original on both slot indices, wait and skip-wait paths, empty and populated slots, pointer-vector growth, changing index during wait, a release callback extending the active range, and release side effects. Check returns, wait arguments, record and slot bytes, vector contents, owner and untouched context bytes, callback ordering, and FS head restoration.",
+  "known_limits": [
+    "Slot and record semantics and engine ownership remain unresolved; service bindings must be supplied by the engine port.",
+    "Valid 32-bit two-slot layouts and normal returning callbacks are covered; invalid indices, allocation failures, exceptions, concurrent workers, and real Windows waiting are outside the controlled tests.",
+    "The original vector's rare alias branch involving its own stack-local pointer is not reachable with ordinary disjoint valid vector storage and is not modeled.",
+    "The helper boundaries are integration bindings; tests use audited original reset and allocation helpers, so their independent port implementations are outside this scope."
+  ]
+}
