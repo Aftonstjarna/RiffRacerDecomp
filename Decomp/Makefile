@@ -9270,3 +9270,29 @@ test-cycle-resource-name-handle-text: $(OUT)/reriff-match $(OUT)/resource_name_h
 
 test-recovered: test-cycle-resource-name-handle-text
 .PHONY: test-cycle-resource-name-handle-text
+
+# Reviewed cycle reference: resource-pointer-vector-ensure-spare (assembly evidence only).
+$(OUT)/resource_pointer_vector_ensure_spare.bin: native/resource_pointer_vector_ensure_spare.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_pointer_vector_ensure_spare.o
+	ld -m elf_i386 -Ttext=0x43ef50 -e original_resource_pointer_vector_ensure_spare $(OUT)/resource_pointer_vector_ensure_spare.o -o $(OUT)/resource_pointer_vector_ensure_spare.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_pointer_vector_ensure_spare.elf $@
+
+test-cycle-resource-pointer-vector-ensure-spare: $(OUT)/reriff-match $(OUT)/resource_pointer_vector_ensure_spare.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-pointer-vector-ensure-spare $(OUT)/resource_pointer_vector_ensure_spare.bin $(OUT)/resource-pointer-vector-ensure-spare-comparison.json
+
+test-recovered: test-cycle-resource-pointer-vector-ensure-spare
+.PHONY: test-cycle-resource-pointer-vector-ensure-spare
+
+# Reviewed cycle reference: resource-auxiliary-construct (assembly evidence only).
+$(OUT)/resource_auxiliary_construct.bin: native/resource_auxiliary_construct.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_auxiliary_construct.o
+	ld -m elf_i386 -Ttext=0x43f0e0 -e original_resource_auxiliary_construct $(OUT)/resource_auxiliary_construct.o -o $(OUT)/resource_auxiliary_construct.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_auxiliary_construct.elf $@
+
+test-cycle-resource-auxiliary-construct: $(OUT)/reriff-match $(OUT)/resource_auxiliary_construct.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-auxiliary-construct $(OUT)/resource_auxiliary_construct.bin $(OUT)/resource-auxiliary-construct-comparison.json
+
+test-recovered: test-cycle-resource-auxiliary-construct
+.PHONY: test-cycle-resource-auxiliary-construct

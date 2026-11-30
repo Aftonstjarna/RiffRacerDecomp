@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 162366,
-  "remaining_bytes": 8473026,
-  "verified_percent": 1.8802389051938813,
-  "registered_blocks": 756,
-  "exact_blocks": 756,
+  "verified_bytes": 162564,
+  "remaining_bytes": 8472828,
+  "verified_percent": 1.8825317947349698,
+  "registered_blocks": 758,
+  "exact_blocks": 758,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -1570,6 +1570,15 @@
       "candidate_sha256": "e4d68176f6f7e9f7e9e252b329829bf23b29c4a2a867ef55e5806156389f8d13"
     },
     {
+      "name": "resource-pointer-vector-ensure-spare",
+      "file_offset": 254800,
+      "size": 115,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "c79bba2fd561e2c591b7ecee7f7f090d55d8cb1a4c4aa50c9745d580f241511c",
+      "candidate_sha256": "c79bba2fd561e2c591b7ecee7f7f090d55d8cb1a4c4aa50c9745d580f241511c"
+    },
+    {
       "name": "reference-slot-assign-range",
       "file_offset": 254928,
       "size": 86,
@@ -1586,6 +1595,15 @@
       "byte_equal": true,
       "reference_sha256": "667f47956a339f0eb5133a594284fbd1a89d4dcc6df9702b84b8c2b867c0d226",
       "candidate_sha256": "667f47956a339f0eb5133a594284fbd1a89d4dcc6df9702b84b8c2b867c0d226"
+    },
+    {
+      "name": "resource-auxiliary-construct",
+      "file_offset": 255200,
+      "size": 83,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "a6907b32a20d0f456230ebc80a97937ab4eb8978836183eb863c2068dd0b915d",
+      "candidate_sha256": "a6907b32a20d0f456230ebc80a97937ab4eb8978836183eb863c2068dd0b915d"
     },
     {
       "name": "worker-resource-handle-set",
