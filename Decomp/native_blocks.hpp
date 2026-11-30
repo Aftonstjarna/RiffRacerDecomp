@@ -3,7 +3,10 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"model-viewer-transform-update",0x3fc60,236},
+  return {NativeBlock{"resource-record-append",0x42880,104},
+                     NativeBlock{"resource-record-initialize",0x42690,124},
+                     NativeBlock{"resource-record-create",0x427e0,147},
+                     NativeBlock{"model-viewer-transform-update",0x3fc60,236},
                      NativeBlock{"ui-sprite-set-handle-13c",0x1f920,151},
                      NativeBlock{"matrix-basis-from-vectors",0x582a0,221},
                      NativeBlock{"resource-slot-5c-assign-consume",0x3f1b0,145},

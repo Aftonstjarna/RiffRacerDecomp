@@ -9348,3 +9348,42 @@ test-cycle-model-viewer-transform-update: $(OUT)/reriff-match $(OUT)/model_viewe
 
 test-recovered: test-cycle-model-viewer-transform-update
 .PHONY: test-cycle-model-viewer-transform-update
+
+# Reviewed cycle reference: resource-record-create (assembly evidence only).
+$(OUT)/resource_record_create.bin: native/resource_record_create.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_record_create.o
+	ld -m elf_i386 -Ttext=0x4427e0 -e original_resource_record_create $(OUT)/resource_record_create.o -o $(OUT)/resource_record_create.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_record_create.elf $@
+
+test-cycle-resource-record-create: $(OUT)/reriff-match $(OUT)/resource_record_create.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-record-create $(OUT)/resource_record_create.bin $(OUT)/resource-record-create-comparison.json
+
+test-recovered: test-cycle-resource-record-create
+.PHONY: test-cycle-resource-record-create
+
+# Reviewed cycle reference: resource-record-initialize (assembly evidence only).
+$(OUT)/resource_record_initialize.bin: native/resource_record_initialize.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_record_initialize.o
+	ld -m elf_i386 -Ttext=0x442690 -e original_resource_record_initialize $(OUT)/resource_record_initialize.o -o $(OUT)/resource_record_initialize.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_record_initialize.elf $@
+
+test-cycle-resource-record-initialize: $(OUT)/reriff-match $(OUT)/resource_record_initialize.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-record-initialize $(OUT)/resource_record_initialize.bin $(OUT)/resource-record-initialize-comparison.json
+
+test-recovered: test-cycle-resource-record-initialize
+.PHONY: test-cycle-resource-record-initialize
+
+# Reviewed cycle reference: resource-record-append (assembly evidence only).
+$(OUT)/resource_record_append.bin: native/resource_record_append.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_record_append.o
+	ld -m elf_i386 -Ttext=0x442880 -e original_resource_record_append $(OUT)/resource_record_append.o -o $(OUT)/resource_record_append.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_record_append.elf $@
+
+test-cycle-resource-record-append: $(OUT)/reriff-match $(OUT)/resource_record_append.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-record-append $(OUT)/resource_record_append.bin $(OUT)/resource-record-append-comparison.json
+
+test-recovered: test-cycle-resource-record-append
+.PHONY: test-cycle-resource-record-append
