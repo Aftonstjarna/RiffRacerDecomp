@@ -9322,3 +9322,29 @@ test-cycle-matrix-basis-from-vectors: $(OUT)/reriff-match $(OUT)/matrix_basis_fr
 
 test-recovered: test-cycle-matrix-basis-from-vectors
 .PHONY: test-cycle-matrix-basis-from-vectors
+
+# Reviewed cycle reference: ui-sprite-set-handle-13c (assembly evidence only).
+$(OUT)/ui_sprite_set_handle_13c.bin: native/ui_sprite_set_handle_13c.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/ui_sprite_set_handle_13c.o
+	ld -m elf_i386 -Ttext=0x41f920 -e original_ui_sprite_set_handle_13c $(OUT)/ui_sprite_set_handle_13c.o -o $(OUT)/ui_sprite_set_handle_13c.elf
+	objcopy -O binary --only-section=.text $(OUT)/ui_sprite_set_handle_13c.elf $@
+
+test-cycle-ui-sprite-set-handle-13c: $(OUT)/reriff-match $(OUT)/ui_sprite_set_handle_13c.bin
+	$(OUT)/reriff-match native-check "$(GAME)" ui-sprite-set-handle-13c $(OUT)/ui_sprite_set_handle_13c.bin $(OUT)/ui-sprite-set-handle-13c-comparison.json
+
+test-recovered: test-cycle-ui-sprite-set-handle-13c
+.PHONY: test-cycle-ui-sprite-set-handle-13c
+
+# Reviewed cycle reference: model-viewer-transform-update (assembly evidence only).
+$(OUT)/model_viewer_transform_update.bin: native/model_viewer_transform_update.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/model_viewer_transform_update.o
+	ld -m elf_i386 -Ttext=0x43fc60 -e original_model_viewer_transform_update $(OUT)/model_viewer_transform_update.o -o $(OUT)/model_viewer_transform_update.elf
+	objcopy -O binary --only-section=.text $(OUT)/model_viewer_transform_update.elf $@
+
+test-cycle-model-viewer-transform-update: $(OUT)/reriff-match $(OUT)/model_viewer_transform_update.bin
+	$(OUT)/reriff-match native-check "$(GAME)" model-viewer-transform-update $(OUT)/model_viewer_transform_update.bin $(OUT)/model-viewer-transform-update-comparison.json
+
+test-recovered: test-cycle-model-viewer-transform-update
+.PHONY: test-cycle-model-viewer-transform-update
