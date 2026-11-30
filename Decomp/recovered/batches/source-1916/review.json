@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, behavior-validated unmatched source with zero matching-source byte credit.",
+  "reason": "The recovered control flow and 32-bit container layout agree with the original allocation, copy, deletion, and pointer-update sequence. The submitted tests call byte-checked original routines and cover empty and populated ranges, allocation boundaries, failure callbacks, buffer contents, pointer results, and callback order. An independent rebuild and test passed, and the linked reference fragments matched the corresponding bytes in Game.exe. The documented limits on valid ranges, external hooks, exception propagation, and address arithmetic remain material; sampled tests do not establish all-input equivalence."
+}

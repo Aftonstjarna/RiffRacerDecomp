@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "eafe198b345757539814e5f4b42af78ac7badc901bb9cb742bd224939ee6c8d2",
+    "impl.hpp": "e595955260ca034b8a33c5485c19a17b32e30ff4fa4ed37747d996e4af51381a",
+    "test.cpp": "5796a33d7bb9b81ab371ffc47880f36ff966e1cfd6e2a296cc7067fab8d49915"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 127,
+      "candidate_size": 127,
+      "candidate_sha256": "1e2795209b08a6ccfd221e47fcfba12db8925bf91f17cc50a3a09e0c844dd572",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "1e2795209b08a6ccfd221e47fcfba12db8925bf91f17cc50a3a09e0c844dd572",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "worker-record32-reallocate",
+      "rva": 1179776,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 76,
+      "candidate_size": 76,
+      "candidate_sha256": "83b32a52075637f2c64263799b578499370a9392b709c459e1853a273ec3ed46",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "83b32a52075637f2c64263799b578499370a9392b709c459e1853a273ec3ed46",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "record32-copy-construct-range",
+      "rva": 1182784,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "d07f31d9ff72cce2e8fea387a0c7ca808ed12dc2",
+  "test_output": "worker record32 reallocate comparisons passed\n"
+}
