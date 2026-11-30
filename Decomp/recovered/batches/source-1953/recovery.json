@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource slot assignment and reference consumption",
+  "summary": "At VA 0x43f1b0 the thiscall method replaces the pointer at owner offset 0x5c, releasing the previous reference before storing and retaining the replacement, then consumes the incoming reference even for self-assignment. Each count is in a subobject reached through the signed 32-bit table adjustment at offset 4; a zero count invokes its first virtual function with argument 1. The caller at 0x440383 passes the owner in ECX and an already retained argument on the stack. Original disassembly and the accepted reference are the primary evidence. This is readable normal-path recovery, not matching-byte source.",
+  "targets": ["resource-slot-5c-assign-consume"],
+  "references": ["resource-slot-5c-assign-consume"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct GCC i386 thiscall comparisons with the accepted original across all null, distinct and identical slot/input choices and count values 0, 1, 2 and 0xffffffff. Test-owned adjusted subobjects record destructor arguments, order, count and observed slot; snapshots compare resulting counts, slot, callbacks and untouched owner/object fields. Explicit FS setup is required and its head checked after every original call. GCC and pinned MSVC 2013 O1, O2 and O2 /Oy- compile; GCC member disassembly confirms ECX this and ret 4.",
+  "known_limits": [
+    "The original has Windows SEH registration and unwind behavior; exception dispatch and throwing destructors are not implemented or tested.",
+    "Controlled callbacks do not free objects or mutate state; reentrant destructors and invalid or dangling pointers are not validated.",
+    "The interface and control structures describe observed 32-bit layout, not established engine type names or a native 64-bit binary layout.",
+    "Sampled normal-path comparisons do not establish all-input equivalence or compiler-built byte matching."
+  ]
+}

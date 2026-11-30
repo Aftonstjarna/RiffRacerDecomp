@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The submitted source is a supported high-level, unmatched recovery of the resource slot assignment routine. It receives zero matching-source byte credit.",
+  "reason": "The source follows the accepted routine’s normal-path control flow, including release-before-store, retention of a replacement, consumption on self-assignment, 32-bit count wraparound, and the adjusted control-subobject callback. The test calls the original and covers null, distinct and identical pointers, boundary count values, callback observations, resulting counts, slot changes and FS restoration. Independently assembling the reference and comparing its 145 bytes with Game.exe succeeded; the submitted implementation also compiled as i386, with ECX this and ret 4 confirmed in its disassembly. Source hashes match validation.json. The stated exclusions for SEH, throwing or reentrant callbacks and invalid pointers remain material; sampled validation does not establish all-input equivalence."
+}
