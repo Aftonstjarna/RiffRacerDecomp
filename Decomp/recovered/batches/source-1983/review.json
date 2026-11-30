@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, high-level unmatched recovery of the allocator statistics snapshot, with zero matching-source byte credit.",
+  "reason": "The implementation’s traversal, unsigned arithmetic, six output fields, lock ordering and return value agree with the original routine for the examined behavior. The tests call the original and cover meaningful alignment, flag, sentinel, range and wrap cases, as well as output guards and lock side effects. An independent 32-bit compilation succeeded, and the submitted source hashes and original executable hash matched the validation record. The injected environment and calling-convention difference are disclosed; invalid pointers, exception paths, concurrency and nonterminating malformed headers remain untested. Sampled validation does not establish all-input equivalence."
+}

@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Allocator statistics snapshot",
+  "summary": "Recover the six-word allocator snapshot and its locked block traversal from Game.exe VA 0x4b53c0. The implementation takes an explicit environment for the original globals and critical-section operations.",
+  "targets": [
+    "allocator-statistics-snapshot"
+  ],
+  "references": [
+    "allocator-statistics-snapshot"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Compare the original stdcall routine and portable implementation with audited shared IAT/global fixtures and test-owned heap headers. Assert six results, return pointer, clearing before lock, enter/leave order and lock address, unchanged guard words, heap and input globals, and FS head restoration. Cover uninitialized heap, alignment, both flag bits, sentinel and marker stops, range ends, arithmetic wrap and address wrap. A callback also changes the marker on entry to check that state is read under the lock.",
+  "known_limits": [
+    "Original field names and the allocator's complete invariants remain unknown; descriptive names express only observed arithmetic.",
+    "Lock callbacks model call ordering and identity, not real Windows synchronization or concurrent mutation.",
+    "Malformed zero-size headers may make the original loop indefinitely; invalid pointers and exception paths are not tested.",
+    "The implementation uses explicit injected state and callbacks for portable use rather than binding original process globals or reproducing the binary calling convention."
+  ]
+}
