@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "UI visual resource handle update",
+  "summary": "Recovered the i386 thiscall method at Game.exe VA 0x455010 (RVA 0x55010). When the value at object +0x1c differs from the pointed-to handle, it decrements the signed-16-bit mapped record count for a nonnegative old handle, removes it if the unsigned count becomes zero, then reloads and stores the source and increments the new nonnegative handle's count. Every call sets bit 0x1000 at +0x170 and invokes the bitmap chain helper. Direct original disassembly and accepted assembly establish the behavior; the caller at 0x48b934 passes a pointer to a definition field. Manager retrieval, removal and bitmap propagation are external integration dependencies.",
+  "targets": ["ui-visual-handle-update-1c"],
+  "references": ["ui-visual-handle-update-1c", "resource-manager-get", "resource-handle-remove", "pool32-chain-set-bitmap", "pool-string-allocate", "pool-slot-release", "u16-vector-append-one"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "492 direct original-versus-C++ comparisons exercise equal and distinct negative and nonnegative handles, self aliasing, signed negative mapping, reference counts 0, 1, 2 and UINT32_MAX, one- and three-node chains, and bitmap bit-count boundaries. Both sides use accepted original removal and bitmap helpers with initialized manager, empty names, valid two-record maps, preallocated free-list capacity and shared globals. Compare full object fields and padding, manager maps and records, free list, arena, bitmap, source, guards, global and cookie preservation; independently check dependency call counts and bitmap results. Install test-owned FS and verify its head after each original call. GCC i386 freestanding execution and pinned MSVC 2013 compilation at O1, O2 and O2 /Oy- passed.",
+  "known_limits": [
+    "Manager getter, removal and chain bitmap helper remain external interfaces; their complete implementations and engine initialization are outside this bounded recovery.",
+    "Removal tests use valid preallocated storage, empty names and spare free-list capacity; nonempty names, allocation, singleton construction, invalid handles, exceptions and concurrent mutation are not exercised.",
+    "Observed layouts and pointer arithmetic describe the original 32-bit ABI; a 64-bit port must adapt the layout and integrate its own equivalent manager and bitmap operations.",
+    "Normal-path comparisons do not validate Windows exception dispatch or whole-game behavior. No compiler-byte matching credit is claimed."
+  ]
+}
