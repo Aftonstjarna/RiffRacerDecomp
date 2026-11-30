@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as high-level unmatched source recovery with zero matching-source byte credit.",
+  "reason": "The implementation’s 32-bit layouts, callback arguments, captured camera pointer, ordered transfers, diagnostic calls, and global reload agree with the reference routine. An independent check confirmed the 236-byte reference fragment and diagnostic strings against Game.exe; the submitted implementation also compiled with the recorded GCC flags. The differential test calls the original and covers meaningful callback mutations, visibility states, floating-point edge values, and camera snapshots. Its sampled results do not establish all-input equivalence, and the stated limitations remain applicable."
+}
