@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker resource handle assignment",
+  "summary": "Recover the i386 thiscall method at Game.exe VA 0x43f140 (RVA 0x3f140, 104 bytes). If the handle at object +0x24 differs from the source's first 32-bit word, a nonnegative old handle's signed 16-bit mapping selects an eight-byte record whose unsigned reference count is decremented; when it becomes zero the original obtains the manager again and removes the reloaded old handle. It then reloads and stores the source, and increments the mapped record for a nonnegative new handle. Equal values skip these operations. Every call invokes the chain bitmap helper with this. Direct original disassembly and accepted reference confirm the method and calls at 0x4401eb and 0x452712; getter, removal, and bitmap update remain external integration dependencies.",
+  "targets": ["worker-resource-handle-set"],
+  "references": ["worker-resource-handle-set", "worker-model-resource-get", "resource-handle-remove", "pool32-chain-set-bitmap", "pool-string-allocate", "pool-slot-release", "u16-vector-append-one"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "484 direct original-versus-C++ i386 comparisons: negative, equal, and distinct handles; counts 0, 1, 2 and UINT32_MAX; self alias; signed negative remapping; single and three-node bitmap chains and bit-count boundaries. The zero-count path uses the accepted original pool removal, with preinitialized singleton, empty names, valid two-record maps and free-list capacity. Test asserts helper counts on the recovered side, both complete fixture states including maps, reverse maps, records, arena, free list, object padding and guards, expected bitmap bits, unchanged shared globals and cookie, and restored test-owned FS head after each original call. The shared fixture supplies the getter and bitmap globals.",
+  "known_limits": [
+    "The singleton getter, pool removal and chain marking are external interfaces; their full implementation and initialization are outside this bounded recovery.",
+    "Removal comparisons use preinitialized valid storage, empty names and spare free-list capacity; allocation, nonempty names, invalid handles, exception paths, concurrent mutation and singleton construction are not exercised.",
+    "The layout shown is the observed 32-bit layout. Native 64-bit port integration requires adapting pointer-sized fields and preserving engine semantics.",
+    "The original does not validate handle indices or mapped slots here. Invalid pointers and out-of-range handles are not tested.",
+    "Behavioral validation covers controlled normal paths, not Windows SEH dispatch or whole-game equivalence. No matching-byte credit is claimed."
+  ]
+}
