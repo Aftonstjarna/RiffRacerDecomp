@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched high-level source with zero matching-source byte credit.",
+  "reason": "The implementation follows the reference routine’s handle resolution, empty-name clearing, reference-count decrement, removal, assignment, and aliasing control flow for the stated integration dependencies. The submitted test calls the original and compares relevant pool, arena, handle, and sprite state across meaningful sampled cases; its exclusions, including negative source handles in the trusted harness and allocator-dependent removal cases, are disclosed. An independent SHA-256 check matched the submitted source hashes. Sampled validation does not establish all-input equivalence, and no native Windows compilation or source rebuild certification is claimed."
+}
