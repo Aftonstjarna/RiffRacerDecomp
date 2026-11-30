@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The readable implementation follows the reference routine’s field-copy order, reference-count increment, null-destination handling, and return behavior for the stated valid-input domain. The tests call the original and cover meaningful count, displacement, padding, empty-range, null, and self-copy cases. Source hashes match validation.json, and an independent 32-bit optimized compilation succeeded. Validation is sampled rather than proof of all-input equivalence; the stated ABI, storage, concurrency, and exception limitations remain applicable."
+}

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Copy sprite record range",
+  "summary": "Recover the 20-byte record copy at Game.exe VA 0x44be90 (RVA 0x4be90). It copies the pointer, three 32-bit fields and one byte, increments the referenced subobject count using a signed table displacement, preserves the three trailing destination bytes, and returns the advanced destination. The caller at 0x44bc30 uses it when reallocating a record vector; 0x44bdd0 releases the corresponding references.",
+  "targets": ["sprite-record-copy-range"],
+  "references": ["sprite-record-copy-range"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct GCC i386 register-ABI comparisons against the accepted original cover a four-record mixed null/non-null range, repeated references, count wraparound, zero and positive table displacements, negative displacement, self-copy, empty ranges and a single-element null destination. Assertions check returned pointers, copied data, destination padding and guards, untouched source and unrelated object fields, reference counts, and FS head restoration after each original call.",
+  "known_limits": ["The record field meanings, referenced class and table identity remain unresolved; the model is based on observed offsets.", "This is a portable adapter for the original internal ECX/EDX plus stack convention, not a claim of identical C++ ABI or machine code.", "Valid aligned record and object storage and a reachable end pointer are required; native pointer-sized fields model the PE32 layout on 32-bit builds. A null destination is only safely exercised for one element; longer ranges advance to low invalid addresses. Invalid ranges, inaccessible storage and exception behavior are not tested.", "Reference counts are incremented non-atomically as in the original; concurrent access is not validated."]
+}
