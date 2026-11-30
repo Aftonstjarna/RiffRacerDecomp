@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker resource name lookup",
+  "summary": "Recovered the thiscall routine at VA 0x41a600 (RVA 0x1a600), checked against Game.exe and the accepted instruction transcription. ECX is a terminated narrow character buffer; callers at 0x4184c9 and 0x4185dc select the character storage of a string. The routine allocates a temporary pooled name, reads the signed count at singleton +0x34 through the getter, and searches the eight-byte records at +0x28 in order using case-sensitive byte equality. On the first match it returns the sign-extended 16-bit value from the array at +0x10; otherwise it returns -1. It releases the temporary pool slot on normal return. A record index outside the vector calls the original nonreturning bounds-error import. Pool, singleton and bounds operations are explicit integration points.",
+  "targets": ["resource-name-find-worker"],
+  "references": ["resource-name-find-worker", "pool-string-allocate", "pool-block-commit", "pool-slot-release", "worker-model-resource-get", "resource-manager-construct", "array-new-forward", "operator-new-import", "memset-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "GCC i386 direct original comparisons cover empty and populated tables, first and later matches, duplicate names, signed mapping extremes, empty names, case and prefix differences, high-bit bytes, misses, and lazy and preinitialized pools. The original pool helpers allocate and release actual temporary slots for both implementations. Tests compare returns, the complete pool arena, records, mapping array, manager fields and guards, shared globals, IAT and cookie, dependency calls and normal-path FS restoration. The original lazy allocator and zero-fill callbacks are checked for their arguments. The implementation also compiles with pinned MSVC 2013 at O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The pool, manager getter, repeated singleton initialization, and nonreturning bounds failure require engine or port bindings; those dependencies are not recovered here.",
+    "The tests supply an existing singleton. Singleton construction, bounds-error termination, negative or inconsistent counts, pool exhaustion, allocation failure, invalid strings, concurrency, and exception unwinding are not exercised.",
+    "The singleton layout describes the original 32-bit ABI; a 64-bit port requires adaptation. The original character-buffer type identity is unresolved.",
+    "This is readable high-level unmatched source; no matching-byte or full-game equivalence is claimed."
+  ]
+}

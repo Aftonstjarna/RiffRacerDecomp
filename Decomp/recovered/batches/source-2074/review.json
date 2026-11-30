@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The source follows the reference routine’s normal-path search, signed return mapping, bounds check, and temporary-pool release. The submitted test calls the original and covers meaningful match, miss, byte, and pool cases while comparing relevant state. An independent SHA-256 check confirmed the submitted source and original executable hashes recorded in validation.json. Singleton construction, bounds termination, failure paths, and other stated limits remain untested; sampled validation does not establish all-input equivalence."
+}
