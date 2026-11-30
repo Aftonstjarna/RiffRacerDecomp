@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker 84-byte record array reallocation",
+  "summary": "Recover the x86 thiscall method at Game.exe VA 0x51ff50, RVA 0x11ff50. Allocate capacity times 84 bytes when nonzero, invoke the allocation failure helper on overflow or null allocation, copy the existing opaque records, delete the old nonnull allocation, then update begin, capacity end, and end. The direct caller at 0x520056 requests growth when one more record will not fit. The copy helper at 0x520bb0 transfers three 16-byte chunks and nine words per record.",
+  "targets": ["worker-record84-reallocate"],
+  "references": ["worker-record84-reallocate", "worker-record84-move-range"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct i386 comparisons against the accepted original and its helper, with exact shared IAT fixture binding controlled allocation, deletion and failure callbacks. Initialize test-owned FS and check its head after every original call. Exercise empty and nonempty old arrays, zero, exact and larger capacities, one, two and four records, maximum allocation count, overflow, and null allocation. Compare every old and replacement buffer byte, guard words, all container pointers, callback order and count, allocation sizes, deletion argument, fields visible during callbacks, and copied bytes visible before deletion. Returning failure callbacks and a zero-capacity single-record range test bounded machine-code continuation, not real exception handling. Local GCC i386 oracle test passes and the implementation compiles with pinned MSVC 2013 at O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "Record member meanings and the containing worker type are unresolved; records are represented as opaque bytes.",
+    "The method assumes the old range reaches its end in 84-byte steps and the replacement has sufficient accessible storage. Invalid ranges and faults are not tested.",
+    "Allocation, deallocation and allocation failure are external integration hooks. The original std::_Xbad_alloc throws; artificial returning callbacks only exercise the bounded continuation and do not test exception propagation or unwind.",
+    "The original uses 32-bit address arithmetic. Wider-address behavior, overlapping allocations, concurrent access, CRT and operating-system internals, and the full worker lifecycle are not established by these tests.",
+    "The source is high-level unmatched recovery; no compiler-built byte matching is claimed."
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The recovered reallocation routine is supported as high-level unmatched source, with zero matching-source byte credit.",
+  "reason": "The source follows the reference allocation, failure, ordered record-copy, deletion and pointer-update control flow, including 32-bit arithmetic. The submitted tests call the original routine and compare buffer contents, pointer fields, callbacks and edge cases; an independent checksum and assembly inspection corroborated the submitted evidence. The documented limits on invalid ranges, exception handling and wider addresses remain material, and sampled validation does not establish all-input equivalence."
+}
