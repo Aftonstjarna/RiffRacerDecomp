@@ -9400,3 +9400,29 @@ test-cycle-pointer-vector-ensure-spare-4428f0: $(OUT)/reriff-match $(OUT)/pointe
 
 test-recovered: test-cycle-pointer-vector-ensure-spare-4428f0
 .PHONY: test-cycle-pointer-vector-ensure-spare-4428f0
+
+# Reviewed cycle reference: resource-name-find-worker (assembly evidence only).
+$(OUT)/resource_name_find_worker.bin: native/resource_name_find_worker.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_name_find_worker.o
+	ld -m elf_i386 -Ttext=0x41a600 -e original_resource_name_find_worker $(OUT)/resource_name_find_worker.o -o $(OUT)/resource_name_find_worker.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_name_find_worker.elf $@
+
+test-cycle-resource-name-find-worker: $(OUT)/reriff-match $(OUT)/resource_name_find_worker.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-name-find-worker $(OUT)/resource_name_find_worker.bin $(OUT)/resource-name-find-worker-comparison.json
+
+test-recovered: test-cycle-resource-name-find-worker
+.PHONY: test-cycle-resource-name-find-worker
+
+# Reviewed cycle reference: resource-name-normalize-worker (assembly evidence only).
+$(OUT)/resource_name_normalize_worker.bin: native/resource_name_normalize_worker.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_name_normalize_worker.o
+	ld -m elf_i386 -Ttext=0x41a850 -e original_resource_name_normalize_worker $(OUT)/resource_name_normalize_worker.o -o $(OUT)/resource_name_normalize_worker.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_name_normalize_worker.elf $@
+
+test-cycle-resource-name-normalize-worker: $(OUT)/reriff-match $(OUT)/resource_name_normalize_worker.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-name-normalize-worker $(OUT)/resource_name_normalize_worker.bin $(OUT)/resource-name-normalize-worker-comparison.json
+
+test-recovered: test-cycle-resource-name-normalize-worker
+.PHONY: test-cycle-resource-name-normalize-worker
