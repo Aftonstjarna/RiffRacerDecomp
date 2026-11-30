@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The implementation follows the reference routines’ observed control flow, 32-bit layouts, callback order, reference-count handling, and state updates. The validation compares the original and recovered routines across meaningful flag, boundary, wraparound, and callback-mutation cases, including complete fixture state. An independent 32-bit compilation of the submitted implementation succeeded, and the recorded source and executable hashes match. The tests do not cover a null record object or establish all-input equivalence; the stated limitations on synchronization, exceptional paths, invalid pointers, and malformed ranges remain applicable."
+}
