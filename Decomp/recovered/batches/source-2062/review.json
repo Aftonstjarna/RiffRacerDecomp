@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level, unmatched recovery with zero matching-source byte credit.",
+  "reason": "The implementation’s 32-bit arithmetic, growth decisions, ignored argument, and reallocation delegation agree with the reference control flow. The test calls the original routine and exercises empty, allocated-empty, spare, and full vectors, including reference counts, allocation activity, contents, and guards. An independent hash check confirmed the submitted source and original executable hashes recorded in validation. Allocation failure, exceptions, and large-capacity branches remain untested as disclosed; sampled validation does not establish all-input equivalence. No native Windows compilation record was present."
+}

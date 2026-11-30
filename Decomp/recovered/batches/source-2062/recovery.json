@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Pointer vector spare capacity",
+  "summary": "The thiscall routine at 0x4428f0 ensures room for one four-byte reference slot. It leaves a vector with spare capacity untouched, otherwise checks the maximum length and requests the larger of size plus one and capacity plus half, using zero for the geometric candidate when it exceeds the maximum. The stack argument is unused. Growth delegates to the reference-counted vector reallocator at 0x43ee60; the caller at 0x4428a4 appends afterward.",
+  "targets": ["pointer-vector-ensure-spare-4428f0"],
+  "references": ["pointer-vector-ensure-spare-4428f0", "worker-view-pointer-vector-reallocate", "worker-ref-pointer-range-copy", "worker-view-pointer-range-destroy"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare original and recovered paths using the accepted original reallocator, controlled allocation and deletion imports, and test-owned vector and reference-counted elements. Exercise empty, allocated-empty, spare and full vectors of capacities through 24, odd and even growth, null and repeated references, allocation sizes, contents, untouched slots and guards, counts, callback activity, and FS head restoration after every original call.",
+  "known_limits": ["The engine must provide the original reallocator and length-error behavior through the declared integration hooks; the latter normally throws and does not return.", "Allocation failure, exception and unwind paths and huge allocation/overflow branches are not exercised by the normal-path test fixture.", "The original layout and ABI are 32-bit; a native 64-bit port must adapt its pointer representation and vector limits. Element and owner class names remain unresolved.", "Behavioral recovery is not a byte-matching claim."]
+}
