@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "5238559e1495f082d0c3f383e07407c13e0c6fbd4d846f4550a067cf98fc0b24",
+    "impl.hpp": "7e58cce5386a3dee7ffa8af963008353a4d6e70aa3f02df96c694ae3c196bc26",
+    "test.cpp": "71c830006b4e7875b59fe1c2b721a0f653c6766d0eff53fb015e7b87beeed703"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 199,
+      "candidate_size": 199,
+      "candidate_sha256": "14b123fe739d5080013481d2b3f36e587f8669404b259c68fac684922ff9789c",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "14b123fe739d5080013481d2b3f36e587f8669404b259c68fac684922ff9789c",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "resource-base-construct",
+      "rva": 341040,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 86,
+      "candidate_size": 86,
+      "candidate_sha256": "9e0d182eeccdd4e0076b6b09a7ed8077715e9cd2a648dab5c275813e4a1e0812",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "9e0d182eeccdd4e0076b6b09a7ed8077715e9cd2a648dab5c275813e4a1e0812",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "pool32-chain-set-bitmap",
+      "rva": 341376,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "8a1632de58b086421d0862268a27fe282214eedd",
+  "test_output": ""
+}

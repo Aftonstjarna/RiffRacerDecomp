@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level, unmatched recovery of the resource base constructor, with zero matching-source byte credit.",
+  "reason": "The readable implementation follows the reference constructor and its single-node bitmap helper for the stated normal-path scope. The differential test calls the original and compares return values, object bytes, bitmap words, and FS restoration across meaningful count, offset, displacement, and initial-bit boundaries. An independent SHA-256 check confirmed the submitted source and original executable hashes recorded in validation.json. Exception behavior, invalid pointers, concurrency, and engine integration remain outside the stated validation; sampled tests do not establish all-input equivalence."
+}

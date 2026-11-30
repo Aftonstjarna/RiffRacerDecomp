@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource base construction",
+  "summary": "Recover the 32-bit resource base initialization and pool bitmap registration at VA 0x453430, with an explicit bitmap context for portable integration.",
+  "targets": [
+    "resource-base-construct"
+  ],
+  "references": [
+    "resource-base-construct",
+    "pool32-chain-set-bitmap"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "675 differential normal-path cases call the original with installed FS storage and fixed shared globals, comparing both the member method and portable adapter, return values, all object bytes and bitmap words across pool offsets, count boundaries, virtual-base displacements, initial bit patterns and unused arguments. FS restoration is checked after each original call.",
+  "known_limits": [
+    "The original virtual-base table and derived object must already be initialized; object ownership and broader class hierarchy remain unresolved.",
+    "The helper's general chain traversal is outside scope; the constructor clears its next link before invoking it.",
+    "Windows exception dispatch and unwinding, concurrent bitmap mutation, invalid pointers and real engine integration are not tested.",
+    "The member entry uses original 32-bit image addresses; portable callers must provide a bitmap context and adapt address-based pool indexing.",
+    "Behavioral recovery is not a matching-byte claim."
+  ]
+}
