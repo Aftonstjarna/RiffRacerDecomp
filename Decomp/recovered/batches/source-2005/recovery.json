@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Prepare worker cleanup",
+  "summary": "Recover the 0x498f50 thiscall that temporarily stops an active worker, flushes two slots, marks registered objects, clears retained records and conditionally restarts the worker.",
+  "targets": ["worker-prepare-cleanup"],
+  "references": ["worker-prepare-cleanup", "worker-collect-slot", "worker-flush-slot", "worker-slot-reset", "worker-record-range-clear"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare with the original using accepted collect, flush, slot reset and record clear helpers; verify the complete worker and fixture state, event and release callbacks, ordering, restart decisions, empty and populated lists and ranges, and FS head restoration.",
+  "known_limits": ["Field and object identities are inferred only from observed uses; engine integration must supply the helper and event bindings.", "The layout and calling conventions describe the original 32-bit process; a 64-bit port must adapt the representation.", "Fixtures model normal returning callbacks and valid ranges, not real thread scheduling, invalid pointers, exceptions, or OS event semantics.", "No machine-code matching claim is made."]
+}

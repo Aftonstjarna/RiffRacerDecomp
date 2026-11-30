@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched source for the worker cleanup routine, with zero matching-source byte credit.",
+  "reason": "The implementation follows the reference control flow, including stop and restart ordering, two collect/flush passes, marking, record release, and cursor resets. The differential tests call the original and cover empty and populated lists, callback mutations, release behavior, event ordering, and fixture state. An independent 32-bit compilation succeeded and the submitted source and original executable hashes match validation.json. The documented limits on callbacks, scheduling, invalid inputs, exceptions, and platform integration remain applicable; sampled validation does not establish all-input equivalence."
+}
