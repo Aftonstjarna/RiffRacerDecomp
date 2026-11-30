@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as behavior-validated, unmatched source with zero matching-source byte credit.",
+  "reason": "The readable C++ follows the reference routine’s inline and heap transfer paths, metadata reset, and self-move behavior for the tested valid calls. I independently rebuilt the submitted implementation and differential test; the test passed. I also assembled the reference and verified all 85 bytes against the immutable original executable. The tests compare guarded object bytes and memmove calls across capacity boundaries, self-moves, and wrapped lengths. Invalid pointers, fault paths, and enormous non-wrapping lengths remain untested as documented. These sampled checks do not establish all-input equivalence or an exact source match."
+}
