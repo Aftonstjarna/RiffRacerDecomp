@@ -9387,3 +9387,16 @@ test-cycle-resource-record-append: $(OUT)/reriff-match $(OUT)/resource_record_ap
 
 test-recovered: test-cycle-resource-record-append
 .PHONY: test-cycle-resource-record-append
+
+# Reviewed cycle reference: pointer-vector-ensure-spare-4428f0 (assembly evidence only).
+$(OUT)/pointer_vector_ensure_spare_4428f0.bin: native/pointer_vector_ensure_spare_4428f0.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/pointer_vector_ensure_spare_4428f0.o
+	ld -m elf_i386 -Ttext=0x4428f0 -e original_pointer_vector_ensure_spare_4428f0 $(OUT)/pointer_vector_ensure_spare_4428f0.o -o $(OUT)/pointer_vector_ensure_spare_4428f0.elf
+	objcopy -O binary --only-section=.text $(OUT)/pointer_vector_ensure_spare_4428f0.elf $@
+
+test-cycle-pointer-vector-ensure-spare-4428f0: $(OUT)/reriff-match $(OUT)/pointer_vector_ensure_spare_4428f0.bin
+	$(OUT)/reriff-match native-check "$(GAME)" pointer-vector-ensure-spare-4428f0 $(OUT)/pointer_vector_ensure_spare_4428f0.bin $(OUT)/pointer-vector-ensure-spare-4428f0-comparison.json
+
+test-recovered: test-cycle-pointer-vector-ensure-spare-4428f0
+.PHONY: test-cycle-pointer-vector-ensure-spare-4428f0
