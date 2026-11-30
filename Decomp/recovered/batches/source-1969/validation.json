@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "f89e7ceaf8f7773eee67ad2051d89c367447b37eb5fd71587edc5d30629d162a",
+    "impl.hpp": "64e975bdbb02f4dde013ba54aeeee027fadfb527b780c0c6ec8ad01f92123871",
+    "test.cpp": "5bab06ddce6d1ad39753233affb488d58437d2384bac3b9ffc4ca09963bbd99f"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 164,
+      "candidate_size": 164,
+      "candidate_sha256": "6e2c6b8c913fc99d37b274b71b2b3b99bc9e5778a5f697649a27a991983ebd96",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "6e2c6b8c913fc99d37b274b71b2b3b99bc9e5778a5f697649a27a991983ebd96",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "worker-record56-reallocate",
+      "rva": 1178944,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 129,
+      "candidate_size": 129,
+      "candidate_sha256": "9799ff7eedc557d706eb82d1e1fb9f296fc306368ae53cefdb5b20f84dde07a7",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "9799ff7eedc557d706eb82d1e1fb9f296fc306368ae53cefdb5b20f84dde07a7",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "record56-range-transfer",
+      "rva": 1182416,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "3c52702ea7036c06b1a13f38d089773a6b33b5b5",
+  "test_output": ""
+}

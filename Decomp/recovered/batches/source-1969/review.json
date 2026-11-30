@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The implementation follows the reference routines’ allocation checks, 54-byte record transfers, deallocation ordering, and pointer updates for the documented 32-bit model. The submitted test calls the original and compares pointer fields, callbacks, source and destination bytes, and padding across meaningful boundary cases. An independent 32-bit compilation of the actual implementation succeeded, and the submitted source and original executable hashes agree with validation.json. The tests are sampled; allocator exceptions, unwinding, malformed ranges, overlapping or inaccessible storage, and real allocator behavior remain unverified as stated."
+}
