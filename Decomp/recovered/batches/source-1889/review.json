@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, behavior-recovered unmatched source, with zero matching-source byte credit.",
+  "reason": "The implementation reproduces the reference’s cdecl control flow: it calls _vsnprintf_s for nonzero size and falls back to _vscprintf only for zero size or a return value of -1, reusing the variadic argument start. The submitted differential test calls the byte-checked original reference and checks callback order, arguments, returns, buffer bytes and guards across meaningful size and result cases. An independent comparison confirmed that the 56-byte reference matches the original executable, and the actual implementation compiled with the pinned MSVC2013 toolchain. The controlled callbacks do not establish real CRT behavior or all-input equivalence; the submitted limitations state those boundaries. No source-built matching-byte claim is supported."
+}

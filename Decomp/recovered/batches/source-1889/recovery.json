@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Narrow variadic formatting wrapper",
+  "summary": "Recover cdecl wrapper at VA 0x452ca0. With nonzero size it calls _vsnprintf_s(destination, size, SIZE_MAX, format, arguments); if the size is zero or the result is exactly -1, it instead returns _vscprintf(format, arguments). The fallback reuses the start of the same argument list. Original PE imports and direct disassembly corroborate the accepted reference; callers pass buffer, size, format, and varying arguments on the stack.",
+  "targets": ["narrow-format-variadic"],
+  "references": ["narrow-format-variadic"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct i386 comparison with the original using the exact-size shared IAT and controlled formatting callbacks. Exercise zero, tiny, normal and maximum size, null and guarded buffers, write results -1, other negative values, zero and positive values, and varied fallback results. Check callback order, arguments, count, returned value, all buffer bytes and FS head after every original call. Callbacks read three variadic words and optionally write a bounded marker.",
+  "known_limits": ["Controlled callbacks test wrapper behavior, not real MSVCR120 formatting, invalid parameter handling, locale, truncation, encoding, or CRT side effects.", "The original ABI and argument-list reuse are tested on 32-bit x86; va_list representation and CRT semantics on other platforms must support equivalent reuse.", "Invalid pointers, malformed format strings and exception or process-termination paths are not exercised. Nonzero size with a null buffer is tested only with a callback that accepts it.", "Non-MSVC builds require the two external recovered_vsnprintf_s and recovered_vscprintf CRT adapters. This is behavior recovery, not a matching-byte claim."]
+}
