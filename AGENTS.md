@@ -46,6 +46,29 @@
 - Continue to keep driving disabled until the original force/contact integration
   is recovered. Preserve existing uncommitted work.
 
+# Research and evidence
+- State the function, format or behavior and its primary evidence before
+  searching. Primary evidence is the preserved depot bytes, original
+  IL/disassembly, a Ghidra/ILSpy export, an execution log or a reproducible
+  comparison; a web snippet or another agent's summary is a lead, not proof.
+- Use at most two parallel research lanes for one broad question; the recovery
+  coordinator's normal worker pool is separate. Give each lane a distinct
+  function/format, source scope and tool budget. Stop at the budget
+  with partial findings and unresolved dependencies instead of looping.
+- Quote exact RVA/token/bytes, command, file and hash. If lanes conflict or
+  evidence is missing, record an explicit Unresolved section in the research
+  note.
+- Run one targeted follow-up only for important gaps. Use a fresh verification
+  lane for a high-stakes matching or behavior claim; an agreeing lane is not a
+  byte comparison.
+- Keep the three evidence tiers separate: compiler-built matching source,
+  assembly reference evidence and behavior-validated source. A byte claim still
+  requires the actual full comparison; source review or renamed labels do not
+  substitute.
+- Publish reverse-engineering notes through the ReRiff checkout with
+  `scripts/publish-research.sh`; keep this checkout clean and do not add
+  untracked research files.
+
 # Cross-project boundaries and research intake
 - ReRiff is the modding, integration and native-port project. Keep intentional
   behavior changes there; they do not belong in this recovery history. Use
