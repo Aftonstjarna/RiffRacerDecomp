@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Application service construction",
+  "summary": "Recover the thiscall constructor at VA 0x48ce90 (RVA 0x8ce90). It publishes this at 0xc0d410, installs the 32-bit vtable address 0x9fbdc4, initializes the known scalar fields and zeroes 256 bytes at +0x40. Caller 0x5cfdc6 allocates 0x148 bytes, calls with ECX, and stores the returned pointer. Evidence is direct Game.exe disassembly and accepted constructor and memset-import references.",
+  "targets": ["application-service-construct"],
+  "references": ["application-service-construct", "memset-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct original-versus-recovered comparisons for 260 initial patterns, each constructed twice; verify return, published pointer, every object byte and guards, preserved +0x141..+0x143 padding, and FS head. A controlled memset import checks its one call, arguments and the entire object state before the fill. The original shared singleton and IAT fixtures are exact-size test-owned data.",
+  "known_limits": [
+    "The vtable value is the original 32-bit executable address; a native port must replace it with a resolved implementation. Field meanings and virtual methods remain unknown.",
+    "The singleton is exposed as a portable integration variable instead of writing the original fixed address; the test compares the corresponding publication side effects.",
+    "Requires a valid writable object; invalid pointers, faults, concurrent observation, and actual CRT internals are outside the normal-path test.",
+    "This is behavior recovery, not a matching-byte claim."
+  ]
+}

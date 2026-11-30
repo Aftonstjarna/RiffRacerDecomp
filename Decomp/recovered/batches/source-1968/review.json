@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The recovered constructor is supported as high-level unmatched source, with zero matching-source byte credit.",
+  "reason": "The source layout, initialized fields, preserved padding, return value, and memset call agree with the accepted reference and an independent disassembly of Game.exe. The test calls the original routine and compares object bytes, guards, publication, repeated construction, and the state at the fill call across varied initial patterns. Source hashes match validation.json. The portable singleton substitution and fixed vtable address are documented limitations; sampled tests do not establish all-input equivalence."
+}
