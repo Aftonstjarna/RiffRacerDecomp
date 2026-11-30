@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "55ed78bcb174b922587cd2a515faab4de791cf909aa44c193c0ed4982c0b9c3a",
+    "impl.hpp": "3b4c57302182aeedfb2f13f2489542c508c7896bc19f3c86cf33b5f2f5dd5faa",
+    "test.cpp": "3bf822ba615d9e7ad7b64759f12a3a1a4d4de8e17e6aa75e51e4cbd3952e6e46"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 89,
+      "candidate_size": 89,
+      "candidate_sha256": "dcb306f196e041d2339ef1e25dfe92fa6d6467311462d4e4029a77c94e5ea835",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "dcb306f196e041d2339ef1e25dfe92fa6d6467311462d4e4029a77c94e5ea835",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "wide-move-storage",
+      "rva": 325776,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 64,
+      "candidate_size": 64,
+      "candidate_sha256": "efbc9a6c5d204a75efd0b374c75f84e415424196c5b254ae56b8088d98974d63",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "efbc9a6c5d204a75efd0b374c75f84e415424196c5b254ae56b8088d98974d63",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "wide-assign",
+      "rva": 1269808,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "cf94dee6f619d26c103b1165354a99d05fe00636",
+  "test_output": "wide-assign differential checks passed\n"
+}
