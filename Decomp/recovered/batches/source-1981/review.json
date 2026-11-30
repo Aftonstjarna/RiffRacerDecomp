@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The allocation, copy and retain, release, deletion, and vector updates follow the reviewed reference routines for the stated valid-input contract. The submitted tests call the original and recovered routines and cover empty and allocated-empty vectors, null and repeated views, count wrapping, deletion, allocation order, and adjacent fields. An independent 32-bit compilation of the submitted implementation succeeded, and its source hashes match validation.json. Allocation failure and exception behavior remain unverified as documented; sampled normal-path validation does not establish all-input equivalence."
+}

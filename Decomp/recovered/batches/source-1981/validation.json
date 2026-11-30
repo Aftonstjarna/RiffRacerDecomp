@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "7942a700304073ad5015741bb5f037561b4e34967f999a3fea9f359290df3064",
+    "impl.hpp": "3016a4e278e1a0704b30449fd124c10954931bccaa624a8bb3250d3329965057",
+    "test.cpp": "deb75824cbe2bd74491738957419b074bb8b99b55efe72d5ef50495e3adde5d9"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 53,
+      "candidate_size": 53,
+      "candidate_sha256": "7351c56d70d8b66f29cbc7221f80e0f86a721680dcb070597b26759a6a565636",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "7351c56d70d8b66f29cbc7221f80e0f86a721680dcb070597b26759a6a565636",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "worker-view-pointer-range-destroy",
+      "rva": 257568,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 226,
+      "candidate_size": 226,
+      "candidate_sha256": "e4d68176f6f7e9f7e9e252b329829bf23b29c4a2a867ef55e5806156389f8d13",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "e4d68176f6f7e9f7e9e252b329829bf23b29c4a2a867ef55e5806156389f8d13",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "worker-view-pointer-vector-reallocate",
+      "rva": 257632,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 51,
+      "candidate_size": 51,
+      "candidate_sha256": "667f47956a339f0eb5133a594284fbd1a89d4dcc6df9702b84b8c2b867c0d226",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "667f47956a339f0eb5133a594284fbd1a89d4dcc6df9702b84b8c2b867c0d226",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "worker-ref-pointer-range-copy",
+      "rva": 258096,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "e08621ac574061830f521d37602c1bd6dc1994d7",
+  "test_output": ""
+}

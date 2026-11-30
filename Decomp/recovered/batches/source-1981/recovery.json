@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker view pointer vector reallocation",
+  "summary": "Recover the thiscall reallocation at VA 0x43ee60: allocate capacity slots, copy and retain each view, release the old range and allocation, and update the vector pointers. The view's offset table locates its reference-counted subobject.",
+  "targets": ["worker-view-pointer-vector-reallocate"],
+  "references": ["worker-view-pointer-vector-reallocate", "worker-view-pointer-range-destroy", "worker-ref-pointer-range-copy"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Run original and recovered methods on empty and allocated-empty vectors, growing and shrinking valid ranges, null and repeated views, and wrapping reference counts. A controlled allocator callback also changes a count to exercise virtual deletion. Check allocation size and order, virtual deletion, old-buffer deletion, copied elements and spare slots, retained counts, adjacent fields, and restored FS head using controlled allocation imports and test-owned fixtures.",
+  "known_limits": [
+    "Allocation failure, exception dispatch and unwinding cannot be exercised by the normal-path Linux oracle; Windows C++ cleanup is represented for exceptions during copying.",
+    "The caller must provide a valid pointer range and sufficient new capacity; insufficient capacity and invalid object layouts are outside the recovered contract.",
+    "The reference offset table and reference subobject are inferred from the observed accesses; their complete game types and other fields are unresolved.",
+    "Allocation and deletion are integration hooks; controlled test callbacks do not validate CRT allocator behavior. No byte matching is claimed."
+  ]
+}
