@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Ensure spare capacity for 20-byte records",
+  "summary": "Recover VA 0x52c7e0 as a member method on a three-pointer record array. If the unsigned count of spare 20-byte slots is zero, it checks the 0x0ccccccc maximum size and requests the greater of size plus one and capacity plus half capacity, using zero as the geometric candidate when that growth exceeds the limit. The stack argument is unused. Reallocation and the length-error handler remain explicit integration dependencies. The caller at 0x52c610 uses the operation before appending a record.",
+  "targets": ["record20-ensure-spare"],
+  "references": ["record20-ensure-spare", "record20-reallocate", "record20-range-copy"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Directly compare the member method to the original thiscall routine with the original reallocation and record-copy helpers, using controlled shared IAT allocation and deletion callbacks. Exercise null empty storage and every valid size from zero to capacity for capacities 0 through 20. Check requested allocation size and counts, freed pointer, all three resulting pointers, every copied or untouched arena byte, guard words, ignored arguments, and FS head restoration. A fabricated negative spare distance separately checks the original unsigned no-growth comparison without dereferencing the pointers.",
+  "known_limits": [
+    "Reallocation and length-error handling are dependencies, not recovered implementations; integration must supply their original behavior and ABI adaptation.",
+    "Length-error, allocation-failure and extreme-capacity overflow branches were not executed; their original exception behavior and unwinding are outside the test harness.",
+    "Address arithmetic models 32-bit x86 pointer words. The array and callbacks must satisfy the original storage and lifetime assumptions; other platforms need an appropriate native layout adaptation.",
+    "Tests use controlled allocator callbacks and do not establish equivalence of CRT allocation, exception handling, concurrency, or all possible inputs.",
+    "Readable C++ is behavior recovery and carries no matching-byte claim."
+  ]
+}

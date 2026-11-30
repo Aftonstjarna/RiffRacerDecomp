@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, high-level unmatched source with zero matching-source byte credit.",
+  "reason": "The recovered control flow and 32-bit record-distance arithmetic agree with the original routine. The submitted test calls the original and covers empty storage, growth and no-growth cases across capacities 0–20, copied bytes, pointer updates, allocation and deletion effects, guards, and a negative spare distance. An independent 32-bit compilation succeeded, and the source and executable hashes match the validation record. Reallocation and length-error handling remain integration dependencies; exception, allocation-failure, and extreme-capacity paths were not exercised. The sampled validation does not establish all-input equivalence or exact source matching."
+}
