@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Float precise sine bridge",
+  "summary": "At 0x41f4d0 the cdecl bridge converts its float argument to double, calls the imported _libm_sse2_sin_precise through the thunk at 0x8f8f34, converts the double result to float and returns it in x87 ST(0). The C++ exposes the precise sine as a dependency so a platform implementation can supply it. Calls at 0x421cbe and 0x4332f9 consume the x87 result. The bridge accesses no object fields or globals itself.",
+  "targets": ["float-sin-precise-bridge"],
+  "references": ["float-sin-precise-bridge", "sse2-sin-precise-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare the original bridge and recovered C++ using the same controlled precise-sine dependency, installed in the shared IAT with the original XMM0 argument and return ABI. Cross product of signed zeros, finite values, subnormals, infinities and NaNs with finite, halfway, overflow, subnormal, infinite and NaN double responses under four SSE rounding modes with denormals-are-zero and flush-to-zero independently enabled and disabled. Check output bits, callback count, widened input bits, MXCSR, and the untouched IAT bytes, restoring the caller's MXCSR.",
+  "known_limits": ["The real Windows CRT precise sine is an external dependency; the controlled callback verifies the bridge contract, not the CRT algorithm or its side effects.", "The dependency parameter is a portable source-level adapter, not the original one-argument binary ABI.", "NaN payload propagation, floating-point exceptions and rounding depend on the target compiler and floating-point environment; comparisons cover the specified GCC i386 environment with masked exceptions.", "No byte matching claim is made."]
+}

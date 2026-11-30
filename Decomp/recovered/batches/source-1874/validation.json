@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "78ba5ffc8807f2ba68904397772cc7dfb749c38f474c3cc389d86f4f69aa5015",
+    "impl.hpp": "291f0843e06d2b489137c7ef24113c05004c013880cb74b2a41e56be388ec76d",
+    "test.cpp": "592ed5d20651e197806f3756e179bcb0076b2880bf333305084a2de270e91e79"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 40,
+      "candidate_size": 40,
+      "candidate_sha256": "af90831a1d85c2206390875c9b4116e7d7d0ecebd0e01b3e965a4a6fc9b23c3f",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "af90831a1d85c2206390875c9b4116e7d7d0ecebd0e01b3e965a4a6fc9b23c3f",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "float-sin-precise-bridge",
+      "rva": 128208,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 6,
+      "candidate_size": 6,
+      "candidate_sha256": "5d801d343b2038c27057aadde25354c4b22ed7d6ceb49f4d946e3654591a719e",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "5d801d343b2038c27057aadde25354c4b22ed7d6ceb49f4d946e3654591a719e",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "sse2-sin-precise-import",
+      "rva": 5214004,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "93f29f0996f3f9313db51a04a21a029759db39be",
+  "test_output": "float sine bridge: comparisons passed\n"
+}
