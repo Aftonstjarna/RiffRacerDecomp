@@ -9439,3 +9439,29 @@ test-cycle-ui-owned-record-append: $(OUT)/reriff-match $(OUT)/ui_owned_record_ap
 
 test-recovered: test-cycle-ui-owned-record-append
 .PHONY: test-cycle-ui-owned-record-append
+
+# Reviewed cycle reference: sprite-record-release-range (assembly evidence only).
+$(OUT)/sprite_record_release_range.bin: native/sprite_record_release_range.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/sprite_record_release_range.o
+	ld -m elf_i386 -Ttext=0x44bdd0 -e original_sprite_record_release_range $(OUT)/sprite_record_release_range.o -o $(OUT)/sprite_record_release_range.elf
+	objcopy -O binary --only-section=.text $(OUT)/sprite_record_release_range.elf $@
+
+test-cycle-sprite-record-release-range: $(OUT)/reriff-match $(OUT)/sprite_record_release_range.bin
+	$(OUT)/reriff-match native-check "$(GAME)" sprite-record-release-range $(OUT)/sprite_record_release_range.bin $(OUT)/sprite-record-release-range-comparison.json
+
+test-recovered: test-cycle-sprite-record-release-range
+.PHONY: test-cycle-sprite-record-release-range
+
+# Reviewed cycle reference: sprite-record-copy-range (assembly evidence only).
+$(OUT)/sprite_record_copy_range.bin: native/sprite_record_copy_range.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/sprite_record_copy_range.o
+	ld -m elf_i386 -Ttext=0x44be90 -e original_sprite_record_copy_range $(OUT)/sprite_record_copy_range.o -o $(OUT)/sprite_record_copy_range.elf
+	objcopy -O binary --only-section=.text $(OUT)/sprite_record_copy_range.elf $@
+
+test-cycle-sprite-record-copy-range: $(OUT)/reriff-match $(OUT)/sprite_record_copy_range.bin
+	$(OUT)/reriff-match native-check "$(GAME)" sprite-record-copy-range $(OUT)/sprite_record_copy_range.bin $(OUT)/sprite-record-copy-range-comparison.json
+
+test-recovered: test-cycle-sprite-record-copy-range
+.PHONY: test-cycle-sprite-record-copy-range
