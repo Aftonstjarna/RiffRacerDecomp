@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 164521,
-  "remaining_bytes": 8470871,
-  "verified_percent": 1.9051943443910826,
-  "registered_blocks": 768,
-  "exact_blocks": 768,
+  "verified_bytes": 164717,
+  "remaining_bytes": 8470675,
+  "verified_percent": 1.9074640734317563,
+  "registered_blocks": 769,
+  "exact_blocks": 769,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -1928,6 +1928,15 @@
       "byte_equal": true,
       "reference_sha256": "6ddb94e40684ec245b80bb54efd93c9617d5f8f24e35c73aa9b6a8a3bcdc3ee0",
       "candidate_sha256": "6ddb94e40684ec245b80bb54efd93c9617d5f8f24e35c73aa9b6a8a3bcdc3ee0"
+    },
+    {
+      "name": "ui-owned-record-append",
+      "file_offset": 306592,
+      "size": 196,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "9f293230f5dee021021cdde7e90c74d5445fecca508657e224821b1f9278d85b",
+      "candidate_sha256": "9f293230f5dee021021cdde7e90c74d5445fecca508657e224821b1f9278d85b"
     },
     {
       "name": "pointer-slot-range-copy-retain",

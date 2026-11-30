@@ -9426,3 +9426,16 @@ test-cycle-resource-name-normalize-worker: $(OUT)/reriff-match $(OUT)/resource_n
 
 test-recovered: test-cycle-resource-name-normalize-worker
 .PHONY: test-cycle-resource-name-normalize-worker
+
+# Reviewed cycle reference: ui-owned-record-append (assembly evidence only).
+$(OUT)/ui_owned_record_append.bin: native/ui_owned_record_append.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/ui_owned_record_append.o
+	ld -m elf_i386 -Ttext=0x44b9a0 -e original_ui_owned_record_append $(OUT)/ui_owned_record_append.o -o $(OUT)/ui_owned_record_append.elf
+	objcopy -O binary --only-section=.text $(OUT)/ui_owned_record_append.elf $@
+
+test-cycle-ui-owned-record-append: $(OUT)/reriff-match $(OUT)/ui_owned_record_append.bin
+	$(OUT)/reriff-match native-check "$(GAME)" ui-owned-record-append $(OUT)/ui_owned_record_append.bin $(OUT)/ui-owned-record-append-comparison.json
+
+test-recovered: test-cycle-ui-owned-record-append
+.PHONY: test-cycle-ui-owned-record-append
