@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Allocate 24-byte records",
+  "summary": "The stdcall helper at VA 0x543360 returns null for zero records. For counts through 0x0aaaaaaa it calls imported operator new with 24 times the count, and returns the resulting pointer if non-null. Larger counts or null results invoke imported std::_Xbad_alloc. The insertion routine at 0x543424 passes a computed capacity. The helper does not initialize storage. Its input is one 32-bit stack argument; it does not use an object pointer.",
+  "targets": ["record24-allocate"],
+  "references": ["record24-allocate"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "GCC i386 differential tests call the reference and recovered routine with controlled shared IAT imports, testing zero, ordinary counts, the maximum and adjacent counts, large unsigned counts, 4096 deterministic values, and both successful and null allocation callbacks. Assertions check return values, requested sizes, callback counts and order, untouched storage and FS head restoration. A returning bad-allocation callback observes the original fall-through; actual CRT exceptions are not emulated.",
+  "known_limits": [
+    "The record and container type names and full structure are unresolved; the 24-byte element size is inferred from allocation and its caller.",
+    "Integration must supply the original-equivalent operator-new and bad-allocation operations; real CRT allocation and exception behavior are outside the controlled test.",
+    "If the failure callback returns, the original assumes the caller-saved ECX still contains null. The controlled callback preserves it; actual std::_Xbad_alloc is intended not to return.",
+    "No source byte matching is claimed; differential tests sample the input space."
+  ]
+}

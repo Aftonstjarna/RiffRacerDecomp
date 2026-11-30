@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, high-level unmatched recovery of the 24-byte record allocator, with zero matching-source byte credit.",
+  "reason": "The source follows the reference’s stdcall ABI, unsigned count limit, allocation size, call order and failure paths. An independent i386 build and differential run passed; the assembled reference fragment also matched the corresponding original executable bytes. The tests cover zero, boundary and large counts, allocation success and failure, callback effects and storage preservation. They sample inputs and use controlled callbacks, so they do not establish all-input equivalence or actual CRT exception behavior. The documented returning-callback ECX limitation is consistent with the reference."
+}
