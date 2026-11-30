@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Reallocate 20-byte record storage",
+  "summary": "VA 0x52c750 is an x86 thiscall member taking an unsigned capacity. The three pointer fields at +0, +4 and +8 are begin, end and allocation end. For nonzero capacity it checks against 0x0ccccccc and allocates 20 times the capacity; overflow or null allocation calls std::_Xbad_alloc. It copies the existing range using the 0x4b3e80 helper, computes its signed 32-bit byte length divided by 20, deletes the old nonnull buffer, and sets begin, allocation end and end. The helper copies opaque 20-byte records forward with a 16-byte transfer followed by a four-byte transfer and skips an individual transfer if its destination is null. Callers at 0x52c856/0x52c868 grow capacity; 0x55e807 and 0x55ee5a pass a subobject at owner offset 0x48. The C++ member uses externally supplied allocation, deallocation and failure hooks; their production semantics must correspond to the original imports.",
+  "targets": ["record20-reallocate"],
+  "references": ["record20-reallocate", "record20-range-copy"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Freestanding GCC i386 compares both implementations to the same expected full buffers, pointers, guard fields and callback events, invoking the accepted original and helper at their original VAs with the shared import fixture. Exercises 0 through 6 existing records, capacity through 8, empty allocated and null storage, allocation sizes, deletion, callback order and old fields during callbacks, copy completion before deletion, guards and untouched old bytes. Covers null destination with a single unreadable source record, allocation returning null, the maximum valid capacity and values immediately above it and UINT32_MAX. The controlled bad-allocation callback returns to expose fall-through, and tests both null and nonnull old empty storage. FS setup succeeds and its head is checked after every original call. GCC test passed; MSVC 2013 O1, O2 and O2 /Oy- compilation checked.",
+  "known_limits": [
+    "The record types, enclosing object identity and allocator ownership beyond the observed imports remain unresolved.",
+    "Real std::_Xbad_alloc throws; exception dispatch and unwinding are not exercised. The returning failure callback is only a controlled observation of fall-through.",
+    "Ranges whose end is unreachable by 20-byte increments, insufficient allocations, multirecord null destinations, invalid accesses and address-space wrapping are not executed. The original does not validate these preconditions.",
+    "The count calculation reproduces the original signed 32-bit difference, whose intended valid range is a 32-bit allocation; wider native address spaces and huge ranges are not validated.",
+    "The original copy's 16-byte and four-byte transfer order is modeled, but real allocation should not overlap the old buffer and overlap is not tested here.",
+    "Readable source is behavior-tested on the stated cases and does not claim original byte matching or full CRT equivalence."
+  ]
+}

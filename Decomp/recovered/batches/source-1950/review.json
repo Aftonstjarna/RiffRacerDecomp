@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, behavior-tested unmatched source, with zero matching-source byte credit.",
+  "reason": "The implementation follows the reference routines’ allocation, copying, deletion and field-update control flow. The tests call the original and cover ordinary ranges, empty storage, allocation failure, capacity boundaries, callback order and guards. Independent i386 compilation of the submitted implementation and test succeeded, and the source hashes match validation.json. Exception unwinding, invalid or overlapping ranges and wider-address-space behavior remain documented limitations; sampled validation does not establish all-input equivalence."
+}
