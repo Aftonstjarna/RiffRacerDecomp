@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Append an owned UI record",
+  "summary": "VA 0x44b9a0 is an x86 thiscall append of a 20-byte record to a three-pointer vector. An internal source is represented by its signed 32-bit byte offset divided by 20 and rebased after the external spare-capacity helper at 0x44bd30; otherwise the original source address is retained. The record's first word is retained through the displacement in its object's virtual-base table, then three words and one byte are copied. The three trailing padding bytes are untouched. Direct original disassembly and callers at 0x42213d and 0x42227d establish the layout and use.",
+  "targets": [
+    "ui-owned-record-append"
+  ],
+  "references": [
+    "ui-owned-record-append"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Direct thiscall comparison against the accepted original for external, first and last internal, end-address, and misaligned internal sources; null and non-null objects, four virtual-base displacements and wrapping reference counts. Compare the full fixture, vector pointers, padding, and independently expected fields and reference count; install test-owned FS and check its restored head after each original call. A controlled C++ helper stub separately exercises relocation, internal-source rebasing, external sources, and the old-end argument; these growth cases are not original comparisons.",
+  "known_limits": [
+    "The helper at 0x44bd30 has no accepted registry reference in the supplied snapshot. It remains an external member dependency; its growth, allocation, failure, cleanup, and source rebasing after a real reallocation cannot be directly compared here.",
+    "The differential test uses spare capacity only; growth is exercised separately with a controlled relocation stub, not the original helper.",
+    "The object, virtual-base table, reference count, and source must be accessible when dereferenced. Unusual overlapping storage, allocation failures, exceptions and concurrent access are not validated.",
+    "Layout and 32-bit wrapped address arithmetic follow the original x86 ABI. Field meanings beyond the retained object are unresolved; Linux ports must adapt the pointer-sized layout on 64-bit hosts.",
+    "This is readable behavioral recovery, not a matching-byte claim."
+  ]
+}
