@@ -3,7 +3,9 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"sprite-record-copy-range",0x4be90,85},
+  return {NativeBlock{"sprite-record-reserve-44bc30",0x4bc30,245},
+                     NativeBlock{"resource-name-construct-418790",0x18790,211},
+                     NativeBlock{"sprite-record-copy-range",0x4be90,85},
                      NativeBlock{"sprite-record-release-range",0x4bdd0,53},
                      NativeBlock{"ui-owned-record-append",0x4b9a0,196},
                      NativeBlock{"resource-name-normalize-worker",0x1a850,331},

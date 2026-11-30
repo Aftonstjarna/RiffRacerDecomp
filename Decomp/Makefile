@@ -9465,3 +9465,29 @@ test-cycle-sprite-record-copy-range: $(OUT)/reriff-match $(OUT)/sprite_record_co
 
 test-recovered: test-cycle-sprite-record-copy-range
 .PHONY: test-cycle-sprite-record-copy-range
+
+# Reviewed cycle reference: resource-name-construct-418790 (assembly evidence only).
+$(OUT)/resource_name_construct_418790.bin: native/resource_name_construct_418790.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_name_construct_418790.o
+	ld -m elf_i386 -Ttext=0x418790 -e original_resource_name_construct_418790 $(OUT)/resource_name_construct_418790.o -o $(OUT)/resource_name_construct_418790.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_name_construct_418790.elf $@
+
+test-cycle-resource-name-construct-418790: $(OUT)/reriff-match $(OUT)/resource_name_construct_418790.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-name-construct-418790 $(OUT)/resource_name_construct_418790.bin $(OUT)/resource-name-construct-418790-comparison.json
+
+test-recovered: test-cycle-resource-name-construct-418790
+.PHONY: test-cycle-resource-name-construct-418790
+
+# Reviewed cycle reference: sprite-record-reserve-44bc30 (assembly evidence only).
+$(OUT)/sprite_record_reserve_44bc30.bin: native/sprite_record_reserve_44bc30.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/sprite_record_reserve_44bc30.o
+	ld -m elf_i386 -Ttext=0x44bc30 -e original_sprite_record_reserve_44bc30 $(OUT)/sprite_record_reserve_44bc30.o -o $(OUT)/sprite_record_reserve_44bc30.elf
+	objcopy -O binary --only-section=.text $(OUT)/sprite_record_reserve_44bc30.elf $@
+
+test-cycle-sprite-record-reserve-44bc30: $(OUT)/reriff-match $(OUT)/sprite_record_reserve_44bc30.bin
+	$(OUT)/reriff-match native-check "$(GAME)" sprite-record-reserve-44bc30 $(OUT)/sprite_record_reserve_44bc30.bin $(OUT)/sprite-record-reserve-44bc30-comparison.json
+
+test-recovered: test-cycle-sprite-record-reserve-44bc30
+.PHONY: test-cycle-sprite-record-reserve-44bc30
