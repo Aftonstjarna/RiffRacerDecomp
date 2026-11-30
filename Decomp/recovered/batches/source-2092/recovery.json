@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Animation resource key insertion",
+  "summary": "Recovered Game.exe VA 0x41ab30 (RVA 0x1ab30), verified against direct disassembly and accepted reference assembly. The thiscall ECX points directly to a NUL-terminated name; calls at 0x418810 and 0x41895c select character storage from a small-string object. The routine lazily allocates and zeroes a 0x20000-byte arena at 0xbfcb38, initializes its two headers, constructs a two-word pooled name, obtains the animation-resource singleton at 0xc0d3dc, inserts the temporary into the manager at singleton+4, releases it and returns the resulting handle. Despite the assigned lookup name, the called manager routine inserts; one caller first performs a separate search. Allocation failure is unchecked. Helpers and manager binding remain integration points.",
+  "targets": ["resource-key-lookup"],
+  "references": ["resource-key-lookup", "pool-string-allocate", "pool-block-commit", "pool-slot-release", "worker-animation-resource-singleton-get", "resource-manager-insert", "resource-manager-construct", "resource-pointer-vector-reallocate", "array-new-forward", "operator-new-import", "memset-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct i386 comparisons with the original cover 46 cases: empty and nonempty names around eight-byte pool boundaries, a longer name, existing and empty destination slots, fresh and recycled handles, record slots 0, 3 and 15, and both existing and lazily initialized arenas. Controlled allocation and zero-fill callbacks support lazy initialization; accepted pool and manager helpers carry out name copying, release and insertion. A preinitialized singleton and preallocated vectors avoid construction and growth paths. Tests compare return values, all manager fields and backing vectors, the entire arena and guard, globals, IAT and cookie, and verify expected handles, zero record reference counts, helper order and call counts, initial temporary fields, allocation sizes, and FS-head restoration after original calls. GCC i386 execution passed; impl.cpp compiled with pinned MSVC 2013 under O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "Allocation, zero-fill, pool and manager helpers must be bound to engine behavior or equivalent native implementations; their implementations are outside this bounded recovery.",
+    "Singleton construction and vector growth are outside the tested original paths. The preinitialized singleton and sufficient vector capacities avoid the unregistered 0x41c300 resize path.",
+    "Allocation failure, pool exhaustion, invalid or unterminated input, concurrent access, exceptions and Windows SEH unwinding are untested. The original does not check allocation failure.",
+    "The member models ECX as character storage; the original source type is unresolved. A 64-bit port needs appropriate pointer and layout adaptation.",
+    "This is high-level unmatched source; no compiler-byte, full-game, CRT, or OS equivalence is claimed."
+  ]
+}

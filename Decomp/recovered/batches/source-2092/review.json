@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The readable C++ is supported as a high-level, unmatched recovery of the resource key insertion routine. It earns zero matching-source byte credit.",
+  "reason": "The implementation follows the original routine’s normal control flow, including lazy arena initialization, helper order, manager insertion and temporary release. The submitted tests call the original and compare returns and extensive state across empty and boundary-length names, occupied slots, recycled handles and lazy initialization. Independent hashes matched the validation record, and disassembly of the original confirmed the target’s control flow. Singleton construction, vector growth, failure, concurrency and exception paths remain untested as disclosed; sampled comparisons do not establish all-input equivalence."
+}
