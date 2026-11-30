@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker 12-byte record destruction",
+  "summary": "At 0x41dde0 the thiscall record method releases its reference-counted object, then releases a nonnegative resource handle through the worker singleton pool. It preserves the first field and reference pointer, and clears only a processed handle to -1. The copy-construction cleanup at 0x41dcb0 calls this method on each partially constructed 12-byte record.",
+  "targets": [
+    "worker-record12-destroy-one"
+  ],
+  "references": [
+    "worker-record12-destroy-one",
+    "worker-resource-singleton-58-get",
+    "resource-handle-remove",
+    "pool-string-allocate",
+    "pool-slot-release",
+    "u16-vector-append-one"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Direct original comparison for null and nonnull reference pointers; reference counts 0, 1, 2 and 0x80000000; handles -1, -2, INT32_MIN and 0; and pool counts 0, 1, 2 and 0x80000000. The zero-count pool path calls the accepted original resource removal on an initialized one-entry manager and non-growing free vector. A callback also changes a negative handle to 1 before pool lookup, including removal of the last of two entries. Checks callback identity, argument and ordering, wrapping decrements, complete selected record/reference fields, pool entries, mappings, recycled handles, arena, and FS head after every original call. The singleton and string arena globals are initialized explicitly.",
+  "known_limits": [
+    "High-level unmatched reconstruction; no matching-byte or full-game equivalence claim.",
+    "The getter and resource removal are engine dependencies, not recovered implementations; tests use an existing singleton and the accepted original removal helper with an empty string and a preallocated free vector.",
+    "Original allocation, singleton initialization, pool compaction, nonempty string release, growth, invalid handles and pointers, concurrency, and throwing or SEH unwind paths are not tested.",
+    "The reference object's displacement table and deleting virtual call are described by observed layout; concrete original type names and ownership semantics remain unresolved."
+  ]
+}
