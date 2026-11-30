@@ -9244,3 +9244,29 @@ test-cycle-resource-base-construct: $(OUT)/reriff-match $(OUT)/resource_base_con
 
 test-recovered: test-cycle-resource-base-construct
 .PHONY: test-cycle-resource-base-construct
+
+# Reviewed cycle reference: resource-name-pool-insert (assembly evidence only).
+$(OUT)/resource_name_pool_insert.bin: native/resource_name_pool_insert.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_name_pool_insert.o
+	ld -m elf_i386 -Ttext=0x41a790 -e original_resource_name_pool_insert $(OUT)/resource_name_pool_insert.o -o $(OUT)/resource_name_pool_insert.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_name_pool_insert.elf $@
+
+test-cycle-resource-name-pool-insert: $(OUT)/reriff-match $(OUT)/resource_name_pool_insert.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-name-pool-insert $(OUT)/resource_name_pool_insert.bin $(OUT)/resource-name-pool-insert-comparison.json
+
+test-recovered: test-cycle-resource-name-pool-insert
+.PHONY: test-cycle-resource-name-pool-insert
+
+# Reviewed cycle reference: resource-name-handle-text (assembly evidence only).
+$(OUT)/resource_name_handle_text.bin: native/resource_name_handle_text.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_name_handle_text.o
+	ld -m elf_i386 -Ttext=0x418540 -e original_resource_name_handle_text $(OUT)/resource_name_handle_text.o -o $(OUT)/resource_name_handle_text.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_name_handle_text.elf $@
+
+test-cycle-resource-name-handle-text: $(OUT)/reriff-match $(OUT)/resource_name_handle_text.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-name-handle-text $(OUT)/resource_name_handle_text.bin $(OUT)/resource-name-handle-text-comparison.json
+
+test-recovered: test-cycle-resource-name-handle-text
+.PHONY: test-cycle-resource-name-handle-text
