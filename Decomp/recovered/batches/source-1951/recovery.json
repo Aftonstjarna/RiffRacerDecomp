@@ -1,0 +1,11 @@
+{
+ "schema":1,
+ "classification":"high_level_unmatched",
+ "title":"Worker 40-byte record reallocation",
+ "summary":"At VA 0x51fc10 a thiscall vector method allocates capacity times 40 bytes, transfers its existing records using the forward helper at 0x520a60, deletes the old allocation, and updates its three pointers. Counts above 0x06666666 and null allocation invoke the imported std::_Xbad_alloc. Callers at 0x51db81 and 0x51dba6 reserve 32 and 64 records; 0x51fd16 and 0x51fd28 perform growth. Evidence is direct Game.exe disassembly and accepted assembly.",
+ "targets":["worker-record40-reallocate"],
+ "references":["worker-record40-reallocate","worker-record40-range-transfer"],
+ "sources":["impl.cpp","impl.hpp","test.cpp"],
+ "test_description":"Direct original comparisons with controlled shared IAT allocation, deletion and failure callbacks cover empty and populated vectors, zero and nonzero capacities, allocation failure, maximum accepted request and overflow rejection. Compare pointer fields, guards, entire old and new buffers, requested byte counts, call sequence, and FS head restoration. The failure callback returns only to examine subsequent instructions; real _Xbad_alloc throws.",
+ "known_limits":["Record field meanings and the containing worker type are unresolved; records are treated as 40 opaque bytes.","The failure import normally throws; controlled returning callbacks exercise instruction flow only, not exception propagation or unwinding.","Valid ranges consist of whole records and writable replacement storage large enough for all transferred records; invalid ranges and memory faults are outside tested behavior.","The original uses 32-bit pointers and signed 32-bit byte differences; the portable representation uses native pointers with the original 32-bit count arithmetic.","Allocation hooks represent dependencies and must be bound to the target runtime; original CRT internals are not reproduced. No byte-matching claim is made."]
+}

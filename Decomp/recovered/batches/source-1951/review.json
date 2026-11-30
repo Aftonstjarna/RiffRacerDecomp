@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The readable implementation follows the reference allocation, forward record transfer, deallocation, and pointer-update control flow. The tests call the original and compare pointer fields, buffers, guards, callback order, and allocation failures across meaningful cases. An independent hash check confirmed the submitted source and original executable match the validation record. The stated portability and exception limitations apply; sampled validation does not establish all-input equivalence or exact matching."
+}
