@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource name handle text",
+  "summary": "Recover the thiscall accessor at 0x418540. Negative handles return the shared empty-string address 0x9998bc without calling the manager getter. Otherwise it obtains the manager at 0x417420, sign-extends the indexed 16-bit remapping value from manager +4, reads the first word of the corresponding eight-byte entry array at manager +0x28, and returns arena base at 0xbfcb38 plus four and that offset. The constructor at 0x418460 increments the entry's second word; callers including 0x43f8cb and 0x507785 consume the returned text. The getter can lazily construct the singleton, so it is an external dependency, not a fixed global read in the recovered method.",
+  "targets": ["resource-name-handle-text"],
+  "references": ["resource-name-handle-text", "worker-model-resource-get"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct comparison against the original thiscall accessor and accepted manager getter, using audited shared globals and cookie, a preinitialized singleton and test-owned FS backing. Covers -1, -2, INT32_MIN, handles 0 through 19, positive, zero and negative signed remappings, varied offsets and zero offset; checks returned pointer identity, dependency call counts, untouched handle guards, all singleton/global/table/entry/arena bytes, cookie and restored FS head after every original call.",
+  "known_limits": [
+    "The singleton getter and arena/empty-text bindings are external engine dependencies; their initialization and lazy construction are not implemented within this bounded target.",
+    "Only an already initialized manager is exercised; singleton allocation, exceptions, threading and Windows SEH dispatch are outside these tests.",
+    "Original has no bounds or null checks for nonnegative handles, mapping indices, entries or arena. Invalid memory accesses and arithmetic overflow are not exercised.",
+    "The partial manager layout reflects 32-bit x86 pointers; pointer width and full manager field semantics need adaptation for a 64-bit port.",
+    "The invalid-handle address is known to contain a zero byte in the original; its contents are not mapped by this test, which checks pointer identity only.",
+    "Behavioral recovery is not a byte-matching claim."
+  ]
+}
