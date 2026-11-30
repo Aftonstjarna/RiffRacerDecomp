@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched behavioral recovery, with zero matching-source byte credit.",
+  "reason": "The readable PE32 implementation follows the independently inspected original reserve, copy, and release control flow for the stated valid, non-throwing cases. The submitted test calls the original and compares meaningful changes, including records, padding, reference counts, allocation, release, callbacks, and vector pointers across several edge cases. Independent disassembly and source-hash checks were consistent with the submitted evidence. Allocation failure, exception cleanup, real engine callbacks, and other stated limitations remain unverified; sampled validation does not establish all-input equivalence or exact source matching."
+}
