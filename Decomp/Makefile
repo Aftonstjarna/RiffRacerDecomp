@@ -9296,3 +9296,29 @@ test-cycle-resource-auxiliary-construct: $(OUT)/reriff-match $(OUT)/resource_aux
 
 test-recovered: test-cycle-resource-auxiliary-construct
 .PHONY: test-cycle-resource-auxiliary-construct
+
+# Reviewed cycle reference: resource-slot-5c-assign-consume (assembly evidence only).
+$(OUT)/resource_slot_5c_assign_consume.bin: native/resource_slot_5c_assign_consume.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_slot_5c_assign_consume.o
+	ld -m elf_i386 -Ttext=0x43f1b0 -e original_resource_slot_5c_assign_consume $(OUT)/resource_slot_5c_assign_consume.o -o $(OUT)/resource_slot_5c_assign_consume.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_slot_5c_assign_consume.elf $@
+
+test-cycle-resource-slot-5c-assign-consume: $(OUT)/reriff-match $(OUT)/resource_slot_5c_assign_consume.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-slot-5c-assign-consume $(OUT)/resource_slot_5c_assign_consume.bin $(OUT)/resource-slot-5c-assign-consume-comparison.json
+
+test-recovered: test-cycle-resource-slot-5c-assign-consume
+.PHONY: test-cycle-resource-slot-5c-assign-consume
+
+# Reviewed cycle reference: matrix-basis-from-vectors (assembly evidence only).
+$(OUT)/matrix_basis_from_vectors.bin: native/matrix_basis_from_vectors.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/matrix_basis_from_vectors.o
+	ld -m elf_i386 -Ttext=0x4582a0 -e original_matrix_basis_from_vectors $(OUT)/matrix_basis_from_vectors.o -o $(OUT)/matrix_basis_from_vectors.elf
+	objcopy -O binary --only-section=.text $(OUT)/matrix_basis_from_vectors.elf $@
+
+test-cycle-matrix-basis-from-vectors: $(OUT)/reriff-match $(OUT)/matrix_basis_from_vectors.bin
+	$(OUT)/reriff-match native-check "$(GAME)" matrix-basis-from-vectors $(OUT)/matrix_basis_from_vectors.bin $(OUT)/matrix-basis-from-vectors-comparison.json
+
+test-recovered: test-cycle-matrix-basis-from-vectors
+.PHONY: test-cycle-matrix-basis-from-vectors
