@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker 12-byte record reallocation",
+  "summary": "At 0x41da10 the thiscall vector method allocates capacity times 12 bytes, copy-constructs the existing range, destroys and frees the old storage, and updates the three vector pointers while preserving the old element count. Zero capacity skips allocation; capacities above 0x15555555 and failed allocation call the CRT bad-allocation routine. The caller at 0x43f5b6 uses it to reserve at least 32 records.",
+  "targets": ["worker-record12-reallocate"],
+  "references": ["worker-record12-reallocate", "worker-record12-copy-construct-range", "worker-record12-range-destroy"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct comparison with the original and accepted copy/destroy helpers for empty null and allocated vectors, one and four live records, equal and larger capacities, nonnegative and negative handles, null and retained object pointers, plus zero capacity, failed allocations, the maximum multiplication boundary, overflow boundary and UINT32_MAX. Controlled pool and object fixtures check balanced handle and object reference counts, record contents, old-record handle clearing, unchanged unused storage and vector guards, allocation size, free identity and ordering, output pointers and restored FS head. Failure callback returns only for test observation and all such inputs are empty.",
+  "known_limits": [
+    "High-level unmatched source; no matching-byte or complete game equivalence claim.",
+    "Copy construction, range destruction, allocation, bad-allocation reporting and deallocation are engine dependencies; the test adapters cover the initialized-pool, nonzero-reference normal path only.",
+    "The original releases replacement storage if copy construction throws and then resumes SEH unwind. C++ exception-enabled builds release replacement on a copy exception; GCC test builds have exceptions disabled, and Windows SEH unwind and real CRT throwing behavior are not tested.",
+    "Invalid vectors, undersized capacities, nonempty zero-capacity calls, allocation failure with live records, singleton initialization, pool removal and reference-deleting callbacks are outside the tested valid-use cases. The original does not enforce sufficient capacity.",
+    "This models PE32 address arithmetic and layout; original class names and the first record word remain unresolved."
+  ]
+}
