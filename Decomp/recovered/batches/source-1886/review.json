@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, behavior-validated unmatched source with zero matching-source byte credit.",
+  "reason": "The implementation follows the referenced normal-path allocation, link initialization, narrow-string move, flag initialization and mapped-value store. The differential test calls the original routines and covers inline and heap storage, boundary capacities, a wrapping length, full node and source bytes, guards, and dependency calls. An independent 32-bit rebuild and comparison passed, and the submitted source hashes match validation.json. Allocation failure, unwinding and impossible wraparound placements remain explicitly untested or unmodeled. The sampled comparisons do not establish all-input equivalence."
+}

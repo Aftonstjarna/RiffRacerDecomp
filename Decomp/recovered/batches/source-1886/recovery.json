@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Narrow-key tree node construction",
+  "summary": "Recover the 32-bit tree node constructor at 0x423290: allocate and initialize three sentinel links, move the supplied narrow string, zero both node flags and the mapped word, and return the node.",
+  "targets": ["tree-node-construct-narrow-move"],
+  "references": ["tree-node-construct-narrow-move", "tree-node-allocate-links", "narrow-move-construct"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare original and recovered calls with controlled 44-byte allocator and memmove imports, sentinel head, distinct ignored arguments, inline strings including lengths 0, 1, 15 and wrapping length, and heap strings at capacity 16 and above. Assert the returned allocation, all node and source bytes including untouched padding and allocation guards, link values, source reset, allocator and memmove calls, and FS head restoration.",
+  "known_limits": ["32-bit layouts and original ABI are modeled; external allocation and memmove hooks must be supplied by the port.", "Allocation failure is expected not to return; throwing and unwind paths are not exercised.", "The impossible wraparound placement checks in the original allocator and constructor are outside valid object storage and are not modeled.", "Inline string lengths must describe accessible storage; the wrapping length case only verifies the original zero-byte-copy branch."]
+}
