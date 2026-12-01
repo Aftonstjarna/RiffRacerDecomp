@@ -9842,3 +9842,29 @@ test-cycle-worker-reference-vector-resize: $(OUT)/reriff-match $(OUT)/worker_ref
 
 test-recovered: test-cycle-worker-reference-vector-resize
 .PHONY: test-cycle-worker-reference-vector-resize
+
+# Reviewed cycle reference: script-output-format-bridge-484900 (assembly evidence only).
+$(OUT)/script_output_format_bridge_484900.bin: native/script_output_format_bridge_484900.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_output_format_bridge_484900.o
+	ld -m elf_i386 -Ttext=0x484900 -e original_script_output_format_bridge_484900 $(OUT)/script_output_format_bridge_484900.o -o $(OUT)/script_output_format_bridge_484900.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_output_format_bridge_484900.elf $@
+
+test-cycle-script-output-format-bridge-484900: $(OUT)/reriff-match $(OUT)/script_output_format_bridge_484900.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-output-format-bridge-484900 $(OUT)/script_output_format_bridge_484900.bin $(OUT)/script-output-format-bridge-484900-comparison.json
+
+test-recovered: test-cycle-script-output-format-bridge-484900
+.PHONY: test-cycle-script-output-format-bridge-484900
+
+# Reviewed cycle reference: archive-member-copy-range-48a350 (assembly evidence only).
+$(OUT)/archive_member_copy_range_48a350.bin: native/archive_member_copy_range_48a350.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/archive_member_copy_range_48a350.o
+	ld -m elf_i386 -Ttext=0x48a350 -e original_archive_member_copy_range_48a350 $(OUT)/archive_member_copy_range_48a350.o -o $(OUT)/archive_member_copy_range_48a350.elf
+	objcopy -O binary --only-section=.text $(OUT)/archive_member_copy_range_48a350.elf $@
+
+test-cycle-archive-member-copy-range-48a350: $(OUT)/reriff-match $(OUT)/archive_member_copy_range_48a350.bin
+	$(OUT)/reriff-match native-check "$(GAME)" archive-member-copy-range-48a350 $(OUT)/archive_member_copy_range_48a350.bin $(OUT)/archive-member-copy-range-48a350-comparison.json
+
+test-recovered: test-cycle-archive-member-copy-range-48a350
+.PHONY: test-cycle-archive-member-copy-range-48a350
