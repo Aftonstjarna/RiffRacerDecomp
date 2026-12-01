@@ -3,7 +3,9 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"worker-view-initialize",0x21e50,345},
+  return {NativeBlock{"resource-name-lookup",0x19ec0,397},
+                     NativeBlock{"worker-slot-remove",0x57ce0,280},
+                     NativeBlock{"worker-view-initialize",0x21e50,345},
                      NativeBlock{"worker-view-release",0x21e00,76},
                      NativeBlock{"archive-central-record-read",0x1987c0,700},
                      NativeBlock{"lifetime-construct",0x4e5d0,1180},

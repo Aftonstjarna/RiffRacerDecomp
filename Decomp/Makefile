@@ -9803,3 +9803,29 @@ test-cycle-worker-view-initialize: $(OUT)/reriff-match $(OUT)/worker_view_initia
 
 test-recovered: test-cycle-worker-view-initialize
 .PHONY: test-cycle-worker-view-initialize
+
+# Reviewed cycle reference: worker-slot-remove (assembly evidence only).
+$(OUT)/worker_slot_remove.bin: native/worker_slot_remove.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/worker_slot_remove.o
+	ld -m elf_i386 -Ttext=0x457ce0 -e original_worker_slot_remove $(OUT)/worker_slot_remove.o -o $(OUT)/worker_slot_remove.elf
+	objcopy -O binary --only-section=.text $(OUT)/worker_slot_remove.elf $@
+
+test-cycle-worker-slot-remove: $(OUT)/reriff-match $(OUT)/worker_slot_remove.bin
+	$(OUT)/reriff-match native-check "$(GAME)" worker-slot-remove $(OUT)/worker_slot_remove.bin $(OUT)/worker-slot-remove-comparison.json
+
+test-recovered: test-cycle-worker-slot-remove
+.PHONY: test-cycle-worker-slot-remove
+
+# Reviewed cycle reference: resource-name-lookup (assembly evidence only).
+$(OUT)/resource_name_lookup.bin: native/resource_name_lookup.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_name_lookup.o
+	ld -m elf_i386 -Ttext=0x419ec0 -e original_resource_name_lookup $(OUT)/resource_name_lookup.o -o $(OUT)/resource_name_lookup.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_name_lookup.elf $@
+
+test-cycle-resource-name-lookup: $(OUT)/reriff-match $(OUT)/resource_name_lookup.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-name-lookup $(OUT)/resource_name_lookup.bin $(OUT)/resource-name-lookup-comparison.json
+
+test-recovered: test-cycle-resource-name-lookup
+.PHONY: test-cycle-resource-name-lookup
