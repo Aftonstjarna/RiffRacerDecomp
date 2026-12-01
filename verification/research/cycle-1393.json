@@ -1,0 +1,186 @@
+{
+  "classification": "research_evidence_not_source_credit",
+  "matching_credit": 0,
+  "lead": {
+    "note_id": "e5c79d56b8b98b1a477a7a6387c2bdd1455c263f8761a4399da373a38f390006",
+    "finding_index": 1,
+    "va": 5631360,
+    "priority": "medium"
+  },
+  "triage": {
+    "schema": 1,
+    "id": "e5c79d56b8b98b1a477a7a6387c2bdd1455c263f8761a4399da373a38f390006",
+    "note_sha256": "e5c79d56b8b98b1a477a7a6387c2bdd1455c263f8761a4399da373a38f390006",
+    "bytes": 5988,
+    "status": "pending",
+    "matching_credit": 0,
+    "origins": [
+      {
+        "repository": "/var/home/afton/.dev/ReRiff/build/prestige-rank-work",
+        "commit": "52048be6c4a3d9215b57c8a2867d1f60806fb9af",
+        "path": "reports/MODS-VFS-OVERRIDES.md",
+        "git_status": "?? reports/MODS-VFS-OVERRIDES.md\n"
+      }
+    ],
+    "related_ids": [],
+    "history": [
+      {
+        "time": 1794889941,
+        "action": "submitted",
+        "reason": "Unreviewed research; original evidence and mod claims require separate review"
+      },
+      {
+        "time": 1794889994,
+        "action": "triage_running",
+        "reason": "Inspecting original evidence in isolated reviewer"
+      },
+      {
+        "time": 1794890085,
+        "action": "triage_complete",
+        "reason": "Original bytes support descending unsigned volume-ID insertion and first-hit lookup. Three useful source leads were absent from the searched recovered code and native registry. The supplied fixture and production-fix claims remain independently unverified. Game.exe SHA-256 matches the note."
+      }
+    ],
+    "triage": {
+      "status": "complete",
+      "summary": "Original bytes support descending unsigned volume-ID insertion and first-hit lookup. Three useful source leads were absent from the searched recovered code and native registry. The supplied fixture and production-fix claims remain independently unverified. Game.exe SHA-256 matches the note.",
+      "classification": "research_hints_not_certified",
+      "note_sha256": "e5c79d56b8b98b1a477a7a6387c2bdd1455c263f8761a4399da373a38f390006",
+      "baseline": {
+        "commit": "55fa98cb023ab3c1abbde3ec443ea81ae27ea35f",
+        "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+        "note_sha256": "e5c79d56b8b98b1a477a7a6387c2bdd1455c263f8761a4399da373a38f390006"
+      },
+      "matching_credit": 0,
+      "analysis": {
+        "summary": "Original bytes support descending unsigned volume-ID insertion and first-hit lookup. Three useful source leads were absent from the searched recovered code and native registry. The supplied fixture and production-fix claims remain independently unverified. Game.exe SHA-256 matches the note.",
+        "corrections": [
+          "Descending insertion preserves descending order only when the existing vector is already ordered; this loop does not sort a prepopulated vector.",
+          "The insertion-position loop is an interior block of 0x55ED80, not a separately callable original function.",
+          "Later-folder precedence depends on the mod's discovery order and ID assignment; original insertion and lookup alone do not establish that policy.",
+          "0x5991E0 performs case-sensitive component comparison. Neither it nor 0x598D50 lowercases paths.",
+          "The reported mod tests were not reproduced and do not establish recovered original behavior or rendering correctness."
+        ],
+        "findings": [
+          {
+            "reference": "VA 0x560230–0x5602A8",
+            "priority": "high",
+            "classification": "original_candidate",
+            "hint": "Recover the small first-hit mounted-index lookup as x86 thiscall: ECX is manager, stack arguments are path and output record index, EAX returns the resource pointer, and callee pops 8 bytes.",
+            "evidence": [
+              "Manager +0x48/+0x4C hold begin/end of 20-byte records; each lookup passes record +8 to 0x598D50.",
+              "0x560268 branches immediately to success on the first nonnull result; failure advances 20 bytes and recomputes the record count.",
+              "Failure writes output index 0 and returns null; success writes the zero-based record index.",
+              "Both return paths were inspected, including success after the first ret; padding precedes the distinct entry at 0x5602B0.",
+              "Address and RVA searches found no corresponding recovered implementation or nativeBlocks entry."
+            ],
+            "dependencies": [
+              "Original 0x598D50 and valid index objects",
+              "32-bit manager and record layouts; writable output-index pointer"
+            ],
+            "validation_plan": [
+              "Compare original and candidate with empty, single-record and multiple-record vectors.",
+              "Use original index objects containing duplicate paths; verify returned pointer, winning index and first-hit call order.",
+              "Check miss output overwrites a nonzero sentinel and guard manager, records and index memory against unexpected writes."
+            ],
+            "limits": [
+              "No differential execution was performed.",
+              "The routine itself supplies neither path normalization nor synchronization."
+            ]
+          },
+          {
+            "reference": "VA 0x55ED80–0x55F3A6; insertion block 0x55F09C–0x55F133",
+            "priority": "medium",
+            "classification": "original_candidate",
+            "hint": "Prioritize the insertion-position semantics as a documented source helper within eventual loader recovery; defer claiming recovery of the whole loader.",
+            "evidence": [
+              "0x55F09F initializes position to zero; EDI initially receives the existing record count.",
+              "0x55F0F4 loads incoming ID; 0x55F100 compares existing record +0x0C against it, and unsigned JBE selects the insertion position.",
+              "Existing IDs greater than incoming are skipped in 20-byte steps; equal IDs therefore select insertion before the existing peer.",
+              "0x55F110–0x55F12F computes begin + position*20 and calls 0x561960 with ECX pointing to manager +0x48.",
+              "Entry establishes ECX manager and SEH state; inspected cleanup reaches ret at 0x55F3A6, followed by padding and a distinct entry.",
+              "Primary initialization contains the cited calls at 0x55EAA1 to 0x52C610 and 0x55ECBE to 0x55ED80."
+            ],
+            "dependencies": [
+              "Scanner 0x55E130 and global 0xBFCD08",
+              "Record construction/validation at 0x560780 and 0x560CB0",
+              "Vector insertion 0x561960 and capacity helper 0x52C750",
+              "Archive/index acquisition and cleanup, ID-bit storage at manager +0x58, allocator/import and SEH behavior"
+            ],
+            "validation_plan": [
+              "Exercise actual secondary loading with empty and descending vectors, insertion at every position, equal IDs and IDs above 0x7FFFFFFF.",
+              "Compare record ordering, ownership, vector capacity changes and failure cleanup.",
+              "Keep tests of the extracted ordering helper distinct from tests executing the original full loader."
+            ],
+            "limits": [
+              "No registry/recovered-source entry for the cited loader or insertion routine was found.",
+              "0x561960 was identified as a call target but its full implementation and ABI were not inspected.",
+              "Full loader dependencies, exceptional paths and import identities remain unresolved."
+            ]
+          },
+          {
+            "reference": "VA 0x5991E0–0x599268; caller 0x598D50–0x598E50",
+            "priority": "high",
+            "classification": "original_candidate",
+            "hint": "Recover the self-contained component-chain lookup at 0x5991E0 first, then the path traversal wrapper. The component helper is thiscall with two stack arguments and ret 8.",
+            "evidence": [
+              "Helper reads the initial 16-bit node index from argument two +4; 0xFFFF denotes absence.",
+              "ECX +0 supplies 8-byte nodes and +0x18 supplies the name pool.",
+              "Name offset is node.word0 OR ((node.word6 & 0xC000) << 2); comparison is bytewise and case-sensitive.",
+              "Mismatch follows node.word2; equality returns the node pointer. Both return paths and following padding were inspected.",
+              "Wrapper copies a NUL-terminated path to stack storage, replaces backslashes with NULs, and calls 0x5991E0 once per component.",
+              "Successful wrapper lookup returns index +0x0C + 28*(node.word6 & 0x3FFF); failure returns null.",
+              "Address/RVA searches found no corresponding recovered source or native registry entry."
+            ],
+            "dependencies": [
+              "Valid node array, name pool and sentinel-terminated sibling chains",
+              "Wrapper root node at index +0x24 and 28-byte resource table",
+              "Wrapper security-cookie global 0xBAABC0 and check 0x8F8958"
+            ],
+            "validation_plan": [
+              "Differential-test the component helper using synthetic original-layout arrays: empty chain, first/later match, miss, case differences and high name-offset bits.",
+              "Compare wrapper results for nested, empty, repeated-separator and forward-slash paths using valid bounded inputs.",
+              "Verify input/index memory remains unchanged and returned pointers retain exact offsets."
+            ],
+            "limits": [
+              "No execution tests were run.",
+              "The wrapper copy has no visible length guard; faithful recovery must preserve and document this original hazard rather than silently fix it.",
+              "Malformed chains and oversized paths require isolated fault tests.",
+              "Existing recovered slash normalization at 0x43FD50 is a separate routine and does not establish upstream normalization for these calls."
+            ]
+          },
+          {
+            "reference": "Global VA 0xBFCD2C; note's scanner-hook refresh and native-read fixture",
+            "priority": "low",
+            "classification": "intentional_modification",
+            "hint": "Keep the discovery-time manager refresh as mod behavior. Treat the reported native-read cases as proposed integration tests, not original source recovery.",
+            "evidence": [
+              "Reference startup_objects.S registers the object at 0xBFCD2C with constructor 0x55E530; application_entry.S also reads that global.",
+              "The note explicitly describes discovery-time pointer refresh as a ReRiff timing fix.",
+              "The cited fixture, runner and production hook implementation were not available in the inspected candidate files."
+            ],
+            "dependencies": [
+              "Actual mod hook and fixture sources",
+              "Verified original archive, Windows imports, relocation handling and runtime environment"
+            ],
+            "validation_plan": [
+              "Audit supplied fixture and hook sources before reproducing early/late installation cases.",
+              "Inspect stream constructor/read/destructor boundaries and imports before using them as an original execution oracle.",
+              "Separate native byte-read assertions from rendering, cache invalidation and lifecycle tests."
+            ],
+            "limits": [
+              "The claimed four passing modes, archive hash, payload size and scanner behavior were not independently verified.",
+              "Stream VAs 0x597940, 0x597C00 and 0x597B60 were not disassembled in this review.",
+              "No managed tokens were cited or IL inspected; PE metadata inspection only confirmed that a CLR header exists."
+            ]
+          }
+        ]
+      },
+      "attempt": 1
+    }
+  },
+  "review": {
+    "approved": true,
+    "summary": "Approved as assembly-reference evidence for VA 0x55ed80–0x55f3a6, totaling 1,575 bytes. The coordinator’s 128-byte span is only a prefix. The insertion loop skips greater unsigned IDs and inserts equal IDs before existing peers; it preserves descending order only when the existing vector is already ordered. The note’s fixture, mod-policy, archive-data and rendering claims remain unverified. Byte equality grants zero source-recovery credit.",
+    "reason": "Independently assembled and linked the symbolic candidate at its original VA and compared all 1,575 bytes with the verified Game.exe slice; they match without masking. The original disassembly shows internal branches through the cleanup path, a plain ret at 0x55f3a6, padding and a distinct entry at 0x55f3b0. The preserved prologue, register saves, branches and epilogue support the stated assembly boundary and ABI. Callee semantics and exceptional paths remain unverified."
+  }
+}

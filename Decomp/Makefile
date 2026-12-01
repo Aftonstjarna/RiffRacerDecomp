@@ -9920,3 +9920,16 @@ test-cycle-worker-reference-vector-storage-release: $(OUT)/reriff-match $(OUT)/w
 
 test-recovered: test-cycle-worker-reference-vector-storage-release
 .PHONY: test-cycle-worker-reference-vector-storage-release
+
+# Reviewed cycle reference: vfs-secondary-loader (assembly evidence only).
+$(OUT)/vfs_secondary_loader.bin: native/vfs_secondary_loader.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/vfs_secondary_loader.o
+	ld -m elf_i386 -Ttext=0x55ed80 -e original_vfs_secondary_loader $(OUT)/vfs_secondary_loader.o -o $(OUT)/vfs_secondary_loader.elf
+	objcopy -O binary --only-section=.text $(OUT)/vfs_secondary_loader.elf $@
+
+test-cycle-vfs-secondary-loader: $(OUT)/reriff-match $(OUT)/vfs_secondary_loader.bin
+	$(OUT)/reriff-match native-check "$(GAME)" vfs-secondary-loader $(OUT)/vfs_secondary_loader.bin $(OUT)/vfs-secondary-loader-comparison.json
+
+test-recovered: test-cycle-vfs-secondary-loader
+.PHONY: test-cycle-vfs-secondary-loader
