@@ -9946,3 +9946,29 @@ test-cycle-resource-instance-deleting-destructor-thunk: $(OUT)/reriff-match $(OU
 
 test-recovered: test-cycle-resource-instance-deleting-destructor-thunk
 .PHONY: test-cycle-resource-instance-deleting-destructor-thunk
+
+# Reviewed cycle reference: resource-pointer-vector-storage-dispose (assembly evidence only).
+$(OUT)/resource_pointer_vector_storage_dispose.bin: native/resource_pointer_vector_storage_dispose.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_pointer_vector_storage_dispose.o
+	ld -m elf_i386 -Ttext=0x4178f0 -e original_resource_pointer_vector_storage_dispose $(OUT)/resource_pointer_vector_storage_dispose.o -o $(OUT)/resource_pointer_vector_storage_dispose.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_pointer_vector_storage_dispose.elf $@
+
+test-cycle-resource-pointer-vector-storage-dispose: $(OUT)/reriff-match $(OUT)/resource_pointer_vector_storage_dispose.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-pointer-vector-storage-dispose $(OUT)/resource_pointer_vector_storage_dispose.bin $(OUT)/resource-pointer-vector-storage-dispose-comparison.json
+
+test-recovered: test-cycle-resource-pointer-vector-storage-dispose
+.PHONY: test-cycle-resource-pointer-vector-storage-dispose
+
+# Reviewed cycle reference: resource-instance-destructor (assembly evidence only).
+$(OUT)/resource_instance_destructor.bin: native/resource_instance_destructor.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_instance_destructor.o
+	ld -m elf_i386 -Ttext=0x4533a0 -e original_resource_instance_destructor $(OUT)/resource_instance_destructor.o -o $(OUT)/resource_instance_destructor.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_instance_destructor.elf $@
+
+test-cycle-resource-instance-destructor: $(OUT)/reriff-match $(OUT)/resource_instance_destructor.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-instance-destructor $(OUT)/resource_instance_destructor.bin $(OUT)/resource-instance-destructor-comparison.json
+
+test-recovered: test-cycle-resource-instance-destructor
+.PHONY: test-cycle-resource-instance-destructor
