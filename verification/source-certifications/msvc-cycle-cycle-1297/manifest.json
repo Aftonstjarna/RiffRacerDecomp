@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1297",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "visual-colour-set",
+      "stem": "cycle_visual_colour_set",
+      "source": "Decomp/recovered/msvc/cycle_visual_colour_set.cpp",
+      "sha256": "e58f317a3379735118306797f83dadaf5237ac96caaa60b05699b6a07ba76aaa"
+    }
+  ]
+}

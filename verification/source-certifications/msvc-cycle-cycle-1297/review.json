@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "39c253b50c13390380980a407921776898e52fdd40d8056ac3eb59c90f6d72a7",
+  "behavior_sha256": "43019e4d939b90994ed16b94dc896360f5862fbc31d74b31d4681ce0f1d4d4f3",
+  "functions": [
+    {
+      "scope": "visual-colour-set",
+      "source_sha256": "e58f317a3379735118306797f83dadaf5237ac96caaa60b05699b6a07ba76aaa",
+      "approved": true,
+      "reason": "An independent MSVC build produced a complete 130-byte code section identical to the bytes at 0x442f50, with no relocations. The source matches the observed thiscall ABI, field offsets, comparison behavior and flag update. An independently constructed harness executed both the compiled section and the extracted original against the supplied 800-case test; it passed, including branch, NaN, signed-zero, flag and untouched-state checks. The receipt’s build artifacts were not supplied, so the build and test were reproduced independently."
+    }
+  ],
+  "review_receipt_sha256": "4fe04f67dc72b6985ead6ac7d62f06e45c7599535bd146806f3740ae8248cbae",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}
