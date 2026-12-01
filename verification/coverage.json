@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 171554,
-  "remaining_bytes": 8463838,
-  "verified_percent": 1.9866382441005572,
-  "registered_blocks": 788,
-  "exact_blocks": 788,
+  "verified_bytes": 171862,
+  "remaining_bytes": 8463530,
+  "verified_percent": 1.990204961164473,
+  "registered_blocks": 789,
+  "exact_blocks": 789,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -560,6 +560,15 @@
       "byte_equal": true,
       "reference_sha256": "c57eeb6cfecee29d999d24c62ec263f87928f43bcdb1ff1c5735101e70f8c062",
       "candidate_sha256": "c57eeb6cfecee29d999d24c62ec263f87928f43bcdb1ff1c5735101e70f8c062"
+    },
+    {
+      "name": "ui-sprite-set-frame",
+      "file_offset": 124224,
+      "size": 308,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "40c14a88018e17d0bd33bbf2220dce041db6b77e2e289b73528d8c2348de5344",
+      "candidate_sha256": "40c14a88018e17d0bd33bbf2220dce041db6b77e2e289b73528d8c2348de5344"
     },
     {
       "name": "pointer-slot-release",

@@ -9686,3 +9686,16 @@ test-cycle-http-string-prefix-construct: $(OUT)/reriff-match $(OUT)/http_string_
 
 test-recovered: test-cycle-http-string-prefix-construct
 .PHONY: test-cycle-http-string-prefix-construct
+
+# Reviewed cycle reference: ui-sprite-set-frame (assembly evidence only).
+$(OUT)/ui_sprite_set_frame.bin: native/ui_sprite_set_frame.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/ui_sprite_set_frame.o
+	ld -m elf_i386 -Ttext=0x41f140 -e original_ui_sprite_set_frame $(OUT)/ui_sprite_set_frame.o -o $(OUT)/ui_sprite_set_frame.elf
+	objcopy -O binary --only-section=.text $(OUT)/ui_sprite_set_frame.elf $@
+
+test-cycle-ui-sprite-set-frame: $(OUT)/reriff-match $(OUT)/ui_sprite_set_frame.bin
+	$(OUT)/reriff-match native-check "$(GAME)" ui-sprite-set-frame $(OUT)/ui_sprite_set_frame.bin $(OUT)/ui-sprite-set-frame-comparison.json
+
+test-recovered: test-cycle-ui-sprite-set-frame
+.PHONY: test-cycle-ui-sprite-set-frame
