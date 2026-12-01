@@ -9868,3 +9868,29 @@ test-cycle-archive-member-copy-range-48a350: $(OUT)/reriff-match $(OUT)/archive_
 
 test-recovered: test-cycle-archive-member-copy-range-48a350
 .PHONY: test-cycle-archive-member-copy-range-48a350
+
+# Reviewed cycle reference: script-callinfo-debug-name (assembly evidence only).
+$(OUT)/script_callinfo_debug_name.bin: native/script_callinfo_debug_name.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_callinfo_debug_name.o
+	ld -m elf_i386 -Ttext=0x486810 -e original_script_callinfo_debug_name $(OUT)/script_callinfo_debug_name.o -o $(OUT)/script_callinfo_debug_name.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_callinfo_debug_name.elf $@
+
+test-cycle-script-callinfo-debug-name: $(OUT)/reriff-match $(OUT)/script_callinfo_debug_name.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-callinfo-debug-name $(OUT)/script_callinfo_debug_name.bin $(OUT)/script-callinfo-debug-name-comparison.json
+
+test-recovered: test-cycle-script-callinfo-debug-name
+.PHONY: test-cycle-script-callinfo-debug-name
+
+# Reviewed cycle reference: script-gc-free-list-sweep (assembly evidence only).
+$(OUT)/script_gc_free_list_sweep.bin: native/script_gc_free_list_sweep.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_gc_free_list_sweep.o
+	ld -m elf_i386 -Ttext=0x4f19f0 -e original_script_gc_free_list_sweep $(OUT)/script_gc_free_list_sweep.o -o $(OUT)/script_gc_free_list_sweep.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_gc_free_list_sweep.elf $@
+
+test-cycle-script-gc-free-list-sweep: $(OUT)/reriff-match $(OUT)/script_gc_free_list_sweep.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-gc-free-list-sweep $(OUT)/script_gc_free_list_sweep.bin $(OUT)/script-gc-free-list-sweep-comparison.json
+
+test-recovered: test-cycle-script-gc-free-list-sweep
+.PHONY: test-cycle-script-gc-free-list-sweep
