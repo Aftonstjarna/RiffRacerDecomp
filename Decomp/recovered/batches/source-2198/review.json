@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched recovery of the archive member verifier, with zero matching-source byte credit.",
+  "reason": "The implementation’s control flow, 32-bit field offsets, callee-clean return, sum and offset arithmetic, parser status handling, and state updates agree with the original verifier disassembly. The submitted tests call the original and compare return values and relevant state across meaningful success, error, wraparound, and zero-count cases. An independent 32-bit compilation succeeded, and the submitted source hashes match validation.json. The external helper ABI adapters and untested I/O and exceptional paths are disclosed; sampled validation does not establish all-input equivalence."
+}

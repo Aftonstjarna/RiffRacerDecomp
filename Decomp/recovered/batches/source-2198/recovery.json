@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Archive member verification",
+  "summary": "Recovered the callee-clean stack-argument verifier at Game.exe VA 0x560cb0 from direct disassembly and its callers. It initializes central-directory iteration, sums each record's CRC field modulo 2^32, and compares against the member's stored sum; parser errors other than -100 fail. The registry's 1202-byte reference extent also contains a separate worker routine beginning at 0x560d90, outside the verifier's return boundary.",
+  "targets": ["archive-member-verify"],
+  "references": ["archive-member-verify", "archive-central-record-read", "archive-read-le32", "archive-buffered-read", "archive-buffer-refill", "memcpy-import", "unsigned64-logical-shift-right"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct comparisons with the original verifier use accepted original parser, read and buffered helpers with controlled in-memory archive data and a memcpy import. Cases cover null reader, one and multiple records, correct and incorrect sums, wrapping sum and base offsets, invalid signatures in first and later records, zero entry count, complete reader/state/member side effects, guards, input immutability, copy counts and FS head restoration.",
+  "known_limits": ["The central-record parser and little-endian reader remain external integration points with their original semantics and custom internal register ABI; the portable declarations are semantic adapters.", "Real file refill, asynchronous I/O, concurrency, invalid pointers, and exceptional paths are not exercised. The -100 parser status is retained from the target's branch but the accepted parser does not produce it on ordinary non-null calls.", "The separately entered worker routine at 0x560d90 is outside the requested verifier despite being included in its accepted reference extent; no compiler matching-byte credit is claimed."]
+}
