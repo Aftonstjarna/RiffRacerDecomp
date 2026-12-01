@@ -9647,3 +9647,29 @@ test-cycle-script-concat-values: $(OUT)/reriff-match $(OUT)/script_concat_values
 
 test-recovered: test-cycle-script-concat-values
 .PHONY: test-cycle-script-concat-values
+
+# Reviewed cycle reference: graphics-slot16-copy-range (assembly evidence only).
+$(OUT)/graphics_slot16_copy_range.bin: native/graphics_slot16_copy_range.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/graphics_slot16_copy_range.o
+	ld -m elf_i386 -Ttext=0x49f090 -e original_graphics_slot16_copy_range $(OUT)/graphics_slot16_copy_range.o -o $(OUT)/graphics_slot16_copy_range.elf
+	objcopy -O binary --only-section=.text $(OUT)/graphics_slot16_copy_range.elf $@
+
+test-cycle-graphics-slot16-copy-range: $(OUT)/reriff-match $(OUT)/graphics_slot16_copy_range.bin
+	$(OUT)/reriff-match native-check "$(GAME)" graphics-slot16-copy-range $(OUT)/graphics_slot16_copy_range.bin $(OUT)/graphics-slot16-copy-range-comparison.json
+
+test-recovered: test-cycle-graphics-slot16-copy-range
+.PHONY: test-cycle-graphics-slot16-copy-range
+
+# Reviewed cycle reference: graphics-record68-copy-range (assembly evidence only).
+$(OUT)/graphics_record68_copy_range.bin: native/graphics_record68_copy_range.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/graphics_record68_copy_range.o
+	ld -m elf_i386 -Ttext=0x49f0c0 -e original_graphics_record68_copy_range $(OUT)/graphics_record68_copy_range.o -o $(OUT)/graphics_record68_copy_range.elf
+	objcopy -O binary --only-section=.text $(OUT)/graphics_record68_copy_range.elf $@
+
+test-cycle-graphics-record68-copy-range: $(OUT)/reriff-match $(OUT)/graphics_record68_copy_range.bin
+	$(OUT)/reriff-match native-check "$(GAME)" graphics-record68-copy-range $(OUT)/graphics_record68_copy_range.bin $(OUT)/graphics-record68-copy-range-comparison.json
+
+test-recovered: test-cycle-graphics-record68-copy-range
+.PHONY: test-cycle-graphics-record68-copy-range
