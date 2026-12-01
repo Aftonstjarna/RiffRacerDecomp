@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 177075,
-  "remaining_bytes": 8458317,
-  "verified_percent": 2.0505728054962646,
-  "registered_blocks": 799,
-  "exact_blocks": 799,
+  "verified_bytes": 177268,
+  "remaining_bytes": 8458124,
+  "verified_percent": 2.052807793786316,
+  "registered_blocks": 800,
+  "exact_blocks": 800,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -2558,6 +2558,15 @@
       "byte_equal": true,
       "reference_sha256": "3c75097213de0a5b5acc45f726a6aa5f007e5854ad0491d725e8bb54a0a5b74a",
       "candidate_sha256": "3c75097213de0a5b5acc45f726a6aa5f007e5854ad0491d725e8bb54a0a5b74a"
+    },
+    {
+      "name": "worker-reference-vector-resize",
+      "file_offset": 357328,
+      "size": 193,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "8c46f23ee552bf83af84895ef2da201f8fe062e461d49d95885b50662fb87a63",
+      "candidate_sha256": "8c46f23ee552bf83af84895ef2da201f8fe062e461d49d95885b50662fb87a63"
     },
     {
       "name": "reference-slot-vector-remove-tail",

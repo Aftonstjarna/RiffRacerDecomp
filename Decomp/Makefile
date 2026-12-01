@@ -9829,3 +9829,16 @@ test-cycle-resource-name-lookup: $(OUT)/reriff-match $(OUT)/resource_name_lookup
 
 test-recovered: test-cycle-resource-name-lookup
 .PHONY: test-cycle-resource-name-lookup
+
+# Reviewed cycle reference: worker-reference-vector-resize (assembly evidence only).
+$(OUT)/worker_reference_vector_resize.bin: native/worker_reference_vector_resize.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/worker_reference_vector_resize.o
+	ld -m elf_i386 -Ttext=0x457fd0 -e original_worker_reference_vector_resize $(OUT)/worker_reference_vector_resize.o -o $(OUT)/worker_reference_vector_resize.elf
+	objcopy -O binary --only-section=.text $(OUT)/worker_reference_vector_resize.elf $@
+
+test-cycle-worker-reference-vector-resize: $(OUT)/reriff-match $(OUT)/worker_reference_vector_resize.bin
+	$(OUT)/reriff-match native-check "$(GAME)" worker-reference-vector-resize $(OUT)/worker_reference_vector_resize.bin $(OUT)/worker-reference-vector-resize-comparison.json
+
+test-recovered: test-cycle-worker-reference-vector-resize
+.PHONY: test-cycle-worker-reference-vector-resize
