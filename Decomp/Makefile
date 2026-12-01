@@ -9894,3 +9894,29 @@ test-cycle-script-gc-free-list-sweep: $(OUT)/reriff-match $(OUT)/script_gc_free_
 
 test-recovered: test-cycle-script-gc-free-list-sweep
 .PHONY: test-cycle-script-gc-free-list-sweep
+
+# Reviewed cycle reference: script-gc-free-list-object-dispose (assembly evidence only).
+$(OUT)/script_gc_free_list_object_dispose.bin: native/script_gc_free_list_object_dispose.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_gc_free_list_object_dispose.o
+	ld -m elf_i386 -Ttext=0x4853a0 -e original_script_gc_free_list_object_dispose $(OUT)/script_gc_free_list_object_dispose.o -o $(OUT)/script_gc_free_list_object_dispose.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_gc_free_list_object_dispose.elf $@
+
+test-cycle-script-gc-free-list-object-dispose: $(OUT)/reriff-match $(OUT)/script_gc_free_list_object_dispose.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-gc-free-list-object-dispose $(OUT)/script_gc_free_list_object_dispose.bin $(OUT)/script-gc-free-list-object-dispose-comparison.json
+
+test-recovered: test-cycle-script-gc-free-list-object-dispose
+.PHONY: test-cycle-script-gc-free-list-object-dispose
+
+# Reviewed cycle reference: worker-reference-vector-storage-release (assembly evidence only).
+$(OUT)/worker_reference_vector_storage_release.bin: native/worker_reference_vector_storage_release.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/worker_reference_vector_storage_release.o
+	ld -m elf_i386 -Ttext=0x43ed80 -e original_worker_reference_vector_storage_release $(OUT)/worker_reference_vector_storage_release.o -o $(OUT)/worker_reference_vector_storage_release.elf
+	objcopy -O binary --only-section=.text $(OUT)/worker_reference_vector_storage_release.elf $@
+
+test-cycle-worker-reference-vector-storage-release: $(OUT)/reriff-match $(OUT)/worker_reference_vector_storage_release.bin
+	$(OUT)/reriff-match native-check "$(GAME)" worker-reference-vector-storage-release $(OUT)/worker_reference_vector_storage_release.bin $(OUT)/worker-reference-vector-storage-release-comparison.json
+
+test-recovered: test-cycle-worker-reference-vector-storage-release
+.PHONY: test-cycle-worker-reference-vector-storage-release

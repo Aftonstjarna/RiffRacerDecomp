@@ -3,7 +3,9 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"script-gc-free-list-sweep",0xf19f0,318},
+  return {NativeBlock{"worker-reference-vector-storage-release",0x3ed80,51},
+                     NativeBlock{"script-gc-free-list-object-dispose",0x853a0,76},
+                     NativeBlock{"script-gc-free-list-sweep",0xf19f0,318},
                      NativeBlock{"script-callinfo-debug-name",0x86810,161},
                      NativeBlock{"archive-member-copy-range-48a350",0x8a350,43},
                      NativeBlock{"script-output-format-bridge-484900",0x84900,47},
