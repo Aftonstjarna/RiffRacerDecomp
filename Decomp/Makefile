@@ -9764,3 +9764,16 @@ test-cycle-lifetime-construct: $(OUT)/reriff-match $(OUT)/lifetime_construct.bin
 
 test-recovered: test-cycle-lifetime-construct
 .PHONY: test-cycle-lifetime-construct
+
+# Reviewed cycle reference: archive-central-record-read (assembly evidence only).
+$(OUT)/archive_central_record_read.bin: native/archive_central_record_read.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/archive_central_record_read.o
+	ld -m elf_i386 -Ttext=0x5987c0 -e original_archive_central_record_read $(OUT)/archive_central_record_read.o -o $(OUT)/archive_central_record_read.elf
+	objcopy -O binary --only-section=.text $(OUT)/archive_central_record_read.elf $@
+
+test-cycle-archive-central-record-read: $(OUT)/reriff-match $(OUT)/archive_central_record_read.bin
+	$(OUT)/reriff-match native-check "$(GAME)" archive-central-record-read $(OUT)/archive_central_record_read.bin $(OUT)/archive-central-record-read-comparison.json
+
+test-recovered: test-cycle-archive-central-record-read
+.PHONY: test-cycle-archive-central-record-read
