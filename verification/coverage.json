@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 167377,
-  "remaining_bytes": 8468015,
-  "verified_percent": 1.9382675389837543,
-  "registered_blocks": 778,
-  "exact_blocks": 778,
+  "verified_bytes": 168430,
+  "remaining_bytes": 8466962,
+  "verified_percent": 1.9504615424522709,
+  "registered_blocks": 782,
+  "exact_blocks": 782,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -6095,6 +6095,42 @@
       "byte_equal": true,
       "reference_sha256": "551038bac91d066bee59e42a0cce70aee749d2a110cf40ae0ec6562e3c50ac75",
       "candidate_sha256": "551038bac91d066bee59e42a0cce70aee749d2a110cf40ae0ec6562e3c50ac75"
+    },
+    {
+      "name": "archive-buffer-refill",
+      "file_offset": 1667632,
+      "size": 395,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "3d74cb6de8b557e5d2ae156c47c7e787ce1a85f4ef539a35534526cf70b2d2fd",
+      "candidate_sha256": "3d74cb6de8b557e5d2ae156c47c7e787ce1a85f4ef539a35534526cf70b2d2fd"
+    },
+    {
+      "name": "archive-buffered-read",
+      "file_offset": 1668032,
+      "size": 396,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "bc8cd6be51c53118b5e73f1796f5d157d7033fd564c72de4344c875887b0ceae",
+      "candidate_sha256": "bc8cd6be51c53118b5e73f1796f5d157d7033fd564c72de4344c875887b0ceae"
+    },
+    {
+      "name": "archive-read-le16",
+      "file_offset": 1668432,
+      "size": 97,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "acde05c86ee7e4a45af9aa2cb0e68f185b59bd0ae931664d5482e6f3e634bfa2",
+      "candidate_sha256": "acde05c86ee7e4a45af9aa2cb0e68f185b59bd0ae931664d5482e6f3e634bfa2"
+    },
+    {
+      "name": "archive-read-le32",
+      "file_offset": 1668544,
+      "size": 165,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "a74b527c6cf39b0b2fd9691b1624f0cf1acd8727d0c498da4342c40e51d8abbe",
+      "candidate_sha256": "a74b527c6cf39b0b2fd9691b1624f0cf1acd8727d0c498da4342c40e51d8abbe"
     },
     {
       "name": "archive-index-lookup",

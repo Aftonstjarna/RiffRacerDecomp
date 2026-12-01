@@ -3,7 +3,11 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"ui-sprite-construct",0x431f0,1061},
+  return {NativeBlock{"archive-buffer-refill",0x197e30,395},
+                     NativeBlock{"archive-buffered-read",0x197fc0,396},
+                     NativeBlock{"archive-read-le32",0x1981c0,165},
+                     NativeBlock{"archive-read-le16",0x198150,97},
+                     NativeBlock{"ui-sprite-construct",0x431f0,1061},
                      NativeBlock{"resource-name-normalize-41abf0",0x1abf0,331},
                      NativeBlock{"resource-name-find-41a9a0",0x1a9a0,397},
                      NativeBlock{"resource-index-assign",0x3f070,99},

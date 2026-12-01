@@ -9556,3 +9556,55 @@ test-cycle-ui-sprite-construct: $(OUT)/reriff-match $(OUT)/ui_sprite_construct.b
 
 test-recovered: test-cycle-ui-sprite-construct
 .PHONY: test-cycle-ui-sprite-construct
+
+# Reviewed cycle reference: archive-read-le16 (assembly evidence only).
+$(OUT)/archive_read_le16.bin: native/archive_read_le16.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/archive_read_le16.o
+	ld -m elf_i386 -Ttext=0x598150 -e original_archive_read_le16 $(OUT)/archive_read_le16.o -o $(OUT)/archive_read_le16.elf
+	objcopy -O binary --only-section=.text $(OUT)/archive_read_le16.elf $@
+
+test-cycle-archive-read-le16: $(OUT)/reriff-match $(OUT)/archive_read_le16.bin
+	$(OUT)/reriff-match native-check "$(GAME)" archive-read-le16 $(OUT)/archive_read_le16.bin $(OUT)/archive-read-le16-comparison.json
+
+test-recovered: test-cycle-archive-read-le16
+.PHONY: test-cycle-archive-read-le16
+
+# Reviewed cycle reference: archive-read-le32 (assembly evidence only).
+$(OUT)/archive_read_le32.bin: native/archive_read_le32.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/archive_read_le32.o
+	ld -m elf_i386 -Ttext=0x5981c0 -e original_archive_read_le32 $(OUT)/archive_read_le32.o -o $(OUT)/archive_read_le32.elf
+	objcopy -O binary --only-section=.text $(OUT)/archive_read_le32.elf $@
+
+test-cycle-archive-read-le32: $(OUT)/reriff-match $(OUT)/archive_read_le32.bin
+	$(OUT)/reriff-match native-check "$(GAME)" archive-read-le32 $(OUT)/archive_read_le32.bin $(OUT)/archive-read-le32-comparison.json
+
+test-recovered: test-cycle-archive-read-le32
+.PHONY: test-cycle-archive-read-le32
+
+# Reviewed cycle reference: archive-buffered-read (assembly evidence only).
+$(OUT)/archive_buffered_read.bin: native/archive_buffered_read.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/archive_buffered_read.o
+	ld -m elf_i386 -Ttext=0x597fc0 -e original_archive_buffered_read $(OUT)/archive_buffered_read.o -o $(OUT)/archive_buffered_read.elf
+	objcopy -O binary --only-section=.text $(OUT)/archive_buffered_read.elf $@
+
+test-cycle-archive-buffered-read: $(OUT)/reriff-match $(OUT)/archive_buffered_read.bin
+	$(OUT)/reriff-match native-check "$(GAME)" archive-buffered-read $(OUT)/archive_buffered_read.bin $(OUT)/archive-buffered-read-comparison.json
+
+test-recovered: test-cycle-archive-buffered-read
+.PHONY: test-cycle-archive-buffered-read
+
+# Reviewed cycle reference: archive-buffer-refill (assembly evidence only).
+$(OUT)/archive_buffer_refill.bin: native/archive_buffer_refill.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/archive_buffer_refill.o
+	ld -m elf_i386 -Ttext=0x597e30 -e original_archive_buffer_refill $(OUT)/archive_buffer_refill.o -o $(OUT)/archive_buffer_refill.elf
+	objcopy -O binary --only-section=.text $(OUT)/archive_buffer_refill.elf $@
+
+test-cycle-archive-buffer-refill: $(OUT)/reriff-match $(OUT)/archive_buffer_refill.bin
+	$(OUT)/reriff-match native-check "$(GAME)" archive-buffer-refill $(OUT)/archive_buffer_refill.bin $(OUT)/archive-buffer-refill-comparison.json
+
+test-recovered: test-cycle-archive-buffer-refill
+.PHONY: test-cycle-archive-buffer-refill
