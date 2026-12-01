@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Graphics vector storage allocation",
+  "summary": "At VA 0x49c900 and the adjacent entry at 0x49c980, two thiscall vector allocation methods allocate 16-byte slots and 68-byte records respectively, copy their used range, delete old storage, and replace the three pointers. Inspected the original executable, accepted reference, copy helpers at 0x49f090 and 0x49f0c0, constructor at 0x427010, and callers at 0x49bda0, 0x49be10 and 0x536528. Allocation and failure are explicit platform integration points. The 68-byte copy preserves the initial word, zeroes the 48-byte member before copying it in three 16-byte groups, and copies four trailing words in order.",
+  "targets": [
+    "graphics-pointer-vector-allocate"
+  ],
+  "references": [
+    "graphics-pointer-vector-allocate",
+    "graphics-slot16-copy-range",
+    "graphics-record68-copy-range",
+    "record48-zero-copy-construct"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Direct original comparisons of both entries with empty and populated ranges, zero, ordinary, maximum and overflow counts, controlled allocation failure and deletion, and all destination offsets from -72 to +72 including one-byte overlaps. Compare all bytes of the backing arena, vector fields and guards, callback counts, requested sizes and deleted pointer, and check initialized FS head after each original call. The shared IAT is test-owned and callbacks do not emulate the CRT. The local fixed-address linked oracle sections were byte-compared with Game.exe; the differential harness passed, and MSVC 2013 compiled the implementation at O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The platform supplies allocation, deallocation and the allocation-failure hook; real CRT throwing and exception unwinding are not exercised.",
+    "Nonempty ranges must reach the end in exact element strides, and storage touched by the original must be accessible. Counts smaller than the used range can overrun the allocated storage; controlled tests use a large arena.",
+    "The original is a 32-bit ABI; integer-address calculations use host pointer width for a native port. Invalid pointer and wraparound accesses are not tested.",
+    "Overlapping allocation results exercise original instruction order but are not expected from a normal allocator. Concurrent mutation, allocator reentrancy and actual engine integration are not tested.",
+    "The source does not claim matching bytes."
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level, unmatched recovery with zero matching-source byte credit.",
+  "reason": "The source follows the reference allocation, copy, deletion, and pointer-update paths for both element sizes. The differential test calls the original entries and checks arena bytes, vector fields, guards, and allocator callbacks across ordinary, boundary, failure, and overlapping cases. An independent 32-bit compilation succeeded, and the submitted source and original executable hashes match validation.json. The stated allocator, exception, pointer-validity, and integration limits remain material; sampled validation does not establish all-input equivalence."
+}
