@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1237",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "audio-resample-phase-at-count",
+      "stem": "cycle_audio_resample_phase_at_count",
+      "source": "Decomp/recovered/msvc/cycle_audio_resample_phase_at_count.cpp",
+      "sha256": "a0db07d4f3ef752d1e220f5dea26f400e9365e4ea3545ef1b07c466bf00e5940"
+    }
+  ]
+}

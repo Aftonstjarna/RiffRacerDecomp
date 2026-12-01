@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "classification": "sampled_actual_native_msvc_fragment_behavior",
+  "build_report_sha256": "f1f296f99fb689c762b68da94b5b87d0a6ecc9265d7812b7dc6f193f359bd51b",
+  "input_sha256": {
+    "cycle_audio_resample_phase_at_count.bin": "d082dbd069da608ba8f5d2938fbc820a0fcb4de866016866e6028da553622659",
+    "cycle_audio_resample_phase_at_count.S": "42400491f27e1bc8503e0ab8937890c9eda139b236c7106f4d4638718f154afe",
+    "test_runtime.S": "0e86daf0873de519c5517d7a7e4c266c67e4a967f9deae711a3d08704783690e",
+    "test_fragment.cpp": "a5f892ae8233efe578e1a777107ffcc8595044d9f8bca0961a50fe221c29af8c"
+  },
+  "test_executable_sha256": "52639a7c3184e3f4d45ae459a795fe20bf04eb25ad5fe7508160b5ca9f0dee5e",
+  "passed": true,
+  "output": "PASS: fragment behavior 1962\n",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}

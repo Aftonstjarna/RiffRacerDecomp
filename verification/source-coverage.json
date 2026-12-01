@@ -4,10 +4,10 @@
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
   "text_size": 5421056,
-  "certified_bytes": 4968,
-  "certified_percent": 0.05753068303094984,
-  "certified_text_bytes": 4968,
-  "certified_text_percent": 0.09164266150358896,
+  "certified_bytes": 5031,
+  "certified_percent": 0.05826023879402348,
+  "certified_text_bytes": 5031,
+  "certified_text_percent": 0.09280479670381564,
   "whole_executable_compared": false,
   "note": "Exact compiler-built function spans only. Assembly reference overlaps are not added. This is not a complete rebuilt EXE or port-completion percentage.",
   "entries": [
@@ -1424,6 +1424,22 @@
       "isolated_object_sha256": "6a96d8183bb267b00c0fb972bb8bb3985f97f0bf0146b75ee9186008394f6082",
       "classification": "compiler_built_matching_source",
       "evidence": "verification/source-certifications/msvc-cycle-cycle-683",
+      "source_rebuild_verified": true
+    },
+    {
+      "scope": "audio-resample-phase-at-count",
+      "source": "Decomp/recovered/msvc/cycle_audio_resample_phase_at_count.cpp",
+      "source_sha256": "a0db07d4f3ef752d1e220f5dea26f400e9365e4ea3545ef1b07c466bf00e5940",
+      "rva": 1640656,
+      "file_offset": 1637584,
+      "size": 63,
+      "section": ".text",
+      "code_sha256": "d082dbd069da608ba8f5d2938fbc820a0fcb4de866016866e6028da553622659",
+      "primary_object_sha256": "809b09260a3531184d74dd0d097c9711435b94a0cfee7fcf8a4368a173e28c0e",
+      "independent_object_sha256": "41aa3306c5d3224d73e23ef9b9334b49d7620944e2377271ac5c1e85c6012699",
+      "independent_code_sha256": "d082dbd069da608ba8f5d2938fbc820a0fcb4de866016866e6028da553622659",
+      "classification": "compiler_built_matching_source",
+      "evidence": "verification/source-certifications/msvc-cycle-cycle-1237",
       "source_rebuild_verified": true
     },
     {

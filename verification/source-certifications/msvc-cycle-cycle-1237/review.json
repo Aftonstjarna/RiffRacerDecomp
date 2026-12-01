@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "f1f296f99fb689c762b68da94b5b87d0a6ecc9265d7812b7dc6f193f359bd51b",
+  "behavior_sha256": "cc426bda8c290ae0a009036160aec843f5354e081258bc14696b6d38ae2a7155",
+  "functions": [
+    {
+      "scope": "audio-resample-phase-at-count",
+      "source_sha256": "a0db07d4f3ef752d1e220f5dea26f400e9365e4ea3545ef1b07c466bf00e5940",
+      "approved": true,
+      "reason": "Independent review confirmed the original executable hash, function boundaries and fastcall ABI. A fresh pinned MSVC build produced a complete 63-byte code section identical to the original, with no code relocations. The supplied differential test was independently built and run against the extracted compiled section and original bytes; all 1,962 cases passed, including positive and nonpositive counts, arithmetic edge values, and checks that the guarded state remained untouched. The source is readable high-level C++; its signed-overflow behavior is tied to the verified compiler and target, so the result does not establish portable all-input equivalence."
+    }
+  ],
+  "review_receipt_sha256": "acc414ecaae3f5a66994447cbb90f94e6cd34fea2769bf121925ebce7ed0b732",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}
