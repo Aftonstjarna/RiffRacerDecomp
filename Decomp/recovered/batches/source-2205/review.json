@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as sampled, high-level unmatched recovery of the worker-view constructor. It receives zero matching-source byte credit.",
+  "reason": "The readable implementation follows the reference constructor’s normal control flow, 32-bit field layout, initialization, callback order, and aspect selection. The submitted differential test calls the original and compares guarded object bytes across multiple initial patterns, manager results, and virtual-base displacements; the nonzero constructor flag is covered only by the documented local fixture. An independent i386 compilation of the submitted implementation succeeded, and the source and original executable hashes matched validation.json. The controlled integration points, exceptional paths, Windows unwinding, and sampled nature of validation remain material limitations; the evidence does not establish all-input equivalence."
+}

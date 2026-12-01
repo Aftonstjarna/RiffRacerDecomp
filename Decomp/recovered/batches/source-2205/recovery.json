@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker view construction",
+  "summary": "Recovered the 0x454790 thiscall constructor from original disassembly and accepted assembly. The optional virtual base setup precedes the vbtable-relative vtable store, scalar defaults and three identity affine transforms. It calls sine and cosine bridges with the single-precision angle 0x3f060a92 and queries the engine manager with zero to select 16:9 or 4:3. Callers at 0x421f16 and 0x43f6b1 allocate 0xfc bytes and pass one. Field names reflect observations rather than established game types.",
+  "targets": ["worker-view-construct"],
+  "references": ["worker-view-construct", "matrix3-identity-construct", "float-sin-precise-bridge", "float-cos-precise-bridge", "sse2-sin-precise-import", "sse2-cos-precise-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "GCC i386 direct comparison against the original with four initial byte patterns, zero, positive and negative manager returns, virtual base displacements 0x40 and 0xf4, controlled SSE precise-math imports, manager callback arguments and call order, full guarded object bytes, return identity, manager guard and FS restoration. A separate local link places the original vbtable fixture at 0x9fa5a0 and additionally compares the nonzero constructor flag for both manager outcomes. Both local runs returned zero; MSVC 2013 compiled implementation under O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The trusted fixtures do not map the original virtual-base table at 0x9fa5a0. The nonzero-flag path is compared only in a local evidence-only link with that table placed at its original address; trusted tests exercise the zero-flag path using a test-owned table. Both observed production callers pass one.",
+    "The math bridges and manager query are integration points; controlled callbacks verify argument, order and result handling, not Windows CRT accuracy or engine manager behavior.",
+    "The original assumes a valid table, object, manager and callback. Invalid pointers, exceptional control flow and Windows exception unwinding are not tested. The runtime supplies normal-path FS registration only.",
+    "The 32-bit ABI and virtual-base layout are modeled explicitly; the semantics of several fields and vtable identities remain unresolved. No matching-byte claim is made."
+  ]
+}
