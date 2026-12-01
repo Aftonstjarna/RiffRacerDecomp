@@ -102,6 +102,8 @@ void measure_section_loudness(Analysis& a) {
     }
     if (a.sections.size() <= 1) return;
     float top = float((double(high)-low)/(double(std::max(high,.3f))-low));
+    // Equal loudness values compare equivalent; the original MSVC sort is not stable.
+    // This host std::sort may assign different ranks to tied sections.
     std::sort(a.sections.begin(), a.sections.end(), [](const Section& x, const Section& y) { return x.loudness < y.loudness; });
     for (size_t i = 0; i < a.sections.size(); ++i)
         a.sections[i].loudness = float(double(float(double(float(i))/float(a.sections.size()-1))) * top);
