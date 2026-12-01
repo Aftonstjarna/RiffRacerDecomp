@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched high-level recovery of the resource name lookup, with zero matching-source byte credit.",
+  "reason": "The source follows the reference’s normal lookup control flow, 32-bit field offsets, signed handle return, temporary cleanup, and unsigned count and bounds comparisons. The tests call the original routine and cover meaningful matches, misses, duplicates, empty strings, signed handles, and arena side effects. Independent checks confirmed the recorded source and executable hashes and compiled the actual implementation with 32-bit GCC and pinned MSVC at O2. Validation is sampled, not all-input equivalence; initialization, failure paths, exceptions, invalid state, and concurrent mutation remain stated limitations. The header’s comment that an empty input allocates a pooled slot is inaccurate: the reference initializes the arena if necessary but sets the temporary offset to zero for an empty string."
+}

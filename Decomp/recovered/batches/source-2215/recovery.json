@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource name lookup",
+  "summary": "Recovers the thiscall lookup at Game.exe VA 0x419ec0. A temporary pooled name is constructed and released around a case-sensitive scan of the singleton's 8-byte records; the first equal name returns its sign-extended 16-bit dense-to-handle value, and no match returns -1. The count is read as signed 16-bit and used as an unsigned loop bound. The caller at 0x418079 passes a selected string buffer. Pool management, singleton construction and the nonreturning bounds diagnostic are integration dependencies.",
+  "targets": ["resource-name-lookup"],
+  "references": ["resource-name-lookup", "pool-string-allocate", "pool-block-commit", "pool-slot-release", "worker-resource-singleton-58-f8-get", "resource-manager-construct", "narrow-assign-range", "array-new-forward", "operator-new-import", "memset-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct original-versus-C++ calls use the accepted pooled-string construction and release helpers with a preinitialized arena and singleton. Cases cover zero and partial counts, empty input, first and later matches, duplicate names, signed handle values including -32768 and -1, case differences, prefixes, misses and longer names. Tests compare the complete arena after cleanup, manager, records, handles, guards, singleton and arena globals, cookie, helper call counts and FS head restoration. GCC i386 freestanding execution and pinned MSVC2013 compilation at O1, O2 and O2 /Oy- are checked.",
+  "known_limits": [
+    "Singleton creation, arena initialization, temporary allocation and release, and the vector bounds failure are external engine dependencies, not expanded recovery scope. The bounds callback must not return, matching the original diagnostic path.",
+    "Tests use a valid preinitialized arena and singleton with enough records; allocation failure, exhausted arenas, invalid names or vector state, negative counts, bounds failure, exceptions and concurrent mutation are not executed.",
+    "The original 32-bit field offsets and pooled arena representation require adaptation for a 64-bit port; full manager semantics and record metadata remain unresolved.",
+    "Normal-path FS registration is checked, not Windows exception dispatch. Readable source is unmatched and does not claim original code bytes or whole-game equivalence."
+  ]
+}
