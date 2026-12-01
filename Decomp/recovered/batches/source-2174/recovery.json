@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "UI anchor coordinates",
+  "summary": "Recovered thiscall method at VA 0x449040, RVA 0x49040. The unsigned 32-bit field at object offset 0x38 selects a row-major 3 by 3 grid of normalized coordinates 0, 0.5, and 1. Values outside 0..8 select (0,0). The method writes two floats and returns the supplied output pointer. Original callers multiply these coordinates by object fields at 0x30 and 0x34. The original instructions, external jump table and callers were inspected directly in Game.exe and the accepted assembly.",
+  "targets": ["ui-anchor-coordinates"],
+  "references": ["ui-anchor-coordinates"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Exercise all nine grid indices and out-of-range values 9, 10, 0x7fffffff, 0x80000000 and 0xffffffff, asserting expected coordinates, output pointer, output guards and unchanged object. Direct original comparisons cover all cases when the data-only jump table is locally mapped at 0x44910c; otherwise they cover out-of-range values, which bypass the table. Install test-owned FS backing and check the head after each original call.",
+  "known_limits": [
+    "The accepted routine branches through a nine-entry table at 0x44910c outside its 202-byte reference. The trusted fixture list does not provide a mapping for this address; without that mapping only out-of-range original comparisons can run. In-range expected results follow direct original table and instruction evidence and can be compared in a local evidence-only link.",
+    "The full UI object type, enum names, and fields other than offset 0x38 remain unresolved. The minimal layout describes the accessed prefix only.",
+    "The original requires valid object and writable output pointers; invalid-pointer faults are not exercised. The C++ source is behavior recovery, with no matching-byte claim."
+  ]
+}

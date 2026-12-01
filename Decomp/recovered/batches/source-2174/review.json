@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "The recovered source is consistent with the reference routine for the examined behavior. It is unmatched source with zero matching-source byte credit.",
+  "reason": "The original assembly and jump table agree with the nine coordinate cases, unsigned out-of-range default, output writes, and returned pointer. Independent disassembly of Game.exe and source hash checks corroborated the submitted evidence. The tests cover every index and several unsigned boundaries, check output guards and object changes, and call the original for out-of-range cases; in-range original comparisons depend on mapping the external jump table. The full object layout and invalid-pointer behavior remain unresolved, and sampled validation is not proof of all-input equivalence."
+}
