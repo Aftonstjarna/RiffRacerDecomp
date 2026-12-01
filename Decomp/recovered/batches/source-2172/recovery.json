@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "UI sprite frame rectangle",
+  "summary": "Recovers thiscall method at VA 0x41f140 (RVA 0x1f140, 308 bytes). It accepts a 32-bit frame and a force byte in two callee-popped stack slots. An unchanged frame with force zero returns without writes; otherwise it stores the frame. Frame 0xffffffff selects the full (0,0)-(1,1) rectangle. Other frames use unsigned division by the column count at +0x104, then interpret quotient and remainder as signed 32-bit values for conversion to float and calculate the four UV coordinates using +0xfc/+0x100. If the origin U at +0x160 compares greater than or equal to positive zero, both origin components at +0x160/+0x164 are added to the respective coordinates; unordered NaN skips that adjustment. Every update ORs 0x8000 into flags at +0x170. No frame range clamp is present. The setter at 0x41f280 recomputes the cell dimensions and calls this routine with the stored frame and force 1; the definition application caller at 0x48ba43 supplies an initial frame and force 0. Original names and the rest of the sprite layout remain unresolved.",
+  "targets": ["ui-sprite-set-frame"],
+  "references": ["ui-sprite-set-frame"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "GCC i386 fixed-flags local execution compared full guarded object bytes and MXCSR to the accepted original on 68040 matrix cases plus a forced unchanged case and zero-divisor no-op/reset cases. Tests cover sentinel, unchanged and forced updates, unsigned high-bit frame/column values and wrapping converted coordinates, finite, subnormal, infinite and NaN float operands, signed zero, four rounding modes and DAZ/FTZ on or off. Independent checks verify known grid rectangles, the dirty bit and untouched bytes. Full local link places a data-only positive zero at original 0xa063ec; the accepted 308-byte reference was independently compared with Game.exe. A second link without that placement passed sentinel/no-op original comparisons and reports reduced coverage; calculated-frame behavior still gets independent structural and known-result checks. MSVC 18 compiled impl.cpp under O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The original calculated-frame path reads the positive float zero at 0xa063ec. This address is not among the coordinator-guaranteed fixtures, so test.cpp detects its placement and reports reduced differential coverage when absent. Local full mapped execution supplies that data-only fixture.",
+    "A non-sentinel updating call with a zero column count faults in the original. Fault handling and invalid pointers are not tested; no exception or recovery behavior is invented.",
+    "The partial object offsets and semantic field names are inferred from instructions and callers; the enclosing type, other fields and complete sprite semantics remain unresolved.",
+    "Tests use masked floating-point exceptions on i386. Unmasked traps, concurrent mutation and whole-engine rendering are outside the tested scope. C++ compiler choice can affect NaN payload propagation and floating-point environment details outside the tested GCC configuration.",
+    "Behavioral comparisons and successful native compilation do not establish matching compiler bytes or whole-game equivalence; no matching credit is claimed."
+  ]
+}

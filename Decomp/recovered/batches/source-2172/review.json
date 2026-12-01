@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched source recovery with zero matching-source byte credit.",
+  "reason": "The source control flow, object offsets, calling convention and side effects agree with the original routine. An independent i386 build mapped the required zero fixture and passed the submitted full-object and MXCSR comparisons against the original reference, including calculated frames and edge cases. The recorded trusted run has reduced coverage, and sampled comparisons do not establish all-input equivalence. The documented zero-divisor, floating-point environment and partial-layout limitations remain."
+}
