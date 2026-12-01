@@ -9608,3 +9608,29 @@ test-cycle-archive-buffer-refill: $(OUT)/reriff-match $(OUT)/archive_buffer_refi
 
 test-recovered: test-cycle-archive-buffer-refill
 .PHONY: test-cycle-archive-buffer-refill
+
+# Reviewed cycle reference: script-format-engine (assembly evidence only).
+$(OUT)/script_format_engine.bin: native/script_format_engine.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_format_engine.o
+	ld -m elf_i386 -Ttext=0x4efb10 -e original_script_format_engine $(OUT)/script_format_engine.o -o $(OUT)/script_format_engine.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_format_engine.elf $@
+
+test-cycle-script-format-engine: $(OUT)/reriff-match $(OUT)/script_format_engine.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-format-engine $(OUT)/script_format_engine.bin $(OUT)/script-format-engine-comparison.json
+
+test-recovered: test-cycle-script-format-engine
+.PHONY: test-cycle-script-format-engine
+
+# Reviewed cycle reference: script-trace-register (assembly evidence only).
+$(OUT)/script_trace_register.bin: native/script_trace_register.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_trace_register.o
+	ld -m elf_i386 -Ttext=0x4861e0 -e original_script_trace_register $(OUT)/script_trace_register.o -o $(OUT)/script_trace_register.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_trace_register.elf $@
+
+test-cycle-script-trace-register: $(OUT)/reriff-match $(OUT)/script_trace_register.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-trace-register $(OUT)/script_trace_register.bin $(OUT)/script-trace-register-comparison.json
+
+test-recovered: test-cycle-script-trace-register
+.PHONY: test-cycle-script-trace-register

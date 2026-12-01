@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 168430,
-  "remaining_bytes": 8466962,
-  "verified_percent": 1.9504615424522709,
-  "registered_blocks": 782,
-  "exact_blocks": 782,
+  "verified_bytes": 170420,
+  "remaining_bytes": 8464972,
+  "verified_percent": 1.973506240365232,
+  "registered_blocks": 784,
+  "exact_blocks": 784,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -2893,6 +2893,15 @@
       "candidate_sha256": "f72485ccf953a412b910c52e70abf7a4da8f8667f5ec1c6fc401d0cf065e8a89"
     },
     {
+      "name": "script-trace-register",
+      "file_offset": 546272,
+      "size": 1033,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "eb815ea5e76dacac74ffaf393c644b02dbc5a8f3befa263c3ce0f3e1739cfda9",
+      "candidate_sha256": "eb815ea5e76dacac74ffaf393c644b02dbc5a8f3befa263c3ce0f3e1739cfda9"
+    },
+    {
       "name": "lua-constant-string-name",
       "file_offset": 547408,
       "size": 37,
@@ -3881,6 +3890,15 @@
       "byte_equal": true,
       "reference_sha256": "24fbc4f3853e9b1467913c1b4d9dfc44e3b8eee6ecf1de17c119a2035061565c",
       "candidate_sha256": "24fbc4f3853e9b1467913c1b4d9dfc44e3b8eee6ecf1de17c119a2035061565c"
+    },
+    {
+      "name": "script-format-engine",
+      "file_offset": 978704,
+      "size": 957,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "cc983c2780ff9382fc634b55eeab7e107e294dc12e2e8896561fa557c973da15",
+      "candidate_sha256": "cc983c2780ff9382fc634b55eeab7e107e294dc12e2e8896561fa557c973da15"
     },
     {
       "name": "script-format-variadic-bridge",
