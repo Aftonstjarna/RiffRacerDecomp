@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Forward copy of 16-byte slots",
+  "summary": "Recovered Game.exe VA 0x49f090 (RVA 0x9f090). The caller at 0x49c944 supplies vector-like begin and end pointers in ECX and EDX and a new allocation on the caller-cleaned stack. Each iteration snapshots 16 source bytes before writing them, advances both addresses by 16, and returns the advanced destination in EAX. A zero destination suppresses that iteration's load and store. Slot field meanings remain unknown.",
+  "targets": ["graphics-slot16-copy-range"],
+  "references": ["graphics-slot16-copy-range"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare directly with the accepted original using GCC i386 regparm(3) to supply the custom ECX/EDX and caller-cleaned stack ABI. Test empty through seven slots, unaligned and disjoint storage, self-copy and overlapping offsets 1 through 25 in both directions; compare returned addresses, entire buffers and source preservation. Also test empty null bounds and a single null destination with inaccessible source, verifying skipped memory accesses and numeric return 16. The GCC i386 harness passes; VS2013 implementation compilation passes at O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The individual slot fields and original template or type identity are unresolved; bytes are preserved without assigning meanings.",
+    "The original does not validate bounds: the end must be reachable by 16-byte 32-bit increments, and each accessed slot must be valid; malformed ranges, memory faults and multi-step null output are not exercised.",
+    "Ordinary memory semantics are modeled; concurrent or volatile accesses and fault atomicity are not established. The implementation explicitly models 32-bit address arithmetic and is intended for an i386 address space.",
+    "No instruction or whole-executable matching claim is made."
+  ]
+}

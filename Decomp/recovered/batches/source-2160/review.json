@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, high-level unmatched source with zero matching-source byte credit.",
+  "reason": "The implementation follows the reference routine’s forward 16-byte copy, per-slot snapshot, null-destination skip, 32-bit address advances, and returned destination. The tests call the original and cover empty ranges, unaligned and overlapping buffers, full-buffer changes, and a skipped inaccessible source. An independent i386 O2 build and test passed. The original uses a custom register ABI; the recovered function exposes a normal C++ interface, with the test adapting calls to the original. The stated limits on malformed ranges, faults, concurrency, and unresolved slot fields remain material; sampled tests do not establish all-input equivalence. No exact source or executable matching is certified."
+}
