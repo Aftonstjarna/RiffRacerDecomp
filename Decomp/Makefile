@@ -9699,3 +9699,29 @@ test-cycle-ui-sprite-set-frame: $(OUT)/reriff-match $(OUT)/ui_sprite_set_frame.b
 
 test-recovered: test-cycle-ui-sprite-set-frame
 .PHONY: test-cycle-ui-sprite-set-frame
+
+# Reviewed cycle reference: ui-anchor-coordinates (assembly evidence only).
+$(OUT)/ui_anchor_coordinates.bin: native/ui_anchor_coordinates.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/ui_anchor_coordinates.o
+	ld -m elf_i386 -Ttext=0x449040 -e original_ui_anchor_coordinates $(OUT)/ui_anchor_coordinates.o -o $(OUT)/ui_anchor_coordinates.elf
+	objcopy -O binary --only-section=.text $(OUT)/ui_anchor_coordinates.elf $@
+
+test-cycle-ui-anchor-coordinates: $(OUT)/reriff-match $(OUT)/ui_anchor_coordinates.bin
+	$(OUT)/reriff-match native-check "$(GAME)" ui-anchor-coordinates $(OUT)/ui_anchor_coordinates.bin $(OUT)/ui-anchor-coordinates-comparison.json
+
+test-recovered: test-cycle-ui-anchor-coordinates
+.PHONY: test-cycle-ui-anchor-coordinates
+
+# Reviewed cycle reference: lifetime-config-read (assembly evidence only).
+$(OUT)/lifetime_config_read.bin: native/lifetime_config_read.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/lifetime_config_read.o
+	ld -m elf_i386 -Ttext=0x44e470 -e original_lifetime_config_read $(OUT)/lifetime_config_read.o -o $(OUT)/lifetime_config_read.elf
+	objcopy -O binary --only-section=.text $(OUT)/lifetime_config_read.elf $@
+
+test-cycle-lifetime-config-read: $(OUT)/reriff-match $(OUT)/lifetime_config_read.bin
+	$(OUT)/reriff-match native-check "$(GAME)" lifetime-config-read $(OUT)/lifetime_config_read.bin $(OUT)/lifetime-config-read-comparison.json
+
+test-recovered: test-cycle-lifetime-config-read
+.PHONY: test-cycle-lifetime-config-read
