@@ -9777,3 +9777,29 @@ test-cycle-archive-central-record-read: $(OUT)/reriff-match $(OUT)/archive_centr
 
 test-recovered: test-cycle-archive-central-record-read
 .PHONY: test-cycle-archive-central-record-read
+
+# Reviewed cycle reference: worker-view-release (assembly evidence only).
+$(OUT)/worker_view_release.bin: native/worker_view_release.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/worker_view_release.o
+	ld -m elf_i386 -Ttext=0x421e00 -e original_worker_view_release $(OUT)/worker_view_release.o -o $(OUT)/worker_view_release.elf
+	objcopy -O binary --only-section=.text $(OUT)/worker_view_release.elf $@
+
+test-cycle-worker-view-release: $(OUT)/reriff-match $(OUT)/worker_view_release.bin
+	$(OUT)/reriff-match native-check "$(GAME)" worker-view-release $(OUT)/worker_view_release.bin $(OUT)/worker-view-release-comparison.json
+
+test-recovered: test-cycle-worker-view-release
+.PHONY: test-cycle-worker-view-release
+
+# Reviewed cycle reference: worker-view-initialize (assembly evidence only).
+$(OUT)/worker_view_initialize.bin: native/worker_view_initialize.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/worker_view_initialize.o
+	ld -m elf_i386 -Ttext=0x421e50 -e original_worker_view_initialize $(OUT)/worker_view_initialize.o -o $(OUT)/worker_view_initialize.elf
+	objcopy -O binary --only-section=.text $(OUT)/worker_view_initialize.elf $@
+
+test-cycle-worker-view-initialize: $(OUT)/reriff-match $(OUT)/worker_view_initialize.bin
+	$(OUT)/reriff-match native-check "$(GAME)" worker-view-initialize $(OUT)/worker_view_initialize.bin $(OUT)/worker-view-initialize-comparison.json
+
+test-recovered: test-cycle-worker-view-initialize
+.PHONY: test-cycle-worker-view-initialize
