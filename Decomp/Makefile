@@ -9517,3 +9517,29 @@ test-cycle-resource-index-assign: $(OUT)/reriff-match $(OUT)/resource_index_assi
 
 test-recovered: test-cycle-resource-index-assign
 .PHONY: test-cycle-resource-index-assign
+
+# Reviewed cycle reference: resource-name-find-41a9a0 (assembly evidence only).
+$(OUT)/resource_name_find_41a9a0.bin: native/resource_name_find_41a9a0.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_name_find_41a9a0.o
+	ld -m elf_i386 -Ttext=0x41a9a0 -e original_resource_name_find_41a9a0 $(OUT)/resource_name_find_41a9a0.o -o $(OUT)/resource_name_find_41a9a0.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_name_find_41a9a0.elf $@
+
+test-cycle-resource-name-find-41a9a0: $(OUT)/reriff-match $(OUT)/resource_name_find_41a9a0.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-name-find-41a9a0 $(OUT)/resource_name_find_41a9a0.bin $(OUT)/resource-name-find-41a9a0-comparison.json
+
+test-recovered: test-cycle-resource-name-find-41a9a0
+.PHONY: test-cycle-resource-name-find-41a9a0
+
+# Reviewed cycle reference: resource-name-normalize-41abf0 (assembly evidence only).
+$(OUT)/resource_name_normalize_41abf0.bin: native/resource_name_normalize_41abf0.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_name_normalize_41abf0.o
+	ld -m elf_i386 -Ttext=0x41abf0 -e original_resource_name_normalize_41abf0 $(OUT)/resource_name_normalize_41abf0.o -o $(OUT)/resource_name_normalize_41abf0.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_name_normalize_41abf0.elf $@
+
+test-cycle-resource-name-normalize-41abf0: $(OUT)/reriff-match $(OUT)/resource_name_normalize_41abf0.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-name-normalize-41abf0 $(OUT)/resource_name_normalize_41abf0.bin $(OUT)/resource-name-normalize-41abf0-comparison.json
+
+test-recovered: test-cycle-resource-name-normalize-41abf0
+.PHONY: test-cycle-resource-name-normalize-41abf0
