@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched high-level recovery with zero matching-source byte credit.",
+  "reason": "The implementation’s normal control flow, register interface, string layout, normalization rules, and lazy manager initialization agree with the inspected original assembly. The submitted differential test calls the original and exercises boundary characters, flag values, replacement bytes, object guards, and side effects. An independent 32-bit compilation succeeded, and the submitted source and executable hashes matched the validation record. Long-string and lazy-construction paths are tested only with controlled dependencies; exception, allocation-failure, concurrency, and integration behavior remain explicitly unvalidated. Sampled validation does not establish all-input equivalence."
+}

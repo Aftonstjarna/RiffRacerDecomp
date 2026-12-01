@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource name normalization",
+  "summary": "Readable reconstruction of Game.exe VA 0x41abf0 (RVA 0x1abf0). ECX points to a freshly constructed 24-byte narrow string, EDX points to the NUL-terminated name, EAX returns the output, and no stack arguments are removed. It initializes empty small-string storage, assigns the input using the original range helper, and for each stored byte reads the singleton at 0xc0d3dc. When needed it allocates the 0x58-byte wrapper, sets its initial flags, constructs the embedded resource manager with elAnimationResource, sets the active flags and publishes it. An active case flag of zero lowercases ASCII A-Z; a nonzero slash flag replaces each backslash with the configured byte, including NUL. The inspected caller at 0x4187de passes a temporary output in ECX and name in EDX. Manager and string helpers are explicit port dependencies, not additional recovered scope.",
+  "targets": [
+    "resource-name-normalize-41abf0"
+  ],
+  "references": [
+    "resource-name-normalize-41abf0",
+    "narrow-assign-range",
+    "memcpy-import"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "GCC i386 freestanding differential harness executes the accepted original and recovered function on 480 combinations of lengths 0,1,2,7,14,15, four case flags, four slash flags and five replacement bytes. Inputs contain ASCII boundary characters, backslash, slash, 0x7f, 0x80 and 0xff. It compares complete poisoned string objects and guards against an independent expected image and each other, checks manager bytes and guards, the global pointer, input immutability, return identity, helper counts, cookie and FS head restoration. A separate empty input with null singleton confirms that no manager is created. The accepted range-assignment and memcpy-import references run on both sides; the exact four-byte .test_iat copy callback fixes the previously reported missing copy fixture. The local fixed-address build passes all cases; MSVC 18 compiles impl.cpp at O1, O2 and O2 /Oy-. Eight recovered-only cases of lengths 1,15,16,17,31,32,63,127 use controlled string-assignment, allocator and constructor dependencies to check lazy creation, construction order, the elAnimationResource argument, flag publication, wrapper padding, heap selection and normalized content; these do not claim an original differential for those paths. The three locally linked accepted references were byte-compared with the immutable executable (331, 247 and 6 bytes).",
+  "known_limits": [
+    "The accepted memcpy-import reference requires a dedicated four-byte .test_iat binding at 0x92d494, overlapping the only supplied 4096-byte .shared_iat fixture. Consequently the trusted fixture combination cannot also bind operator new at 0x92d4b4. Long strings requiring narrow-grow and nonempty calls with a null singleton cannot be run directly through the original under these fixture rules. The source expresses those normal paths through explicit assignment, allocation and manager-construction dependencies; their integration and allocation side effects remain unvalidated here.",
+    "The embedded manager constructor uses the original static name at 0xbaac7c. No provided fixture covers that address without overlapping the shared cookie at 0xbaabc0, so direct lazy construction also lacks its original data fixture. The literal is independently verified in the immutable executable.",
+    "Input must be readable and NUL terminated, and output must be fresh storage. Null, unterminated or overlapping invalid input, allocation failure, exception dispatch and unwind paths, concurrent singleton creation and real CRT or engine behavior are not tested. The original stores a null allocation result and then dereferences it if allocation returns normally with null.",
+    "The test FS helper supports normal registration and restoration only, not Windows exception dispatch or TEB services. Field names describe observed offsets; original type names and broader singleton lifecycle remain unresolved.",
+    "The fastcall declaration models the observed ECX/EDX register interface; the original is not a standard one-argument thiscall. This is high-level unmatched source, with no matching-byte or full executable claim."
+  ]
+}
