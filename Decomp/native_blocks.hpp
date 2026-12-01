@@ -3,7 +3,8 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"vfs-secondary-loader",0x15ed80,1575},
+  return {NativeBlock{"resource-instance-deleting-destructor-thunk",0x53310,37},
+                     NativeBlock{"vfs-secondary-loader",0x15ed80,1575},
                      NativeBlock{"worker-reference-vector-storage-release",0x3ed80,51},
                      NativeBlock{"script-gc-free-list-object-dispose",0x853a0,76},
                      NativeBlock{"script-gc-free-list-sweep",0xf19f0,318},

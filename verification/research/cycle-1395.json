@@ -1,0 +1,169 @@
+{
+  "classification": "research_evidence_not_source_credit",
+  "matching_credit": 0,
+  "lead": {
+    "note_id": "c6f0d26f9c077692f3247ca79ce90961eea01a17ae0e1ec57f8354ee3e0f2d5e",
+    "finding_index": 1,
+    "va": 4535056,
+    "priority": "low"
+  },
+  "triage": {
+    "schema": 1,
+    "id": "c6f0d26f9c077692f3247ca79ce90961eea01a17ae0e1ec57f8354ee3e0f2d5e",
+    "note_sha256": "c6f0d26f9c077692f3247ca79ce90961eea01a17ae0e1ec57f8354ee3e0f2d5e",
+    "bytes": 8483,
+    "status": "integrated",
+    "matching_credit": 0,
+    "origins": [
+      {
+        "repository": "/var/home/afton/.dev/ReRiff",
+        "commit": "2a350319bc0b4b99b9184e43d0d5a65b7727469b",
+        "path": "reports/LIVERY-PAINT-COLORS.md",
+        "git_status": "?? reports/LIVERY-PAINT-COLORS.md\n"
+      }
+    ],
+    "related_ids": [
+      "3b2beca9c34831285b7953e65f4723104cc11cbdf82922a5ec8d1c416c213c6c",
+      "5dcd742ac9c14fab2aaf3d60eab1ae4058787ca3f92d487fbc8541d47eb9761a",
+      "9fcfcb48900c4ed743f30d7e27e67c3194b6acbea86ed1cf5ea22c3e5030daa1",
+      "af5ff06988d71e3cf35fb05c2d0e3e02c8a804a566454280af6ddd26a8b8220b"
+    ],
+    "history": [
+      {
+        "time": 1794963086,
+        "action": "submitted",
+        "reason": "Unreviewed research; original evidence and mod claims require separate review"
+      },
+      {
+        "time": 1794963241,
+        "action": "triage_running",
+        "reason": "Inspecting original evidence in isolated reviewer"
+      },
+      {
+        "time": 1794963307,
+        "action": "triage_complete",
+        "reason": "The note identifies a useful native script-loader lead and correctly distinguishes runtime Lua loading from the CFG stream probe. The loader has substantial VFS and allocation dependencies; the managed paint behavior and the reported mod tests remain unverified in this review."
+      },
+      {
+        "time": 1795971680,
+        "action": "integrated",
+        "reason": "Exact research snapshot committed alongside independently reviewed, byte-checked reference. No source credit; remaining findings retain separate scheduling."
+      }
+    ],
+    "triage": {
+      "status": "complete",
+      "summary": "The note identifies a useful native script-loader lead and correctly distinguishes runtime Lua loading from the CFG stream probe. The loader has substantial VFS and allocation dependencies; the managed paint behavior and the reported mod tests remain unverified in this review.",
+      "classification": "research_hints_not_certified",
+      "note_sha256": "c6f0d26f9c077692f3247ca79ce90961eea01a17ae0e1ec57f8354ee3e0f2d5e",
+      "baseline": {
+        "commit": "09a49bf8045c0d82a1f435b24fcf6c4f1615c049",
+        "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+        "note_sha256": "c6f0d26f9c077692f3247ca79ce90961eea01a17ae0e1ec57f8354ee3e0f2d5e"
+      },
+      "matching_credit": 0,
+      "analysis": {
+        "summary": "The note identifies a useful native script-loader lead and correctly distinguishes runtime Lua loading from the CFG stream probe. The loader has substantial VFS and allocation dependencies; the managed paint behavior and the reported mod tests remain unverified in this review.",
+        "corrections": [
+          "A successful CFG VFS read establishes access to that resource, not that the paint runtime consumes it or that paint changes render.",
+          "The Lua exporter and its reported tests describe an intentional modification. They do not establish recovered original source or matching credit.",
+          "The original loader tries both scripts/%s.%s and %s.%s; the note's scripts/config/paint_PC.luac path describes the primary path, subject to the supplied token and VFS lookup.",
+          "The reported relfFalloff/reflFalloff discrepancy and paint field offsets were not verified from IL in this review and should not yet be classified as an original bug."
+        ],
+        "findings": [
+          {
+            "reference": "VA 0x453150–0x4532D4",
+            "priority": "medium",
+            "classification": "original_candidate",
+            "hint": "Recover the script resource loader as a bounded thiscall routine, with ECX as the object and one stack argument, returning a boolean in AL and popping four argument bytes. Preserve both path attempts, stream ownership, object writes, and the binary-versus-text termination branch.",
+            "evidence": [
+              "At 0x453180–0x45319B it formats scripts/%s.%s using the extension pointer at 0x9F8D64; original data resolves that pointer to the bytes luac at 0x9FA4A8.",
+              "A failed VFS existence check leads at 0x4531BB–0x4531F1 to a second format, %s.%s. Vtable 0x9FA538 contains 0x453150 at offset 0x14, and 0x452FF2 dispatches that slot.",
+              "On an opened stream, 0x453236–0x45325F stores its size at object +0x20, allocates size+1 into +0x1C, and requires an exact read. At 0x453264–0x45327F it checks the four-byte Lua signature and appends a NUL and increments size for other contents.",
+              "Failure clears +0x20; stream reference count at +4 is decremented and its virtual destructor is called when it reaches zero. The epilogue ends with ret 4 at 0x4532D2."
+            ],
+            "dependencies": [
+              "Formatter 0x452CA0, VFS global 0xC0D414 and its virtual existence/open operations, stream virtual operations, allocator 0x8F87C8, stream reference-count destruction, and original format and extension data."
+            ],
+            "validation_plan": [
+              "Differentially call the original and candidate with controlled VFS and stream doubles for primary and fallback lookup, missing or invalid streams, allocation and short-read failures, Lua signature and text inputs.",
+              "Compare return values, requested paths, allocation and read calls, object fields, output bytes, and reference-count/destructor effects. Investigate short inputs separately before assuming the signature checks are safe."
+            ],
+            "limits": [
+              "The routine is not self-contained without its VFS and allocation interfaces; no differential execution was performed.",
+              "A search of recovered sources and the native-block registry found no exact address hit; this is not proof that equivalent behavior is absent under another name."
+            ]
+          },
+          {
+            "reference": "VA 0x453310–0x453334; related destructor 0x4533A0",
+            "priority": "low",
+            "classification": "original_candidate",
+            "hint": "Consider the small deleting-destructor adjustment thunk separately from the loader: subtract 0x14 from ECX, invoke 0x4533A0, conditionally free the adjusted pointer when flag bit 0 is set, and return that pointer.",
+            "evidence": [
+              "0x453314 adjusts ECX by -0x14; 0x453319 calls 0x4533A0; 0x45331E tests the stack flag; 0x453325 calls the imported deallocator at 0x92D4B0; 0x453332 returns with ret 4.",
+              "The adjacent routine at 0x453340 is distinct and must not be included in this thunk."
+            ],
+            "dependencies": [
+              "Destructor 0x4533A0 and the deallocator import at 0x92D4B0."
+            ],
+            "validation_plan": [
+              "Use controlled destructor and deallocator hooks to compare adjusted pointer, call order, return pointer, and both flag-bit outcomes."
+            ],
+            "limits": [
+              "The destructor at 0x4533A0 and the thunk's callers were not inspected; usefulness depends on their recovery context.",
+              "No behavioral test was run."
+            ]
+          },
+          {
+            "reference": "VA 0x5D0766–0x5D0829",
+            "priority": "low",
+            "classification": "unverified",
+            "hint": "Use this as a lead to locate and recover the complete CFG-loading function, not as a standalone function boundary.",
+            "evidence": [
+              "Original instructions read 20 bytes, require GFCF magic and version 3 at 0x5D07CE–0x5D07DD, then multiply the record count by 32 and require an exact record read before reading the following buffer."
+            ],
+            "dependencies": [
+              "VFS and stream operations, string construction, record allocation at 0x5D0990, buffer allocation at 0x56CDE0, and cleanup paths."
+            ],
+            "validation_plan": [
+              "Establish the actual entry and all exits, then compare valid and malformed headers, short reads, allocation behavior, resulting buffers, and cleanup against the original."
+            ],
+            "limits": [
+              "The enclosing function's entry, complete success path, and ABI were not established; no source candidate boundary is claimed."
+            ]
+          },
+          {
+            "reference": "Metadata token 0x06001749; native VA 0x41CA90; paint methods 0x0600138A and 0x06001395",
+            "priority": "low",
+            "classification": "unverified",
+            "hint": "Inspect the actual managed IL for paint initialization and the indexed applyChosenPaintPack overload before recovering field mappings or treating the spelling discrepancy as original behavior.",
+            "evidence": [
+              "The original metadata method table identifies row 5961 (token 0x06001749) as the native unmanaged boolean elScriptManager.loadScript overload. Native code at 0x41CB6B calls 0x441750.",
+              "The metadata identifies row 5002 as gaVehiclePaintManager.init and row 5013 as the integer-index applyChosenPaintPack overload, both marked CIL managed. Their IL bodies were not inspected."
+            ],
+            "dependencies": [
+              "Actual IL bodies, token and string resolution, script-variable conversions, paint definitions, and shader object layout."
+            ],
+            "validation_plan": [
+              "Disassemble the original IL, trace each field read and destination write and all branches, then compare original behavior with controlled paint and shader fixtures."
+            ],
+            "limits": [
+              "Metadata signatures alone do not establish the note's offsets, fallback behavior, or spelling claim.",
+              "Reported screenshot, race, and Lua probe results were not independently reproduced."
+            ]
+          }
+        ]
+      },
+      "attempt": 1
+    },
+    "reason": "Exact research snapshot committed alongside independently reviewed, byte-checked reference. No source credit; remaining findings retain separate scheduling.",
+    "integration": {
+      "commit": "7ba66d9a376c259832aa836e108732730dd050a8",
+      "path": "verification/research/c6f0d26f9c077692f3247ca79ce90961eea01a17ae0e1ec57f8354ee3e0f2d5e.md"
+    }
+  },
+  "review": {
+    "approved": true,
+    "summary": "Approved as assembly-reference evidence for VA 0x453310, covering 37 bytes in [0x453310, 0x453335). The independently assembled candidate matches every original byte. The coordinator’s 128-byte span includes padding and a distinct function at 0x453340; its supplied SHA-256 is the whole-file hash, not the span hash. This provides zero source-recovery credit.",
+    "reason": "Independent disassembly confirms the conditional delete branch, adjusted ECX pointer, preserved registers and ret 4 ABI. The following INT3 padding and the separately entered routine at 0x453340 support the stated boundary; the helper at 0x4533a0 and imported operator delete remain dependencies. The original vtable, RTTI offset and import table support the candidate’s identification. No runtime behavioral validation or high-level source recovery is claimed."
+  }
+}

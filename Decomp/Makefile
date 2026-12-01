@@ -9933,3 +9933,16 @@ test-cycle-vfs-secondary-loader: $(OUT)/reriff-match $(OUT)/vfs_secondary_loader
 
 test-recovered: test-cycle-vfs-secondary-loader
 .PHONY: test-cycle-vfs-secondary-loader
+
+# Reviewed cycle reference: resource-instance-deleting-destructor-thunk (assembly evidence only).
+$(OUT)/resource_instance_deleting_destructor_thunk.bin: native/resource_instance_deleting_destructor_thunk.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_instance_deleting_destructor_thunk.o
+	ld -m elf_i386 -Ttext=0x453310 -e original_resource_instance_deleting_destructor_thunk $(OUT)/resource_instance_deleting_destructor_thunk.o -o $(OUT)/resource_instance_deleting_destructor_thunk.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_instance_deleting_destructor_thunk.elf $@
+
+test-cycle-resource-instance-deleting-destructor-thunk: $(OUT)/reriff-match $(OUT)/resource_instance_deleting_destructor_thunk.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-instance-deleting-destructor-thunk $(OUT)/resource_instance_deleting_destructor_thunk.bin $(OUT)/resource-instance-deleting-destructor-thunk-comparison.json
+
+test-recovered: test-cycle-resource-instance-deleting-destructor-thunk
+.PHONY: test-cycle-resource-instance-deleting-destructor-thunk
