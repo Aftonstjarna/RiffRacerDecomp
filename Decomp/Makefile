@@ -9725,3 +9725,42 @@ test-cycle-lifetime-config-read: $(OUT)/reriff-match $(OUT)/lifetime_config_read
 
 test-recovered: test-cycle-lifetime-config-read
 .PHONY: test-cycle-lifetime-config-read
+
+# Reviewed cycle reference: ui-update-layout (assembly evidence only).
+$(OUT)/ui_update_layout.bin: native/ui_update_layout.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/ui_update_layout.o
+	ld -m elf_i386 -Ttext=0x449130 -e original_ui_update_layout $(OUT)/ui_update_layout.o -o $(OUT)/ui_update_layout.elf
+	objcopy -O binary --only-section=.text $(OUT)/ui_update_layout.elf $@
+
+test-cycle-ui-update-layout: $(OUT)/reriff-match $(OUT)/ui_update_layout.bin
+	$(OUT)/reriff-match native-check "$(GAME)" ui-update-layout $(OUT)/ui_update_layout.bin $(OUT)/ui-update-layout-comparison.json
+
+test-recovered: test-cycle-ui-update-layout
+.PHONY: test-cycle-ui-update-layout
+
+# Reviewed cycle reference: worker-resource-initialize (assembly evidence only).
+$(OUT)/worker_resource_initialize.bin: native/worker_resource_initialize.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/worker_resource_initialize.o
+	ld -m elf_i386 -Ttext=0x43fd90 -e original_worker_resource_initialize $(OUT)/worker_resource_initialize.o -o $(OUT)/worker_resource_initialize.elf
+	objcopy -O binary --only-section=.text $(OUT)/worker_resource_initialize.elf $@
+
+test-cycle-worker-resource-initialize: $(OUT)/reriff-match $(OUT)/worker_resource_initialize.bin
+	$(OUT)/reriff-match native-check "$(GAME)" worker-resource-initialize $(OUT)/worker_resource_initialize.bin $(OUT)/worker-resource-initialize-comparison.json
+
+test-recovered: test-cycle-worker-resource-initialize
+.PHONY: test-cycle-worker-resource-initialize
+
+# Reviewed cycle reference: lifetime-construct (assembly evidence only).
+$(OUT)/lifetime_construct.bin: native/lifetime_construct.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/lifetime_construct.o
+	ld -m elf_i386 -Ttext=0x44e5d0 -e original_lifetime_construct $(OUT)/lifetime_construct.o -o $(OUT)/lifetime_construct.elf
+	objcopy -O binary --only-section=.text $(OUT)/lifetime_construct.elf $@
+
+test-cycle-lifetime-construct: $(OUT)/reriff-match $(OUT)/lifetime_construct.bin
+	$(OUT)/reriff-match native-check "$(GAME)" lifetime-construct $(OUT)/lifetime_construct.bin $(OUT)/lifetime-construct-comparison.json
+
+test-recovered: test-cycle-lifetime-construct
+.PHONY: test-cycle-lifetime-construct

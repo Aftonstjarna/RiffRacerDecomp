@@ -3,7 +3,10 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"lifetime-config-read",0x4e470,350},
+  return {NativeBlock{"lifetime-construct",0x4e5d0,1180},
+                     NativeBlock{"worker-resource-initialize",0x3fd90,911},
+                     NativeBlock{"ui-update-layout",0x49130,772},
+                     NativeBlock{"lifetime-config-read",0x4e470,350},
                      NativeBlock{"ui-anchor-coordinates",0x49040,202},
                      NativeBlock{"ui-sprite-set-frame",0x1f140,308},
                      NativeBlock{"http-string-prefix-construct",0xb2e60,228},
