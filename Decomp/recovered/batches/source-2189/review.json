@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, high-level unmatched source recovery with zero matching-source byte credit.",
+  "reason": "The source’s control flow, 32-bit field offsets, temporary reference handling, visual updates, and child dispatch are consistent with the independently inspected original disassembly. The submitted tests call the original and compare object and output state across meaningful edge cases; the recorded source and executable hashes also match an independent check. Validation remains sampled: the trusted tests bypass the anchor table and rotation mask, broader coverage uses a local evidence link, and CRT math parity, exception unwinding, and other stated environment-dependent behavior remain unestablished."
+}

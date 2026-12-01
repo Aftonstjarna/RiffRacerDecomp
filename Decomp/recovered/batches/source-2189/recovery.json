@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "UI layout update",
+  "summary": "Recovered the thiscall method at VA 0x449130 (RVA 0x49130), using the original Game.exe disassembly and accepted assembly. It computes a scaled and rotated parent-relative position, applies parent and own anchor offsets, updates visual records and their temporary reference counts, then invokes each child virtual update at slot 0x74. A caller at 0x4512d0 uses the resulting position to update additional visuals. Field and type names describe observed uses, not established engine declarations.",
+  "targets": ["ui-update-layout"],
+  "references": ["ui-update-layout", "ui-anchor-coordinates", "float-cos-precise-bridge", "float-sin-precise-bridge", "sse2-cos-precise-import", "sse2-sin-precise-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Compare original and recovered routines on 256 fixture-compatible cases: null parent and parent with the grandparent-selection flag and null grandparent; out-of-range anchors, signed zero, quiet NaNs, unchanged and changed visual positions, null visual records, temporary reference counts including zero, deletion callback, multiple children and empty collections. Compare object, visual, child and record bytes, callbacks, floating-point status and FS head restoration. A separate local evidence link places the original nine-entry table at 0x44910c and sign mask at 0xa071e0, and additionally compares 576 combinations covering all nine anchors, parent and grandparent transforms, and controlled cosine/sine callbacks. The shared IAT and cookie fixtures have their prescribed sizes.",
+  "known_limits": [
+    "The trusted runner has no fixed-address fixture for the anchor jump table at 0x44910c or the rotation sign mask at 0xa071e0. Therefore its direct oracle tests bypass both dependencies; the broader comparisons require a local evidence-only link and do not establish trusted coverage of those paths.",
+    "The original cosine and sine bridges call Windows CRT precise math imports. layout_cos and layout_sin are integration dependencies; controlled test callbacks establish call behavior but not CRT numerical parity or side effects.",
+    "Only the observed 32-bit layout and virtual/reference-count contracts are represented. Type names, semantic meanings of several fields, allocation ownership, exception unwinding and invalid-object behavior remain unresolved. The original accesses its collections and pointers without validation.",
+    "Floating-point behavior depends on the target compiler and environment. Tests use masked exceptions and default SSE rounding; traps, alternate rounding modes, FTZ/DAZ and signaling NaN behavior are not established.",
+    "This is readable source recovery with no matching-byte claim."
+  ]
+}
