@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Find an animation resource name",
+  "summary": "Game.exe VA 0x41a9a0 receives a NUL-terminated name in ECX, creates a temporary pooled string, obtains the singleton at 0xc0d3dc, and scans its entries in order for an exact bytewise match. It returns the corresponding sign-extended 16-bit value or -1. The temporary pool slot is released before return. Calls at 0x4187f9 and 0x4188dc supply character-buffer addresses. Pool operations, singleton initialization and the bounds failure remain integration dependencies.",
+  "targets": ["resource-name-find-41a9a0"],
+  "references": ["resource-name-find-41a9a0", "pool-string-allocate", "pool-block-commit", "pool-slot-release", "worker-animation-resource-singleton-get", "resource-manager-construct", "narrow-assign-range", "array-new-forward", "operator-new-import", "memset-import"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "Direct original-versus-C++ i386 comparisons use preinitialized pools and singleton storage, accepted original temporary allocation and release helpers, and compare results, full arena metadata and bytes, entries, values, manager opaque fields, guards, globals, cookie and import data. Cases cover zero count, empty name, first and last matches, duplicate names, signed 16-bit extremes, prefixes, case differences, missing names, and count versus entry capacity. The GCC behavioral harness passed and the implementation compiled with pinned MSVC 2013 under O1, O2 and O2 /Oy-. The harness installs a test-owned FS head and verifies restoration after original calls.",
+  "known_limits": ["Pool allocation and release, singleton construction and bounds failure are explicit engine integration dependencies; their implementations are outside this bounded recovery.", "Tests use initialized singleton and arena with valid inputs and sufficient entries; lazy initialization, exhaustion, allocation failure, invalid inputs, bounds failure, concurrency and exception unwinding are not exercised.", "A negative count is sign-extended and used as an unsigned loop limit; malformed state can reach the original bounds failure. The original 32-bit object layout requires adaptation for a 64-bit port.", "No compiler-byte or whole-game equivalence is claimed."]
+}

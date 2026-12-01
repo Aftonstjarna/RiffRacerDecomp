@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a bounded, high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The readable implementation follows the original routine’s ordinary control flow, 32-bit layout, bytewise comparison, signed result, bounds check, and temporary allocation and release. The submitted test calls the original and compares meaningful edge cases and fixture state; source hashes also match validation.json. An independent disassembly check against Game.exe supports the core logic. Validation remains sampled: lazy initialization, failure paths, invalid state, concurrency, and exception unwinding are explicitly outside the exercised scope, and no all-input or exact-source equivalence is established."
+}
