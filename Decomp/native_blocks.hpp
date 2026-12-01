@@ -3,7 +3,8 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"script-trace-register",0x861e0,1033},
+  return {NativeBlock{"script-concat-values",0xf2e90,778},
+                     NativeBlock{"script-trace-register",0x861e0,1033},
                      NativeBlock{"script-format-engine",0xefb10,957},
                      NativeBlock{"archive-buffer-refill",0x197e30,395},
                      NativeBlock{"archive-buffered-read",0x197fc0,396},

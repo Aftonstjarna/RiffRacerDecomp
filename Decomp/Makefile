@@ -9634,3 +9634,16 @@ test-cycle-script-trace-register: $(OUT)/reriff-match $(OUT)/script_trace_regist
 
 test-recovered: test-cycle-script-trace-register
 .PHONY: test-cycle-script-trace-register
+
+# Reviewed cycle reference: script-concat-values (assembly evidence only).
+$(OUT)/script_concat_values.bin: native/script_concat_values.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_concat_values.o
+	ld -m elf_i386 -Ttext=0x4f2e90 -e original_script_concat_values $(OUT)/script_concat_values.o -o $(OUT)/script_concat_values.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_concat_values.elf $@
+
+test-cycle-script-concat-values: $(OUT)/reriff-match $(OUT)/script_concat_values.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-concat-values $(OUT)/script_concat_values.bin $(OUT)/script-concat-values-comparison.json
+
+test-recovered: test-cycle-script-concat-values
+.PHONY: test-cycle-script-concat-values
