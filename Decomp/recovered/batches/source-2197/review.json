@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The source follows the original routine’s field reads, position arithmetic, error handling, conditional outputs, and documented custom-ABI limitation. The tests call the original and cover meaningful signature, null-output, offset-carry, length, guard, and scripted read-failure cases. Independent disassembly and source-hash checks support the review. Actual refill and OS I/O, aliasing, and other stated exclusions remain outside the tested scope; sampled validation does not establish all-input equivalence."
+}

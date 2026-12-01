@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Archive central directory record read",
+  "summary": "Recovered Game.exe VA 0x5987c0, verified against direct disassembly and the accepted reference. The routine seeks to the sum of the reader's base and central-record offsets, reads the fixed 46-byte ZIP central header using the original byte and little-endian helpers, and conditionally returns its selected fields. The original internal ABI uses ECX and EDX for the reader and first output and one caller-cleaned stack output; the implementation deliberately exposes a portable semantic interface, not an ABI-compatible entry point. Callers at 0x560cdd and 0x560d5c confirm the register inputs and caller stack cleanup.",
+  "targets": [
+    "archive-central-record-read"
+  ],
+  "references": [
+    "archive-central-record-read",
+    "archive-read-le32",
+    "archive-buffered-read",
+    "archive-buffer-refill",
+    "memcpy-import",
+    "unsigned64-logical-shift-right"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Direct original comparisons use the accepted buffered and read-u32 references, a controlled memcpy import, and buffered records. Cases cover valid and invalid signatures, independent null outputs, offset carry, buffer-window capping, variable field extremes, output guards, full state and reader bytes, buffer immutability, copy counts and FS head restoration. Scripted port-helper cases exercise per-byte failure and zero substitution, including valid signature followed by failures. GCC regparm(3) supplies the reader in ECX and output in EDX while the caller cleans the stack argument; compiler disassembly confirms the generated call and cleanup. Pinned MSVC2013 compilation passed under O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The recovered portable interface is not binary-compatible with the original custom register/caller-clean ABI; a platform-specific adapter is required when replacing the original entry.",
+    "Actual refill, OS file I/O and asynchronous behavior remain dependencies and are not directly tested; the helper is supplied by the archive subsystem. Scripted read failures test the recovered control flow without claiming original OS behavior.",
+    "Tests cover valid nonoverlapping objects; invalid pointers, output aliasing with reader/state, concurrency and faults are outside this bounded recovery. No matching-byte credit is claimed."
+  ]
+}
