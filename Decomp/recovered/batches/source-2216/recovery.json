@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Release a worker view resource",
+  "summary": "Recovered the thiscall routine at VA 0x421e00 (RVA 0x21e00), checked against the original executable and accepted assembly. With a resource at +0x14 it calls the external slot-removal method at 0x457ce0 for each nonnull pointer at +0x18 through +0x24, in order. It then reloads the resource, decrements the reference count in the virtual base selected by the offset at vbtable +4, calls that base's first virtual function with argument 1 when the count becomes zero, and clears +0x14. The four slots remain intact. The caller at 0x421e7a releases before replacing the resource and attaching those slots. Slot removal is an explicitly external engine dependency, not reimplemented in this bounded target.",
+  "targets": ["worker-view-release"],
+  "references": ["worker-view-release", "worker-slot-remove", "worker-reference-vector-resize", "reference-slot-vector-remove-tail"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "GCC i386 differential comparisons use the original release, original slot removal, original vector resize and original tail removal at their original addresses. Ten controlled scenarios cover null resource, empty lists, sparse slots, missing matches, unique and repeated matches and slot pointers, null list entries, final-reference callbacks, counts starting at zero, and virtual-base offsets. Assertions compare list contents and bounds, counts, callback order and flags, unchanged view and resource fields, and the still-live resource pointer visible to deletion callbacks; the recovered adapter records calls and order. The FS head is installed with initialized test-owned storage and checked after every original and recovered call. Native MSVC 2013 implementation compilation passes O1, O2 and O2 /Oy-; no matching credit is claimed.",
+  "known_limits": [
+    "WorkerViewResource::remove_slot is an external dependency; the differential harness binds it to the accepted original helper and its accepted shrink dependencies. The port must supply its own independently recovered implementation.",
+    "The helper's 0x1000 flag path calls a global engine service and is not exercised. Real engine callbacks, reentrancy, exceptions, unwind behavior, and object destruction are outside the controlled normal-path fixtures.",
+    "Object names and most fields remain unidentified. The C++ layout models the original 32-bit ABI; a 64-bit port must adapt the object representation and virtual-base lookup.",
+    "Objects and vbtable pointers must be valid as in the original. The test callbacks observe deletion without freeing storage; they do not model a complete engine destructor."
+  ]
+}
