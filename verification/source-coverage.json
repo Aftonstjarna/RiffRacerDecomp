@@ -4,10 +4,10 @@
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
   "text_size": 5421056,
-  "certified_bytes": 5098,
-  "certified_percent": 0.05903611555792719,
-  "certified_text_bytes": 5098,
-  "certified_text_percent": 0.09404071826596147,
+  "certified_bytes": 5167,
+  "certified_percent": 0.05983515282224594,
+  "certified_text_bytes": 5167,
+  "certified_text_percent": 0.09531353300906686,
   "whole_executable_compared": false,
   "note": "Exact compiler-built function spans only. Assembly reference overlaps are not added. This is not a complete rebuilt EXE or port-completion percentage.",
   "entries": [
@@ -1200,6 +1200,22 @@
       "isolated_object_sha256": "f680bab6eb057cd8febc69f5d2db823abc8c384de22f4043db5a1489e0e1b01a",
       "classification": "compiler_built_matching_source",
       "evidence": "verification/source-certifications/msvc-render-helpers-v1",
+      "source_rebuild_verified": true
+    },
+    {
+      "scope": "shader-slot-select",
+      "source": "Decomp/recovered/msvc/cycle_shader_slot_select.cpp",
+      "source_sha256": "90eda7e4c2119a4817c0766019f312813f197340183ef5298d723c1a043c933a",
+      "rva": 1245616,
+      "file_offset": 1242544,
+      "size": 69,
+      "section": ".text",
+      "code_sha256": "1c7e1af1265f7079dd646163c95a5401b3750e3c097d905de7ec1223a8ac60a1",
+      "primary_object_sha256": "e8e9553d93d28955d2dbe524da1b32cd383adfb16ff27e40a3eb595f98300979",
+      "independent_object_sha256": "75f1aca4d4f9805073e3af8c37db9c5f068bc7542c24ed7e2ea3a184d9232dd2",
+      "independent_code_sha256": "1c7e1af1265f7079dd646163c95a5401b3750e3c097d905de7ec1223a8ac60a1",
+      "classification": "compiler_built_matching_source",
+      "evidence": "verification/source-certifications/msvc-cycle-cycle-1249",
       "source_rebuild_verified": true
     },
     {

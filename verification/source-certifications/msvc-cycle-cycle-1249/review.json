@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "7463b55ca7bc04a3e977f178806b9e186e93aec33dbc4d11a064ef2e009b2be6",
+  "behavior_sha256": "b2f76efbb992dc692d9b89d72c001f3f429951ff38ab759ea86a7b77bf26292f",
+  "functions": [
+    {
+      "scope": "shader-slot-select",
+      "source_sha256": "90eda7e4c2119a4817c0766019f312813f197340183ef5298d723c1a043c933a",
+      "approved": true,
+      "reason": "Independent compilation with the pinned MSVC produced a complete, relocation-free 69-byte code section identical to the original at VA 0x5301b0. The readable source matches the observed thiscall ABI, field offsets, override precedence, and indexed fallback. An independently constructed harness executed both the compiled section and bytes extracted from the verified original; all 144 cases passed, including both override branches, fallback indices, and untouched-state checks. The submitted artifact hashes alone were not treated as proof."
+    }
+  ],
+  "review_receipt_sha256": "8f951dcf29ea20b321199728911bb0c8f568edd6a1a9d8a19261a790fd0f9ae6",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}

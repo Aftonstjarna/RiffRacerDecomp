@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1249",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "shader-slot-select",
+      "stem": "cycle_shader_slot_select",
+      "source": "Decomp/recovered/msvc/cycle_shader_slot_select.cpp",
+      "sha256": "90eda7e4c2119a4817c0766019f312813f197340183ef5298d723c1a043c933a"
+    }
+  ]
+}
