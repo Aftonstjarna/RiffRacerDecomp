@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1257",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "audio-bitstream-read16",
+      "stem": "cycle_audio_bitstream_read16",
+      "source": "Decomp/recovered/msvc/cycle_audio_bitstream_read16.cpp",
+      "sha256": "94993dcb1a29efb62163f8d32bd7a15b71da6e1545e9d657929a7d46d685f0fe"
+    }
+  ]
+}

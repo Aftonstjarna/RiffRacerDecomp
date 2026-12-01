@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "236d9052702ee81e91404bfb09670ae9d72ade5c1a068285ba4e76615c314090",
+  "behavior_sha256": "62e645aafd901eca23a151bd6b15ac93671a6dc427559d8f05322c01cf043052",
+  "functions": [
+    {
+      "scope": "audio-bitstream-read16",
+      "source_sha256": "94993dcb1a29efb62163f8d32bd7a15b71da6e1545e9d657929a7d46d685f0fe",
+      "approved": true,
+      "reason": "The readable C++ source independently compiled with the pinned x86 MSVC toolchain to a complete 77-byte code section identical to the original function, with no code relocations. The original executable hash and function boundaries were verified. An independently constructed harness executed both the compiled section and original bytes against the submitted 4,096-case test; it passed checks for return values, cursor and offset updates, input preservation, and surrounding untouched state. The function has no internal branches. This is sampled fragment validation, not proof of all-input equivalence or a full-game rebuild."
+    }
+  ],
+  "review_receipt_sha256": "57d80c8836320dfa56391a8a10250c29602a7be6bc75fe23765f000b06abe250",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}
