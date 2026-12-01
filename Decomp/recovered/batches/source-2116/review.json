@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level unmatched recovery with zero matching-source byte credit.",
+  "reason": "The readable implementation follows the original wrapper’s two unconditional one-byte reads, zero substitution for returns other than one, 32-bit output store, and zero return. An independent disassembly of Game.exe confirms that control flow, and the submitted source hashes match validation.json. The tests compare against the original on buffered cases and check output guards and state changes; controlled helper cases cover failure combinations. Refill and failure paths are not differentially exercised against the original, as disclosed, so the sampled validation does not establish all-input equivalence."
+}

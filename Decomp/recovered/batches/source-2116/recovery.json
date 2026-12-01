@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Archive little-endian 16-bit read",
+  "summary": "Recover Game.exe VA 0x598150 (RVA 0x197150), verified against direct original disassembly and accepted assembly. The register ABI supplies reader in ECX and a 32-bit output pointer in EDX, with caller-clean return. The wrapper invokes the archive buffered-read helper twice for one byte, replaces each byte with zero unless the helper returns exactly one, stores low plus high shifted by eight, and always returns zero. The caller at 0x5985b7 supplies a reader whose first word points to archive state and checks the returned status. The helper at 0x597fc0 and its refill at 0x597e30 are explicit external dependencies; the implementation does not reconstruct them.",
+  "targets": [
+    "archive-read-le16"
+  ],
+  "references": [
+    "archive-read-le16",
+    "archive-buffered-read",
+    "archive-buffer-refill",
+    "memcpy-import",
+    "unsigned64-logical-shift-right"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "GCC i386 freestanding direct comparisons against original_archive_read_le16 with the accepted original buffered-read helper exercise 261 buffered cases, including every possible low byte paired with its complement, zero, high bits, nonzero logical base, and a window capped to its capacity. Check return, full 32-bit result and guards, complete archive state and reader guards, buffer immutability, two copy callbacks, and FS head restoration after original calls. Controlled helper tests exercise all combinations of returns -1, 0, 1 and 2, including first failure followed by second success, verify the two ordered one-byte requests and output guards. The direct failure/refill path is not covered. Pinned MSVC2013 compiles implementation under O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "Original refill paths require OS import bindings overlapping the mandatory exact four-byte memcpy-import fixture; supplied fixture rules do not permit combining those IAT regions. Failure branches are tested only with a controlled helper, not by differential execution of the original.",
+    "The full archive state, real OS file I/O, asynchronous operations, malformed pointers, invalid memory and concurrent behavior are not recovered or validated. ArchiveReader::read_bytes is a port-supplied dependency representing the original helper contract; the original helper uses the ECX/EDX register convention and caller-clean stack.",
+    "The original unconditionally stores through a valid 32-bit output pointer and returns zero even when reads fail. The portable fastcall interface models the original x86 register entry; non-x86 callers use the platform ABI. No matching-byte claim."
+  ]
+}
