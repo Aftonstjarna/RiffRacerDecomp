@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as readable, unmatched source for the bounded archive little-endian 32-bit read. It earns zero matching-source byte credit.",
+  "reason": "Independent disassembly of the original confirms four ordered one-byte helper calls, substitution of zero unless each call returns exactly one, little-endian assembly, a single output write, and a zero return. The submitted tests compare buffered cases with the original and check output, guards and state; scripted cases cover helper return combinations only in the recovered implementation. Source and executable hashes agree with the validation record. Refill failures, aliasing, exceptional paths and full archive integration remain documented limitations; sampled validation does not establish all-input equivalence."
+}

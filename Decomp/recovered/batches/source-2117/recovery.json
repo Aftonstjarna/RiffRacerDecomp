@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Archive little-endian 32-bit read",
+  "summary": "Recovered VA 0x5981c0 (RVA 0x1981c0) from direct Game.exe disassembly and the accepted reference. The internal caller-clean register ABI supplies the reader in ECX and a 32-bit output pointer in EDX. Four sequential one-byte requests to the buffered reader at 0x597fc0 each contribute their byte only when the helper returns exactly one. The function writes the little-endian 32-bit value and always returns zero. Callers including 0x560d21 and 0x5985a4 set the archive position and supply a 32-bit output; several test the status. The helper and its state are external dependencies, not recovered here.",
+  "targets": ["archive-read-le32"],
+  "references": ["archive-read-le32", "archive-buffered-read", "archive-buffer-refill", "memcpy-import", "unsigned64-logical-shift-right"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "GCC i386 freestanding direct original comparisons cover 259 buffered cases including all byte values in each output position, high-bit values, a nonzero logical window base, and a window capped to capacity. They check the full output and guards, return value, four copy calls, all archive-state bytes against both original and independent expectations, reader guards, immutable source bytes, and FS head restoration. Another 256 recovered-only scripted cases cover every combination of helper returns -1, 0, 1 and 2, checking all four ordered one-byte calls, zero substitution, result guards and return. The five locally linked accepted reference sections compare byte-for-byte with the original executable. GCC and pinned MSVC2013 compile the implementation, with MSVC O1, O2 and O2 /Oy- checked.",
+  "known_limits": [
+    "The original refill path needs OS import bindings overlapping the required exact four-byte memcpy-import IAT fixture. The original failure cases cannot be directly compared with the available fixture combination; scripted dependency cases exercise those decisions only in recovered code.",
+    "ArchiveReader::read_bytes is a port-supplied integration point for the original helper; full archive state semantics, real file I/O, asynchronous operations and concurrent behavior are outside this bounded recovery.",
+    "The output pointer must be writable and the reader and helper state valid. Faults, exceptional paths, aliasing with helper-owned state, and malformed pointers are not tested. The fastcall interface models the original internal x86 ECX/EDX convention; non-x86 builds use their platform ABI. No source-byte matching is claimed."
+  ]
+}
