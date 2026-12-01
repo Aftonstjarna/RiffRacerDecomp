@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Copy 68-byte record range",
+  "summary": "At 0x49f0c0, copy a half-open range of 68-byte records to successive destination slots and return the advanced destination. Each non-null destination receives the first word, an embedded 48-byte member through the zero-then-copy helper at 0x427010, and four trailing words. The caller at 0x49c9c5 uses this while reallocating a record vector. The original passes begin in ECX, end in EDX and destination on the caller-cleaned stack.",
+  "targets": [
+    "graphics-record68-copy-range"
+  ],
+  "references": [
+    "graphics-record68-copy-range",
+    "record48-zero-copy-construct"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Differential tests against the accepted original and its accepted member helper exercise empty through three-record ranges, five data patterns, all four-byte-aligned destination positions across forward and backward overlap, exact alias, adjacent and disjoint cases. Entire arenas and return pointers are compared, including source changes and untouched guards. A one-record null destination and an empty null destination are checked, and a test-owned FS head is installed and verified after each original call. GCC O0 and O2 implementations passed; VS2013 compiled O1, O2 and O2 /Oy-. Both assembled references were compared with the corresponding original executable bytes.",
+  "known_limits": [
+    "Record fields and the member's semantic types are unresolved and represented as raw words.",
+    "The original requires end to be reachable by repeated 68-byte increments. Invalid ranges, faults, concurrent access and multi-record null destinations are not executed; after the first null slot the original attempts to write to address 0x44.",
+    "Tests use four-byte-aligned record addresses and ordinary accessible memory. The original x86 instructions also permit unaligned addresses.",
+    "The implementation uses SSE2 for the helper's ordered 16-byte snapshots; other architectures need equivalent operations.",
+    "Behavioral validation is bounded and does not claim matching machine code or full-game recovery.",
+    "The fastcall C++ adapter supplies the original register arguments but uses compiler fastcall stack cleanup; the original routine is an internal caller-cleanup convention, so this adapter is not a binary ABI replacement."
+  ]
+}

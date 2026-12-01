@@ -1,0 +1,5 @@
+{
+  "approved": true,
+  "summary": "Approved as a high-level, unmatched recovery with zero matching-source byte credit.",
+  "reason": "The implementation follows the reference loop, null-destination handling, ordered member initialization and copy, and trailing-word writes. The differential test calls the accepted original and compares entire arenas and return values across empty ranges, overlap, aliasing, disjoint ranges, and a single null destination. Source hashes match validation.json, and an independent 32-bit GCC compilation succeeded. The caller-cleanup ABI difference, unaligned inputs, faults, and bounded test coverage are disclosed; sampled validation does not establish all-input equivalence."
+}
