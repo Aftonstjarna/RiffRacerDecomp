@@ -9543,3 +9543,16 @@ test-cycle-resource-name-normalize-41abf0: $(OUT)/reriff-match $(OUT)/resource_n
 
 test-recovered: test-cycle-resource-name-normalize-41abf0
 .PHONY: test-cycle-resource-name-normalize-41abf0
+
+# Reviewed cycle reference: ui-sprite-construct (assembly evidence only).
+$(OUT)/ui_sprite_construct.bin: native/ui_sprite_construct.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/ui_sprite_construct.o
+	ld -m elf_i386 -Ttext=0x4431f0 -e original_ui_sprite_construct $(OUT)/ui_sprite_construct.o -o $(OUT)/ui_sprite_construct.elf
+	objcopy -O binary --only-section=.text $(OUT)/ui_sprite_construct.elf $@
+
+test-cycle-ui-sprite-construct: $(OUT)/reriff-match $(OUT)/ui_sprite_construct.bin
+	$(OUT)/reriff-match native-check "$(GAME)" ui-sprite-construct $(OUT)/ui_sprite_construct.bin $(OUT)/ui-sprite-construct-comparison.json
+
+test-recovered: test-cycle-ui-sprite-construct
+.PHONY: test-cycle-ui-sprite-construct
