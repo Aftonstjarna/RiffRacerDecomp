@@ -3,7 +3,8 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"graphics-record68-copy-range",0x9f0c0,88},
+  return {NativeBlock{"http-string-prefix-construct",0xb2e60,228},
+                     NativeBlock{"graphics-record68-copy-range",0x9f0c0,88},
                      NativeBlock{"graphics-slot16-copy-range",0x9f090,40},
                      NativeBlock{"script-concat-values",0xf2e90,778},
                      NativeBlock{"script-trace-register",0x861e0,1033},

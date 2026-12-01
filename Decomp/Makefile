@@ -9673,3 +9673,16 @@ test-cycle-graphics-record68-copy-range: $(OUT)/reriff-match $(OUT)/graphics_rec
 
 test-recovered: test-cycle-graphics-record68-copy-range
 .PHONY: test-cycle-graphics-record68-copy-range
+
+# Reviewed cycle reference: http-string-prefix-construct (assembly evidence only).
+$(OUT)/http_string_prefix_construct.bin: native/http_string_prefix_construct.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/http_string_prefix_construct.o
+	ld -m elf_i386 -Ttext=0x4b2e60 -e original_http_string_prefix_construct $(OUT)/http_string_prefix_construct.o -o $(OUT)/http_string_prefix_construct.elf
+	objcopy -O binary --only-section=.text $(OUT)/http_string_prefix_construct.elf $@
+
+test-cycle-http-string-prefix-construct: $(OUT)/reriff-match $(OUT)/http_string_prefix_construct.bin
+	$(OUT)/reriff-match native-check "$(GAME)" http-string-prefix-construct $(OUT)/http_string_prefix_construct.bin $(OUT)/http-string-prefix-construct-comparison.json
+
+test-recovered: test-cycle-http-string-prefix-construct
+.PHONY: test-cycle-http-string-prefix-construct
