@@ -37,3 +37,7 @@ Output: `synthetic checks and captured grid: 468 beats, 117 bars, 7 section star
 ## Unresolved
 
 The final dump supplies output beat volumes and section loudness but not the input RMS stream. No audio or captured RMS input was established here, so the requested independent reproduction of those values is outstanding. `analyse_volume` needs original Essentia FrameCutter/RMS/FadeDetection behavior, trimming and original audio comparison. Full serialization, cache writer and invocation recovery remain outstanding. No compiler-built matching, assembly-reference, or broad behavior-validation claim is made.
+
+## Targeted validation update
+
+See `VALIDATION.md` for reproducible host commands, all 25 DAT hashes/results, captured LiSA output comparisons, synthetic snap/rank tests, and the Sv7OljraqJ discrepancy. Bar selection is behavior-validated given stored phases; phase estimation and captured RMS-to-volume calculation remain unresolved. The synthetic tie test follows the IL but does not establish captured original tie behavior. No byte-matching or native assembly credit is claimed.
