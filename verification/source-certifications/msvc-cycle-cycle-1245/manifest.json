@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1245",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "script-frame-current-line",
+      "stem": "cycle_script_frame_current_line",
+      "source": "Decomp/recovered/msvc/cycle_script_frame_current_line.cpp",
+      "sha256": "cbb59ef348a25feed8ac67bda0508b8e072ce02ef3797eedb64903bb81fa1427"
+    }
+  ]
+}

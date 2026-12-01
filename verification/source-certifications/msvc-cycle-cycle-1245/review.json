@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "aae38f7f19b80d5227469f855210de7423ee33d1da3bdcff3abeb7068a244c07",
+  "behavior_sha256": "dbefcc21a263a89cc1a2fd02846e50cce6f33390be625a7a6d9cdfa74929fc90",
+  "functions": [
+    {
+      "scope": "script-frame-current-line",
+      "source_sha256": "cbb59ef348a25feed8ac67bda0508b8e072ce02ef3797eedb64903bb81fa1427",
+      "approved": true,
+      "reason": "Independent compilation with the pinned x86 MSVC produced a complete 67-byte code section identical to the original at 0x485cd0, with no code relocations. The readable source matches the inspected control flow and fastcall ABI. An independent run of the supplied differential test executed both the compiled section and the extracted original across 984 cases, comparing return values and the entire fixture state. The receipt’s referenced build report and executable were not included, so their provenance was not verified; the independent rebuild and test establish the reported result for this function. The tests are sampled, not proof of all-input equivalence."
+    }
+  ],
+  "review_receipt_sha256": "3d2aebbb71a912c1660c4cbaaf68600be3ca9e6ee07ea5883ad98f11d2785626",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}
