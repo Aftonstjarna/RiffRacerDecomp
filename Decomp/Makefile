@@ -9972,3 +9972,29 @@ test-cycle-resource-instance-destructor: $(OUT)/reriff-match $(OUT)/resource_ins
 
 test-recovered: test-cycle-resource-instance-destructor
 .PHONY: test-cycle-resource-instance-destructor
+
+# Reviewed cycle reference: record40-range-copy-52c9b0 (assembly evidence only).
+$(OUT)/record40_range_copy_52c9b0.bin: native/record40_range_copy_52c9b0.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/record40_range_copy_52c9b0.o
+	ld -m elf_i386 -Ttext=0x52c9b0 -e original_record40_range_copy_52c9b0 $(OUT)/record40_range_copy_52c9b0.o -o $(OUT)/record40_range_copy_52c9b0.elf
+	objcopy -O binary --only-section=.text $(OUT)/record40_range_copy_52c9b0.elf $@
+
+test-cycle-record40-range-copy-52c9b0: $(OUT)/reriff-match $(OUT)/record40_range_copy_52c9b0.bin
+	$(OUT)/reriff-match native-check "$(GAME)" record40-range-copy-52c9b0 $(OUT)/record40_range_copy_52c9b0.bin $(OUT)/record40-range-copy-52c9b0-comparison.json
+
+test-recovered: test-cycle-record40-range-copy-52c9b0
+.PHONY: test-cycle-record40-range-copy-52c9b0
+
+# Reviewed cycle reference: three-pointer-record-dispose-55ed40 (assembly evidence only).
+$(OUT)/three_pointer_record_dispose_55ed40.bin: native/three_pointer_record_dispose_55ed40.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/three_pointer_record_dispose_55ed40.o
+	ld -m elf_i386 -Ttext=0x55ed40 -e original_three_pointer_record_dispose_55ed40 $(OUT)/three_pointer_record_dispose_55ed40.o -o $(OUT)/three_pointer_record_dispose_55ed40.elf
+	objcopy -O binary --only-section=.text $(OUT)/three_pointer_record_dispose_55ed40.elf $@
+
+test-cycle-three-pointer-record-dispose-55ed40: $(OUT)/reriff-match $(OUT)/three_pointer_record_dispose_55ed40.bin
+	$(OUT)/reriff-match native-check "$(GAME)" three-pointer-record-dispose-55ed40 $(OUT)/three_pointer_record_dispose_55ed40.bin $(OUT)/three-pointer-record-dispose-55ed40-comparison.json
+
+test-recovered: test-cycle-three-pointer-record-dispose-55ed40
+.PHONY: test-cycle-three-pointer-record-dispose-55ed40
