@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "f6abffbf388159b3ca98840729dc189918f10f17ef4c55d161a9e70cf863e02b",
+  "behavior_sha256": "df9265a15300c101f0257bf8312067d1b56a04cdbd4afd5bd31f25e572dda256",
+  "functions": [
+    {
+      "scope": "object-flags-channel-enabled",
+      "source_sha256": "180568b631db35b438c395090c28fd2033c2d70ce721c61687d0f1d1b3039cfb",
+      "approved": true,
+      "reason": "Original executable hash, boundaries, bytes, ABI and field offsets were independently verified. The compiled MSVC candidate equals the original span exactly (SHA-256 79c486d9...). The test executes the actual compiled candidate and the original instructions and covers every flag byte, all relevant masks, all bit positions and high/wrap channel indices, including read-only and guard-state checks. The only notable limits are the source's C++ shift-count undefined behavior beyond 31 (documented and tied to verified MSVC/i386 behavior) and the fact that reassembling the public transcription .S is not byte-identical due to equivalent instruction encodings; certification should bind to the extracted original bytes. No fake provenance, literal implementation data, boundary mismatch, or weakened check was found."
+    }
+  ],
+  "review_receipt_sha256": "2ff7ebc088c6f68989d1bea7c4dc0df90566d9ef3c23e64b7909a49d942b0d51",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}

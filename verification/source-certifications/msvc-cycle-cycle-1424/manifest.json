@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1424",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "object-flags-channel-enabled",
+      "stem": "cycle_object_flags_channel_enabled",
+      "source": "Decomp/recovered/msvc/cycle_object_flags_channel_enabled.cpp",
+      "sha256": "180568b631db35b438c395090c28fd2033c2d70ce721c61687d0f1d1b3039cfb"
+    }
+  ]
+}
