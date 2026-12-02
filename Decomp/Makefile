@@ -10336,3 +10336,29 @@ test-cycle-script-error-location-init: $(OUT)/reriff-match $(OUT)/script_error_l
 
 test-recovered: test-cycle-script-error-location-init
 .PHONY: test-cycle-script-error-location-init
+
+# Reviewed cycle reference: shared-noop-ret (assembly evidence only).
+$(OUT)/shared_noop_ret.bin: native/shared_noop_ret.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/shared_noop_ret.o
+	ld -m elf_i386 -Ttext=0x413f10 -e original_shared_noop_ret $(OUT)/shared_noop_ret.o -o $(OUT)/shared_noop_ret.elf
+	objcopy -O binary --only-section=.text $(OUT)/shared_noop_ret.elf $@
+
+test-cycle-shared-noop-ret: $(OUT)/reriff-match $(OUT)/shared_noop_ret.bin
+	$(OUT)/reriff-match native-check "$(GAME)" shared-noop-ret $(OUT)/shared_noop_ret.bin $(OUT)/shared-noop-ret-comparison.json
+
+test-recovered: test-cycle-shared-noop-ret
+.PHONY: test-cycle-shared-noop-ret
+
+# Reviewed cycle reference: shared-return-ecx (assembly evidence only).
+$(OUT)/shared_return_ecx.bin: native/shared_return_ecx.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/shared_return_ecx.o
+	ld -m elf_i386 -Ttext=0x4167e0 -e original_shared_return_ecx $(OUT)/shared_return_ecx.o -o $(OUT)/shared_return_ecx.elf
+	objcopy -O binary --only-section=.text $(OUT)/shared_return_ecx.elf $@
+
+test-cycle-shared-return-ecx: $(OUT)/reriff-match $(OUT)/shared_return_ecx.bin
+	$(OUT)/reriff-match native-check "$(GAME)" shared-return-ecx $(OUT)/shared_return_ecx.bin $(OUT)/shared-return-ecx-comparison.json
+
+test-recovered: test-cycle-shared-return-ecx
+.PHONY: test-cycle-shared-return-ecx
