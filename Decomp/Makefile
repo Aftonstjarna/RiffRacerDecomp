@@ -10102,3 +10102,29 @@ test-cycle-script-gc-state-step: $(OUT)/reriff-match $(OUT)/script_gc_state_step
 
 test-recovered: test-cycle-script-gc-state-step
 .PHONY: test-cycle-script-gc-state-step
+
+# Reviewed cycle reference: script-error-format-dispatch (assembly evidence only).
+$(OUT)/script_error_format_dispatch.bin: native/script_error_format_dispatch.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_error_format_dispatch.o
+	ld -m elf_i386 -Ttext=0x486c90 -e original_script_error_format_dispatch $(OUT)/script_error_format_dispatch.o -o $(OUT)/script_error_format_dispatch.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_error_format_dispatch.elf $@
+
+test-cycle-script-error-format-dispatch: $(OUT)/reriff-match $(OUT)/script_error_format_dispatch.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-error-format-dispatch $(OUT)/script_error_format_dispatch.bin $(OUT)/script-error-format-dispatch-comparison.json
+
+test-recovered: test-cycle-script-error-format-dispatch
+.PHONY: test-cycle-script-error-format-dispatch
+
+# Reviewed cycle reference: network-message-construct (assembly evidence only).
+$(OUT)/network_message_construct.bin: native/network_message_construct.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/network_message_construct.o
+	ld -m elf_i386 -Ttext=0x56c910 -e original_network_message_construct $(OUT)/network_message_construct.o -o $(OUT)/network_message_construct.elf
+	objcopy -O binary --only-section=.text $(OUT)/network_message_construct.elf $@
+
+test-cycle-network-message-construct: $(OUT)/reriff-match $(OUT)/network_message_construct.bin
+	$(OUT)/reriff-match native-check "$(GAME)" network-message-construct $(OUT)/network_message_construct.bin $(OUT)/network-message-construct-comparison.json
+
+test-recovered: test-cycle-network-message-construct
+.PHONY: test-cycle-network-message-construct
