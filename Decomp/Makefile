@@ -10050,3 +10050,29 @@ test-cycle-wide-string-assign-terminated-561f40: $(OUT)/reriff-match $(OUT)/wide
 
 test-recovered: test-cycle-wide-string-assign-terminated-561f40
 .PHONY: test-cycle-wide-string-assign-terminated-561f40
+
+# Reviewed cycle reference: ui-record20-growth-44bd30 (assembly evidence only).
+$(OUT)/ui_record20_growth_44bd30.bin: native/ui_record20_growth_44bd30.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/ui_record20_growth_44bd30.o
+	ld -m elf_i386 -Ttext=0x44bd30 -e original_ui_record20_growth_44bd30 $(OUT)/ui_record20_growth_44bd30.o -o $(OUT)/ui_record20_growth_44bd30.elf
+	objcopy -O binary --only-section=.text $(OUT)/ui_record20_growth_44bd30.elf $@
+
+test-cycle-ui-record20-growth-44bd30: $(OUT)/reriff-match $(OUT)/ui_record20_growth_44bd30.bin
+	$(OUT)/reriff-match native-check "$(GAME)" ui-record20-growth-44bd30 $(OUT)/ui_record20_growth_44bd30.bin $(OUT)/ui-record20-growth-44bd30-comparison.json
+
+test-recovered: test-cycle-ui-record20-growth-44bd30
+.PHONY: test-cycle-ui-record20-growth-44bd30
+
+# Reviewed cycle reference: u16-vector-range-insert-41c300 (assembly evidence only).
+$(OUT)/u16_vector_range_insert_41c300.bin: native/u16_vector_range_insert_41c300.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/u16_vector_range_insert_41c300.o
+	ld -m elf_i386 -Ttext=0x41c300 -e original_u16_vector_range_insert_41c300 $(OUT)/u16_vector_range_insert_41c300.o -o $(OUT)/u16_vector_range_insert_41c300.elf
+	objcopy -O binary --only-section=.text $(OUT)/u16_vector_range_insert_41c300.elf $@
+
+test-cycle-u16-vector-range-insert-41c300: $(OUT)/reriff-match $(OUT)/u16_vector_range_insert_41c300.bin
+	$(OUT)/reriff-match native-check "$(GAME)" u16-vector-range-insert-41c300 $(OUT)/u16_vector_range_insert_41c300.bin $(OUT)/u16-vector-range-insert-41c300-comparison.json
+
+test-recovered: test-cycle-u16-vector-range-insert-41c300
+.PHONY: test-cycle-u16-vector-range-insert-41c300
