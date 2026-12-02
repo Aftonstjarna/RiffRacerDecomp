@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "196decec9788dbe4c62b5750f408432998dcd3fe00257366d662cca15f0f323e",
+  "behavior_sha256": "f1d34a6770cba5a684375095b1e7cbbb4d874d8274748cd9db87cc3df08229ac",
+  "functions": [
+    {
+      "scope": "script-table-count-array-histogram",
+      "source_sha256": "6eb843fc3572db0bc851d370a0c0cc75fff75b8d6d5815d530d87f72aaeda6e3",
+      "approved": true,
+      "reason": "Independent countercheck found no fake provenance, boundary error, semantic mismatch, literal instruction data, masking, or substituted implementation. Recompiling the candidate produced the entire 119-byte compiler function section unmodified; no other code sections exist. The compiled bytes match the immutable original fragment exactly, including the tag-at-+4 loads, power-of-two scan ranges, bucket-26 cap, histogram accumulation, total return, and negative/zero/oversized-size early paths. ABI and struct offsets correspond to the original ECX/EDX fastcall and +0x0c/+0x1c layout. Test coverage is meaningful across branches, powers-of-two boundaries, zero/negative sizes, high-bit tags, prefilled histogram bins, and untouched surrounding state. The only residual limitation is that the linked harness was not independently re-executed before the step limit; the exact byte equality and the test's 8,557-case count consistency substantially corroborate the supplied behavior receipt."
+    }
+  ],
+  "review_receipt_sha256": "7a292a4b1815d33e0c133f1dc474a4a1e06cefd4d19b9c88298d4ee3a7482e0a",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}

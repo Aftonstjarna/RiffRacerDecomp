@@ -4,10 +4,10 @@
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
   "text_size": 5421056,
-  "certified_bytes": 5635,
-  "certified_percent": 0.0652547099193644,
-  "certified_text_bytes": 5635,
-  "certified_text_percent": 0.10394653735360786,
+  "certified_bytes": 5754,
+  "certified_percent": 0.06663275969405906,
+  "certified_text_bytes": 5754,
+  "certified_text_percent": 0.10614168162070269,
   "whole_executable_compared": false,
   "note": "Exact compiler-built function spans only. Assembly reference overlaps are not added. This is not a complete rebuilt EXE or port-completion percentage.",
   "entries": [
@@ -1111,6 +1111,22 @@
       "isolated_object_sha256": "0fb45a4486374383589c0afa76ef046916e998daa5f88dd862f4628b04d20574",
       "classification": "compiler_built_matching_source",
       "evidence": "verification/source-certifications/msvc-cycle-cycle-546",
+      "source_rebuild_verified": true
+    },
+    {
+      "scope": "script-table-count-array-histogram",
+      "source": "Decomp/recovered/msvc/cycle_script_table_count_array_histogram.cpp",
+      "source_sha256": "6eb843fc3572db0bc851d370a0c0cc75fff75b8d6d5815d530d87f72aaeda6e3",
+      "rva": 984032,
+      "file_offset": 980960,
+      "size": 119,
+      "section": ".text",
+      "code_sha256": "61d8cb5668c4071611d5924af1bab8f291778951bc2888554093e2b537c7a26e",
+      "primary_object_sha256": "b79d22d100bcf7462d0f54f6f76710ec7190d183e05bdf53a0bbf510dffc0c0e",
+      "independent_object_sha256": "053ca2fff483a62ef76197d6f165fa906eaee5c2de5e1dfe660c9d089bcd2878",
+      "independent_code_sha256": "61d8cb5668c4071611d5924af1bab8f291778951bc2888554093e2b537c7a26e",
+      "classification": "compiler_built_matching_source",
+      "evidence": "verification/source-certifications/msvc-cycle-cycle-1508",
       "source_rebuild_verified": true
     },
     {

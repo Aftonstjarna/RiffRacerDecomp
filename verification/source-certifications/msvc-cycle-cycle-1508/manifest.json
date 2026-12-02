@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1508",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "script-table-count-array-histogram",
+      "stem": "cycle_script_table_count_array_histogram",
+      "source": "Decomp/recovered/msvc/cycle_script_table_count_array_histogram.cpp",
+      "sha256": "6eb843fc3572db0bc851d370a0c0cc75fff75b8d6d5815d530d87f72aaeda6e3"
+    }
+  ]
+}
