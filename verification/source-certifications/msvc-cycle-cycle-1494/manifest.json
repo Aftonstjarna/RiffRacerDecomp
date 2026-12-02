@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1494",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "network-message-construct",
+      "stem": "cycle_network_message_construct",
+      "source": "Decomp/recovered/msvc/cycle_network_message_construct.cpp",
+      "sha256": "bddb46bdbbd90601580fbd8a9607a43023a2b9f37892151d241d8e521e462c97"
+    }
+  ]
+}

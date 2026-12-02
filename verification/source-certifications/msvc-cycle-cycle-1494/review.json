@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "67b8dba5c995e9b50abaa58128a4da952fc1ce828c5ead1d953033d270744482",
+  "behavior_sha256": "2b9ff19e05c9ebb207df2b89483aa7edf3b19a974c7e2b5a2ebec27148db5423",
+  "functions": [
+    {
+      "scope": "network-message-construct",
+      "source_sha256": "bddb46bdbbd90601580fbd8a9607a43023a2b9f37892151d241d8e521e462c97",
+      "approved": true,
+      "reason": "Original bytes, ABI, full compiler section, and behavioral tests were independently counterchecked with tools. No fake provenance, boundary errors, literal instruction data, or semantic mismatches were found. The volatile ordering is documented and consistent with existing accepted recovery sources."
+    }
+  ],
+  "review_receipt_sha256": "96a51bdede539907a10a9e2d1b717b46e08e4540fd967e72d2b5213f048e476a",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}
