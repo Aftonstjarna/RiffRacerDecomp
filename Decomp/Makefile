@@ -10310,3 +10310,29 @@ test-cycle-script-parse-spec: $(OUT)/reriff-match $(OUT)/script_parse_spec.bin
 
 test-recovered: test-cycle-script-parse-spec
 .PHONY: test-cycle-script-parse-spec
+
+# Reviewed cycle reference: script-format-flag-apply (assembly evidence only).
+$(OUT)/script_format_flag_apply.bin: native/script_format_flag_apply.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_format_flag_apply.o
+	ld -m elf_i386 -Ttext=0x485da0 -e original_script_format_flag_apply $(OUT)/script_format_flag_apply.o -o $(OUT)/script_format_flag_apply.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_format_flag_apply.elf $@
+
+test-cycle-script-format-flag-apply: $(OUT)/reriff-match $(OUT)/script_format_flag_apply.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-format-flag-apply $(OUT)/script_format_flag_apply.bin $(OUT)/script-format-flag-apply-comparison.json
+
+test-recovered: test-cycle-script-format-flag-apply
+.PHONY: test-cycle-script-format-flag-apply
+
+# Reviewed cycle reference: script-error-location-init (assembly evidence only).
+$(OUT)/script_error_location_init.bin: native/script_error_location_init.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_error_location_init.o
+	ld -m elf_i386 -Ttext=0x485e20 -e original_script_error_location_init $(OUT)/script_error_location_init.o -o $(OUT)/script_error_location_init.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_error_location_init.elf $@
+
+test-cycle-script-error-location-init: $(OUT)/reriff-match $(OUT)/script_error_location_init.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-error-location-init $(OUT)/script_error_location_init.bin $(OUT)/script-error-location-init-comparison.json
+
+test-recovered: test-cycle-script-error-location-init
+.PHONY: test-cycle-script-error-location-init

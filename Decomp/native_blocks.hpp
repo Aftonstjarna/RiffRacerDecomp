@@ -3,7 +3,9 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"script-parse-spec",0x85f70,207},
+  return {NativeBlock{"script-error-location-init",0x85e20,79},
+                     NativeBlock{"script-format-flag-apply",0x85da0,125},
+                     NativeBlock{"script-parse-spec",0x85f70,207},
                      NativeBlock{"script-format-finish",0x85e70,245},
                      NativeBlock{"script-error-format-into",0x86090,180},
                      NativeBlock{"script-error-location-query",0x85d20,114},
