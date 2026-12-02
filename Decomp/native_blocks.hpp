@@ -3,7 +3,9 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"three-pointer-record-dispose-55ed40",0x15ed40,61},
+  return {NativeBlock{"vfs-record-dispose",0x198770,73},
+                     NativeBlock{"script-concat-append-block",0xf2700,157},
+                     NativeBlock{"three-pointer-record-dispose-55ed40",0x15ed40,61},
                      NativeBlock{"record40-range-copy-52c9b0",0x12c9b0,60},
                      NativeBlock{"resource-instance-destructor",0x533a0,87},
                      NativeBlock{"resource-pointer-vector-storage-dispose",0x178f0,67},

@@ -9998,3 +9998,29 @@ test-cycle-three-pointer-record-dispose-55ed40: $(OUT)/reriff-match $(OUT)/three
 
 test-recovered: test-cycle-three-pointer-record-dispose-55ed40
 .PHONY: test-cycle-three-pointer-record-dispose-55ed40
+
+# Reviewed cycle reference: script-concat-append-block (assembly evidence only).
+$(OUT)/script_concat_append_block.bin: native/script_concat_append_block.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_concat_append_block.o
+	ld -m elf_i386 -Ttext=0x4f2700 -e original_script_concat_append_block $(OUT)/script_concat_append_block.o -o $(OUT)/script_concat_append_block.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_concat_append_block.elf $@
+
+test-cycle-script-concat-append-block: $(OUT)/reriff-match $(OUT)/script_concat_append_block.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-concat-append-block $(OUT)/script_concat_append_block.bin $(OUT)/script-concat-append-block-comparison.json
+
+test-recovered: test-cycle-script-concat-append-block
+.PHONY: test-cycle-script-concat-append-block
+
+# Reviewed cycle reference: vfs-record-dispose (assembly evidence only).
+$(OUT)/vfs_record_dispose.bin: native/vfs_record_dispose.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/vfs_record_dispose.o
+	ld -m elf_i386 -Ttext=0x598770 -e original_vfs_record_dispose $(OUT)/vfs_record_dispose.o -o $(OUT)/vfs_record_dispose.elf
+	objcopy -O binary --only-section=.text $(OUT)/vfs_record_dispose.elf $@
+
+test-cycle-vfs-record-dispose: $(OUT)/reriff-match $(OUT)/vfs_record_dispose.bin
+	$(OUT)/reriff-match native-check "$(GAME)" vfs-record-dispose $(OUT)/vfs_record_dispose.bin $(OUT)/vfs-record-dispose-comparison.json
+
+test-recovered: test-cycle-vfs-record-dispose
+.PHONY: test-cycle-vfs-record-dispose
