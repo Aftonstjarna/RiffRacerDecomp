@@ -10232,3 +10232,29 @@ test-cycle-network-parse-object-construct-59ed70: $(OUT)/reriff-match $(OUT)/net
 
 test-recovered: test-cycle-network-parse-object-construct-59ed70
 .PHONY: test-cycle-network-parse-object-construct-59ed70
+
+# Reviewed cycle reference: script-error-report-position (assembly evidence only).
+$(OUT)/script_error_report_position.bin: native/script_error_report_position.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_error_report_position.o
+	ld -m elf_i386 -Ttext=0x486af0 -e original_script_error_report_position $(OUT)/script_error_report_position.o -o $(OUT)/script_error_report_position.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_error_report_position.elf $@
+
+test-cycle-script-error-report-position: $(OUT)/reriff-match $(OUT)/script_error_report_position.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-error-report-position $(OUT)/script_error_report_position.bin $(OUT)/script-error-report-position-comparison.json
+
+test-recovered: test-cycle-script-error-report-position
+.PHONY: test-cycle-script-error-report-position
+
+# Reviewed cycle reference: script-error-location-format (assembly evidence only).
+$(OUT)/script_error_location_format.bin: native/script_error_location_format.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_error_location_format.o
+	ld -m elf_i386 -Ttext=0x486be0 -e original_script_error_location_format $(OUT)/script_error_location_format.o -o $(OUT)/script_error_location_format.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_error_location_format.elf $@
+
+test-cycle-script-error-location-format: $(OUT)/reriff-match $(OUT)/script_error_location_format.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-error-location-format $(OUT)/script_error_location_format.bin $(OUT)/script-error-location-format-comparison.json
+
+test-recovered: test-cycle-script-error-location-format
+.PHONY: test-cycle-script-error-location-format
