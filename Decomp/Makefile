@@ -10024,3 +10024,29 @@ test-cycle-vfs-record-dispose: $(OUT)/reriff-match $(OUT)/vfs_record_dispose.bin
 
 test-recovered: test-cycle-vfs-record-dispose
 .PHONY: test-cycle-vfs-record-dispose
+
+# Reviewed cycle reference: decode-format-state-reset-55cff0 (assembly evidence only).
+$(OUT)/decode_format_state_reset_55cff0.bin: native/decode_format_state_reset_55cff0.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/decode_format_state_reset_55cff0.o
+	ld -m elf_i386 -Ttext=0x55cff0 -e original_decode_format_state_reset_55cff0 $(OUT)/decode_format_state_reset_55cff0.o -o $(OUT)/decode_format_state_reset_55cff0.elf
+	objcopy -O binary --only-section=.text $(OUT)/decode_format_state_reset_55cff0.elf $@
+
+test-cycle-decode-format-state-reset-55cff0: $(OUT)/reriff-match $(OUT)/decode_format_state_reset_55cff0.bin
+	$(OUT)/reriff-match native-check "$(GAME)" decode-format-state-reset-55cff0 $(OUT)/decode_format_state_reset_55cff0.bin $(OUT)/decode-format-state-reset-55cff0-comparison.json
+
+test-recovered: test-cycle-decode-format-state-reset-55cff0
+.PHONY: test-cycle-decode-format-state-reset-55cff0
+
+# Reviewed cycle reference: wide-string-assign-terminated-561f40 (assembly evidence only).
+$(OUT)/wide_string_assign_terminated_561f40.bin: native/wide_string_assign_terminated_561f40.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/wide_string_assign_terminated_561f40.o
+	ld -m elf_i386 -Ttext=0x561f40 -e original_wide_string_assign_terminated_561f40 $(OUT)/wide_string_assign_terminated_561f40.o -o $(OUT)/wide_string_assign_terminated_561f40.elf
+	objcopy -O binary --only-section=.text $(OUT)/wide_string_assign_terminated_561f40.elf $@
+
+test-cycle-wide-string-assign-terminated-561f40: $(OUT)/reriff-match $(OUT)/wide_string_assign_terminated_561f40.bin
+	$(OUT)/reriff-match native-check "$(GAME)" wide-string-assign-terminated-561f40 $(OUT)/wide_string_assign_terminated_561f40.bin $(OUT)/wide-string-assign-terminated-561f40-comparison.json
+
+test-recovered: test-cycle-wide-string-assign-terminated-561f40
+.PHONY: test-cycle-wide-string-assign-terminated-561f40

@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 180081,
-  "remaining_bytes": 8455311,
-  "verified_percent": 2.085383037620064,
-  "registered_blocks": 814,
-  "exact_blocks": 814,
+  "verified_bytes": 180250,
+  "remaining_bytes": 8455142,
+  "verified_percent": 2.0873400999051346,
+  "registered_blocks": 816,
+  "exact_blocks": 816,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -5611,6 +5611,15 @@
       "candidate_sha256": "5a6cde297b669ead3cce3ad858e271e15a7e7fbe6b58d2f7964af37cc5207131"
     },
     {
+      "name": "decode-format-state-reset-55cff0",
+      "file_offset": 1426416,
+      "size": 92,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "cc5dfb2a3306724c7cf2aa81420520a5b3785ad7acd7a1aa4276e23f9bcdf4e6",
+      "candidate_sha256": "cc5dfb2a3306724c7cf2aa81420520a5b3785ad7acd7a1aa4276e23f9bcdf4e6"
+    },
+    {
       "name": "flag-selected-product",
       "file_offset": 1426832,
       "size": 36,
@@ -5753,6 +5762,15 @@
       "byte_equal": true,
       "reference_sha256": "b9cf617094f27caa0a6d541624d3ffd26d482b4c549738f25072471e68e0b02a",
       "candidate_sha256": "b9cf617094f27caa0a6d541624d3ffd26d482b4c549738f25072471e68e0b02a"
+    },
+    {
+      "name": "wide-string-assign-terminated-561f40",
+      "file_offset": 1446720,
+      "size": 77,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "c3296dfdaf40cf0cf47b9cdd9bb33eddf049e36e7c290ccb0424576838d805bb",
+      "candidate_sha256": "c3296dfdaf40cf0cf47b9cdd9bb33eddf049e36e7c290ccb0424576838d805bb"
     },
     {
       "name": "vfs-directory-record-insert",
