@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "fbeefd601a21b5b83a0f2608c829c207f574f4450bc4d638ffa216e4f56fb164",
+  "behavior_sha256": "3ee8e9c67fbfa433a070200a64ecb00c3471e48372d50feebf5ea5ad1b8d39c6",
+  "functions": [
+    {
+      "scope": "shader-base-destructor",
+      "source_sha256": "17f5fef7d7810d1b2ed7ae9864a88437893d5b2a11e0ca1eb1593c20a40b07b0",
+      "approved": true,
+      "reason": "The source is genuine readable high-level C++: a non-deleting ShaderBase destructor that restores the base vtable pointer at offset 0. The original instruction is exactly mov dword ptr [ecx],0x9fe7e0; ret, and the pinned MSVC compilation reproduces the complete 7-byte function with no code relocations, confirming original semantics and the 32-bit thiscall ABI. The 0x9fe7e0 value is a data pointer observed in the original image, not embedded instruction data. Boundaries and neighboring padding are valid, provenance hashes match the supplied and reference evidence, and the test exercises both the actual compiled candidate and original reference against branches and untouched state rather than superficial assertions. No fake provenance, boundary mismatch, substituted implementation, weakened check or instruction-data embedding was found. The only residual limitation is that the linked harness run was not independently repeated before the step limit; a verifier should rerun it to reconfirm the PASS receipt."
+    }
+  ],
+  "review_receipt_sha256": "30ed757af18933a98c2369712ed5fcd25b18fa36e209353a3b08c1dd5a7e5787",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}

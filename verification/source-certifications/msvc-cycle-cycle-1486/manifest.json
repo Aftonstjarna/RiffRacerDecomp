@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1486",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "shader-base-destructor",
+      "stem": "cycle_shader_base_destructor",
+      "source": "Decomp/recovered/msvc/cycle_shader_base_destructor.cpp",
+      "sha256": "17f5fef7d7810d1b2ed7ae9864a88437893d5b2a11e0ca1eb1593c20a40b07b0"
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1486",
+  "classification": "source_match_pending_review",
+  "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "original_size": 8635392,
+  "sections": [
+    {
+      "name": ".text",
+      "rva": 4096,
+      "size": 5421056,
+      "offset": 1024
+    },
+    {
+      "name": ".rdata",
+      "rva": 5427200,
+      "size": 2574848,
+      "offset": 5422080
+    },
+    {
+      "name": ".data",
+      "rva": 8003584,
+      "size": 160256,
+      "offset": 7996928
+    },
+    {
+      "name": "_RDATA",
+      "rva": 8450048,
+      "size": 2560,
+      "offset": 8157184
+    },
+    {
+      "name": ".rsrc",
+      "rva": 8454144,
+      "size": 274944,
+      "offset": 8159744
+    },
+    {
+      "name": ".reloc",
+      "rva": 8732672,
+      "size": 200704,
+      "offset": 8434688
+    }
+  ],
+  "source_commit": "982dc7942f4e4d23228063114204ef9f61b353c1",
+  "manifest_sha256": "21d8ca5a3220a9bccfde5833620e8ce9316763523b6b616a429a331b1ab61856",
+  "compiler": "18.00.40629 for x86",
+  "profile": "O2-frame",
+  "flags": "/O2 /Oy- /GS- /GR- /EHsc /Zl /Gy /arch:SSE2 /fp:precise",
+  "independence": "wine-dual",
+  "isolated_toolchain_manifest": "a01ef4e061b7b278508319430a3732a819136f5d473124331e483b43021230f2",
+  "checker_sha256": "5e769ead99fda12d1c4bff79a8457451db19cee1c08d2e3e408eb2b42f3738c4",
+  "whole_executable_compared": false,
+  "certified_matching_credit": 0,
+  "functions": [
+    {
+      "scope": "shader-base-destructor",
+      "source": "Decomp/recovered/msvc/cycle_shader_base_destructor.cpp",
+      "source_sha256": "17f5fef7d7810d1b2ed7ae9864a88437893d5b2a11e0ca1eb1593c20a40b07b0",
+      "rva": 1231344,
+      "file_offset": 1228272,
+      "size": 7,
+      "section": ".text",
+      "code_sha256": "db13089d72df0a92b995a5b323934029b2ef76f65777f01fe094c31455d9d1d9",
+      "primary_object_sha256": "7fe6b1d06476b9f746ae677ddfbae20ca35be117fe8d2b50287accc6530c650e",
+      "independent_object_sha256": "3a9edd2c8ac07a544ac6a346a2b9bb8bd73e8413ec2219f15dff50ac18ffb282",
+      "independent_code_sha256": "db13089d72df0a92b995a5b323934029b2ef76f65777f01fe094c31455d9d1d9",
+      "comparison": {
+        "schema": 1,
+        "byte_equal": true,
+        "different_bytes": 0,
+        "original_size": 7,
+        "candidate_size": 7,
+        "candidate_sha256": "db13089d72df0a92b995a5b323934029b2ef76f65777f01fe094c31455d9d1d9",
+        "masked_bytes": 0,
+        "source_rebuild_verified": false,
+        "note": "Binary equality alone does not prove reconstruction from source.",
+        "difference_ranges": [],
+        "reference_fragment_sha256": "db13089d72df0a92b995a5b323934029b2ef76f65777f01fe094c31455d9d1d9",
+        "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+        "scope": "shader-base-destructor",
+        "rva": 1231344,
+        "whole_executable_compared": false
+      }
+    }
+  ]
+}

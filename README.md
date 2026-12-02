@@ -64,7 +64,7 @@ the actual native fragments pass differential behavior tests and controller
 source review. The [source ledger](verification/source-coverage.json) and
 [certification evidence](verification/source-certifications/msvc-render-helpers-v1/) record that scope.
 The [UTF-16 length setter](Decomp/recovered/msvc/wide_length.cpp) adds another
-37 certified source bytes, bringing the total to 5417. Its separate
+37 certified source bytes, bringing the total to 5424. Its separate
 [certification](verification/source-certifications/msvc-wide-length-v1/) includes
 native Windows and isolated MSVC rebuilds plus 1,256 comparisons of the actual
 compiled function with the original, covering inline/heap storage and guards.
@@ -93,7 +93,7 @@ completion. They describe the accepted recovery on the
 
 | Evidence | Whole executable | `.text` section |
 |---|---:|---:|
-| Compiler-built matching high-level source | 5,417 / 8,635,392 bytes (0.06273%) | 5,417 / 5,421,056 bytes (0.09993%) |
+| Compiler-built matching high-level source | 5,424 / 8,635,392 bytes (0.06281%) | 5,424 / 5,421,056 bytes (0.10005%) |
 | Existing assembly-level byte matches | 181,809 / 8,635,392 bytes (2.10539%) | 181,781 / 5,421,056 bytes (3.35324%) |
 
 The [legacy assembly byte-comparison ledger](verification/coverage.json)
