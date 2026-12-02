@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "dc5127131fb165ac7b800b1a76fb0c2b7d9cf364c599ae8ee9fc49476ea7d835",
+  "behavior_sha256": "fe46c994a33e1ae2b77eb62a463749590952e8a27b57cf1d3631d3fb991d7d6f",
+  "functions": [
+    {
+      "scope": "audio-resample-output-count",
+      "source_sha256": "a25d0d90a1f32bd3ac038d253b8ba25c07f5c3b37e29a0251e50df41325fb382",
+      "approved": true,
+      "reason": "The source is readable high-level C++, preserves the original fastcall ABI and control flow, compiles to the complete unmodified 113-byte function section with no masking or relocations, and the executed tests cover early-return and loop branches, boundary/overflow cases, and untouched state. The validation hashes and provenance are consistent with the immutable reference."
+    }
+  ],
+  "review_receipt_sha256": "1f2d46ec14fa5b6a246db575f672173bc45d52724d4f17c9f62651ee496d7631",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}

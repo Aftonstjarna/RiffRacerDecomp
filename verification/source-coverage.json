@@ -4,10 +4,10 @@
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
   "text_size": 5421056,
-  "certified_bytes": 5522,
-  "certified_percent": 0.06394614164591486,
-  "certified_text_bytes": 5522,
-  "certified_text_percent": 0.10186207262939176,
+  "certified_bytes": 5635,
+  "certified_percent": 0.0652547099193644,
+  "certified_text_bytes": 5635,
+  "certified_text_percent": 0.10394653735360786,
   "whole_executable_compared": false,
   "note": "Exact compiler-built function spans only. Assembly reference overlaps are not added. This is not a complete rebuilt EXE or port-completion percentage.",
   "entries": [
@@ -1552,6 +1552,22 @@
       "independent_code_sha256": "d082dbd069da608ba8f5d2938fbc820a0fcb4de866016866e6028da553622659",
       "classification": "compiler_built_matching_source",
       "evidence": "verification/source-certifications/msvc-cycle-cycle-1237",
+      "source_rebuild_verified": true
+    },
+    {
+      "scope": "audio-resample-output-count",
+      "source": "Decomp/recovered/msvc/cycle_audio_resample_output_count.cpp",
+      "source_sha256": "a25d0d90a1f32bd3ac038d253b8ba25c07f5c3b37e29a0251e50df41325fb382",
+      "rva": 1640928,
+      "file_offset": 1637856,
+      "size": 113,
+      "section": ".text",
+      "code_sha256": "3664c5fe294af3ffbbdc5d3b26b674a111b0fc7c5dd82a95a5c1f8819ac4d1c3",
+      "primary_object_sha256": "5dcc1f5fdafe3140871f52310b41e2aa1de6962e37d2ab53df5b0773e4d4bb91",
+      "independent_object_sha256": "b9de3459e329c6c5a584965e745c93cc1d7992de5653bcc89d29f1da60540ff2",
+      "independent_code_sha256": "3664c5fe294af3ffbbdc5d3b26b674a111b0fc7c5dd82a95a5c1f8819ac4d1c3",
+      "classification": "compiler_built_matching_source",
+      "evidence": "verification/source-certifications/msvc-cycle-cycle-1500",
       "source_rebuild_verified": true
     },
     {
