@@ -3,7 +3,9 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"script-gc-finalize-pending",0xf1ca0,295},
+  return {NativeBlock{"worker-global-record-construct",0x24a30,208},
+                     NativeBlock{"resource-pair-vector-ensure-spare",0x1c4e0,115},
+                     NativeBlock{"script-gc-finalize-pending",0xf1ca0,295},
                      NativeBlock{"script-compare-error",0x86950,76},
                      NativeBlock{"network-message-construct",0x16c910,98},
                      NativeBlock{"script-error-format-dispatch",0x86c90,116},

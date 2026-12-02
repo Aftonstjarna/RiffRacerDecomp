@@ -10154,3 +10154,29 @@ test-cycle-script-gc-finalize-pending: $(OUT)/reriff-match $(OUT)/script_gc_fina
 
 test-recovered: test-cycle-script-gc-finalize-pending
 .PHONY: test-cycle-script-gc-finalize-pending
+
+# Reviewed cycle reference: resource-pair-vector-ensure-spare (assembly evidence only).
+$(OUT)/resource_pair_vector_ensure_spare.bin: native/resource_pair_vector_ensure_spare.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/resource_pair_vector_ensure_spare.o
+	ld -m elf_i386 -Ttext=0x41c4e0 -e original_resource_pair_vector_ensure_spare $(OUT)/resource_pair_vector_ensure_spare.o -o $(OUT)/resource_pair_vector_ensure_spare.elf
+	objcopy -O binary --only-section=.text $(OUT)/resource_pair_vector_ensure_spare.elf $@
+
+test-cycle-resource-pair-vector-ensure-spare: $(OUT)/reriff-match $(OUT)/resource_pair_vector_ensure_spare.bin
+	$(OUT)/reriff-match native-check "$(GAME)" resource-pair-vector-ensure-spare $(OUT)/resource_pair_vector_ensure_spare.bin $(OUT)/resource-pair-vector-ensure-spare-comparison.json
+
+test-recovered: test-cycle-resource-pair-vector-ensure-spare
+.PHONY: test-cycle-resource-pair-vector-ensure-spare
+
+# Reviewed cycle reference: worker-global-record-construct (assembly evidence only).
+$(OUT)/worker_global_record_construct.bin: native/worker_global_record_construct.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/worker_global_record_construct.o
+	ld -m elf_i386 -Ttext=0x424a30 -e original_worker_global_record_construct $(OUT)/worker_global_record_construct.o -o $(OUT)/worker_global_record_construct.elf
+	objcopy -O binary --only-section=.text $(OUT)/worker_global_record_construct.elf $@
+
+test-cycle-worker-global-record-construct: $(OUT)/reriff-match $(OUT)/worker_global_record_construct.bin
+	$(OUT)/reriff-match native-check "$(GAME)" worker-global-record-construct $(OUT)/worker_global_record_construct.bin $(OUT)/worker-global-record-construct-comparison.json
+
+test-recovered: test-cycle-worker-global-record-construct
+.PHONY: test-cycle-worker-global-record-construct

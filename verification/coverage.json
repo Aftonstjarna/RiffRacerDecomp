@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 181445,
-  "remaining_bytes": 8453947,
-  "verified_percent": 2.101178498903119,
-  "registered_blocks": 824,
-  "exact_blocks": 824,
+  "verified_bytes": 181768,
+  "remaining_bytes": 8453624,
+  "verified_percent": 2.104918919720147,
+  "registered_blocks": 826,
+  "exact_blocks": 826,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -472,6 +472,15 @@
       "candidate_sha256": "67b4941b968bfd17702a366431cea25b749ec79350e811185307d703f5933073"
     },
     {
+      "name": "resource-pair-vector-ensure-spare",
+      "file_offset": 112864,
+      "size": 115,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "471d0af59361ddcf743eeeca904446903012bf08efb71c9190190d61a03d455f",
+      "candidate_sha256": "471d0af59361ddcf743eeeca904446903012bf08efb71c9190190d61a03d455f"
+    },
+    {
       "name": "u16-vector-reallocate",
       "file_offset": 112992,
       "size": 122,
@@ -893,6 +902,15 @@
       "byte_equal": true,
       "reference_sha256": "d22d44ca4a90eb1e12c1b32254ae4419c2fa79339faafb9306a8323b3071574c",
       "candidate_sha256": "d22d44ca4a90eb1e12c1b32254ae4419c2fa79339faafb9306a8323b3071574c"
+    },
+    {
+      "name": "worker-global-record-construct",
+      "file_offset": 146992,
+      "size": 208,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "fee39048aa16f7ea92f9ed8d13ca3ca6daa3ef428e45349224737ddbd02e3520",
+      "candidate_sha256": "fee39048aa16f7ea92f9ed8d13ca3ca6daa3ef428e45349224737ddbd02e3520"
     },
     {
       "name": "utf16-terminated-length",
