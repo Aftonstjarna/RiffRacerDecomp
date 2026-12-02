@@ -1,6 +1,6 @@
 # Degara and onset recovery evidence
 
-Original: `/var/home/afton/RiffRacerOriginals/351991/1687655/Game.exe`,
+Original: `/var/home/afton/.dev/RiffRacerOriginals/351991/1687655/Game.exe`,
 SHA-256 `2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2`.
 Managed evidence: `/var/home/afton/.dev/ReRiff/analysis/native-port/il/gaAudioAnalysis.il`,
 SHA-256 `ba9d07d073bbc3cbc656e93badcf2d7e15c12ba335ae15600c2bd3276db38114`,

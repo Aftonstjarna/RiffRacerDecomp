@@ -4,7 +4,7 @@ Status: semantic C++ reconstruction, behavior-validated for the eight SBic calls
 
 ## Original evidence
 
-Reference `/var/home/afton/RiffRacerOriginals/351991/1687655/Game.exe`, SHA-256 `2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2`. Ghidra exports `/var/home/afton/.dev/RiffRacer/analysis/ghidra/recovery/0x85*.txt` identify the following inclusive VA ranges. The hashes below cover the original file bytes in each inclusive range, using `.text` VA 0x401000 / file offset 0x400. The 0x85ea70 range includes any padding through 0x85ec4f.
+Reference `/var/home/afton/.dev/RiffRacerOriginals/351991/1687655/Game.exe`, SHA-256 `2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2`. Ghidra exports `/var/home/afton/.dev/RiffRacer/analysis/ghidra/recovery/0x85*.txt` identify the following inclusive VA ranges. The hashes below cover the original file bytes in each inclusive range, using `.text` VA 0x401000 / file offset 0x400. The 0x85ea70 range includes any padding through 0x85ec4f.
 
 | Function | VA inclusive | SHA-256 | First eight bytes |
 | --- | --- | --- | --- |

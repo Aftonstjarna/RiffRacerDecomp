@@ -92,6 +92,8 @@
   file hashes and sizes. The supported `Game.exe` is 8,635,392 bytes with
   SHA-256 `2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2`;
   the recovery coordinator's preserved copy is
-  `/var/home/afton/RiffRacerOriginals/351991/1687655/Game.exe`.
+  `/var/home/afton/.dev/RiffRacerOriginals/351991/1687655/Game.exe`. It moved
+  from `/var/home/afton/.dev/RiffRacerOriginals` on 2026-12-01; the old path is gone.
+  Repoint absolute references rather than recreating the old location.
 - Compare working copies and backups against that baseline before treating any
   file as original. Do not substitute unverified downloads for missing files.
