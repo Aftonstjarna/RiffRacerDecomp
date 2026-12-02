@@ -10258,3 +10258,29 @@ test-cycle-script-error-location-format: $(OUT)/reriff-match $(OUT)/script_error
 
 test-recovered: test-cycle-script-error-location-format
 .PHONY: test-cycle-script-error-location-format
+
+# Reviewed cycle reference: script-error-location-query (assembly evidence only).
+$(OUT)/script_error_location_query.bin: native/script_error_location_query.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_error_location_query.o
+	ld -m elf_i386 -Ttext=0x485d20 -e original_script_error_location_query $(OUT)/script_error_location_query.o -o $(OUT)/script_error_location_query.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_error_location_query.elf $@
+
+test-cycle-script-error-location-query: $(OUT)/reriff-match $(OUT)/script_error_location_query.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-error-location-query $(OUT)/script_error_location_query.bin $(OUT)/script-error-location-query-comparison.json
+
+test-recovered: test-cycle-script-error-location-query
+.PHONY: test-cycle-script-error-location-query
+
+# Reviewed cycle reference: script-error-format-into (assembly evidence only).
+$(OUT)/script_error_format_into.bin: native/script_error_format_into.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_error_format_into.o
+	ld -m elf_i386 -Ttext=0x486090 -e original_script_error_format_into $(OUT)/script_error_format_into.o -o $(OUT)/script_error_format_into.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_error_format_into.elf $@
+
+test-cycle-script-error-format-into: $(OUT)/reriff-match $(OUT)/script_error_format_into.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-error-format-into $(OUT)/script_error_format_into.bin $(OUT)/script-error-format-into-comparison.json
+
+test-recovered: test-cycle-script-error-format-into
+.PHONY: test-cycle-script-error-format-into
