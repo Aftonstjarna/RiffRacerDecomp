@@ -10206,3 +10206,29 @@ test-cycle-shader-base-destructor: $(OUT)/reriff-match $(OUT)/shader_base_destru
 
 test-recovered: test-cycle-shader-base-destructor
 .PHONY: test-cycle-shader-base-destructor
+
+# Reviewed cycle reference: vfs-callback-release-5b57f0 (assembly evidence only).
+$(OUT)/vfs_callback_release_5b57f0.bin: native/vfs_callback_release_5b57f0.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/vfs_callback_release_5b57f0.o
+	ld -m elf_i386 -Ttext=0x5b57f0 -e original_vfs_callback_release_5b57f0 $(OUT)/vfs_callback_release_5b57f0.o -o $(OUT)/vfs_callback_release_5b57f0.elf
+	objcopy -O binary --only-section=.text $(OUT)/vfs_callback_release_5b57f0.elf $@
+
+test-cycle-vfs-callback-release-5b57f0: $(OUT)/reriff-match $(OUT)/vfs_callback_release_5b57f0.bin
+	$(OUT)/reriff-match native-check "$(GAME)" vfs-callback-release-5b57f0 $(OUT)/vfs_callback_release_5b57f0.bin $(OUT)/vfs-callback-release-5b57f0-comparison.json
+
+test-recovered: test-cycle-vfs-callback-release-5b57f0
+.PHONY: test-cycle-vfs-callback-release-5b57f0
+
+# Reviewed cycle reference: network-parse-object-construct-59ed70 (assembly evidence only).
+$(OUT)/network_parse_object_construct_59ed70.bin: native/network_parse_object_construct_59ed70.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/network_parse_object_construct_59ed70.o
+	ld -m elf_i386 -Ttext=0x59ed70 -e original_network_parse_object_construct_59ed70 $(OUT)/network_parse_object_construct_59ed70.o -o $(OUT)/network_parse_object_construct_59ed70.elf
+	objcopy -O binary --only-section=.text $(OUT)/network_parse_object_construct_59ed70.elf $@
+
+test-cycle-network-parse-object-construct-59ed70: $(OUT)/reriff-match $(OUT)/network_parse_object_construct_59ed70.bin
+	$(OUT)/reriff-match native-check "$(GAME)" network-parse-object-construct-59ed70 $(OUT)/network_parse_object_construct_59ed70.bin $(OUT)/network-parse-object-construct-59ed70-comparison.json
+
+test-recovered: test-cycle-network-parse-object-construct-59ed70
+.PHONY: test-cycle-network-parse-object-construct-59ed70

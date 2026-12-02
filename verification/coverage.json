@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 181809,
-  "remaining_bytes": 8453583,
-  "verified_percent": 2.1053937099786553,
-  "registered_blocks": 828,
-  "exact_blocks": 828,
+  "verified_bytes": 181997,
+  "remaining_bytes": 8453395,
+  "verified_percent": 2.1075707970176687,
+  "registered_blocks": 830,
+  "exact_blocks": 830,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -6574,6 +6574,15 @@
       "candidate_sha256": "7ffb5b4fbc445a6f18e1d5efc86550b31f236945853a98d08ff234370a6421da"
     },
     {
+      "name": "network-parse-object-construct-59ed70",
+      "file_offset": 1696112,
+      "size": 119,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "dc23bc0b8cc1258ff8b045d78abbfcc5921b7c0be379f4e433e1194d9fe4571b",
+      "candidate_sha256": "dc23bc0b8cc1258ff8b045d78abbfcc5921b7c0be379f4e433e1194d9fe4571b"
+    },
+    {
       "name": "worker-resource-state-update",
       "file_offset": 1696720,
       "size": 222,
@@ -6626,6 +6635,15 @@
       "byte_equal": true,
       "reference_sha256": "357cb62bd3e9e2f7fd1b3241485ab46c2a01b34db0514fdccd369f9d95ab602b",
       "candidate_sha256": "357cb62bd3e9e2f7fd1b3241485ab46c2a01b34db0514fdccd369f9d95ab602b"
+    },
+    {
+      "name": "vfs-callback-release-5b57f0",
+      "file_offset": 1788912,
+      "size": 69,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "82615ab7e85b40b3aae8b54ef6e9db33804b0c934a3d218b1de19a0b8f53e2b1",
+      "candidate_sha256": "82615ab7e85b40b3aae8b54ef6e9db33804b0c934a3d218b1de19a0b8f53e2b1"
     },
     {
       "name": "http-connection-reset",
