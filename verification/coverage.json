@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 181074,
-  "remaining_bytes": 8454318,
-  "verified_percent": 2.0968822260761293,
-  "registered_blocks": 822,
-  "exact_blocks": 822,
+  "verified_bytes": 181445,
+  "remaining_bytes": 8453947,
+  "verified_percent": 2.101178498903119,
+  "registered_blocks": 824,
+  "exact_blocks": 824,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -3109,6 +3109,15 @@
       "candidate_sha256": "5e133c7b40a5d926f564a115f2c997cf14cb6cf567ae83e04d790bf09b723e54"
     },
     {
+      "name": "script-compare-error",
+      "file_offset": 548176,
+      "size": 76,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "f15b6f296c25b73c7e089f2e01fd4351821a9121f9165b744d2e54f4b5bb4c61",
+      "candidate_sha256": "f15b6f296c25b73c7e089f2e01fd4351821a9121f9165b744d2e54f4b5bb4c61"
+    },
+    {
       "name": "script-error-add-location",
       "file_offset": 548256,
       "size": 130,
@@ -4439,6 +4448,15 @@
       "byte_equal": true,
       "reference_sha256": "8aab70fe0c7ee63a8a9faec957530664a4dabef02bc8a30115ae5eb13c7e2e3e",
       "candidate_sha256": "8aab70fe0c7ee63a8a9faec957530664a4dabef02bc8a30115ae5eb13c7e2e3e"
+    },
+    {
+      "name": "script-gc-finalize-pending",
+      "file_offset": 987296,
+      "size": 295,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "99b7b15cc859e15d7b4aa1159c0e2c45efb099d7a0600785887da86cf11942ec",
+      "candidate_sha256": "99b7b15cc859e15d7b4aa1159c0e2c45efb099d7a0600785887da86cf11942ec"
     },
     {
       "name": "script-gc-scan-roots",

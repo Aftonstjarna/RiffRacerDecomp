@@ -10128,3 +10128,29 @@ test-cycle-network-message-construct: $(OUT)/reriff-match $(OUT)/network_message
 
 test-recovered: test-cycle-network-message-construct
 .PHONY: test-cycle-network-message-construct
+
+# Reviewed cycle reference: script-compare-error (assembly evidence only).
+$(OUT)/script_compare_error.bin: native/script_compare_error.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_compare_error.o
+	ld -m elf_i386 -Ttext=0x486950 -e original_script_compare_error $(OUT)/script_compare_error.o -o $(OUT)/script_compare_error.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_compare_error.elf $@
+
+test-cycle-script-compare-error: $(OUT)/reriff-match $(OUT)/script_compare_error.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-compare-error $(OUT)/script_compare_error.bin $(OUT)/script-compare-error-comparison.json
+
+test-recovered: test-cycle-script-compare-error
+.PHONY: test-cycle-script-compare-error
+
+# Reviewed cycle reference: script-gc-finalize-pending (assembly evidence only).
+$(OUT)/script_gc_finalize_pending.bin: native/script_gc_finalize_pending.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_gc_finalize_pending.o
+	ld -m elf_i386 -Ttext=0x4f1ca0 -e original_script_gc_finalize_pending $(OUT)/script_gc_finalize_pending.o -o $(OUT)/script_gc_finalize_pending.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_gc_finalize_pending.elf $@
+
+test-cycle-script-gc-finalize-pending: $(OUT)/reriff-match $(OUT)/script_gc_finalize_pending.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-gc-finalize-pending $(OUT)/script_gc_finalize_pending.bin $(OUT)/script-gc-finalize-pending-comparison.json
+
+test-recovered: test-cycle-script-gc-finalize-pending
+.PHONY: test-cycle-script-gc-finalize-pending
