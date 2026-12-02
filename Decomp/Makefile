@@ -10180,3 +10180,29 @@ test-cycle-worker-global-record-construct: $(OUT)/reriff-match $(OUT)/worker_glo
 
 test-recovered: test-cycle-worker-global-record-construct
 .PHONY: test-cycle-worker-global-record-construct
+
+# Reviewed cycle reference: decode-worker-deleting-destructor (assembly evidence only).
+$(OUT)/decode_worker_deleting_destructor.bin: native/decode_worker_deleting_destructor.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/decode_worker_deleting_destructor.o
+	ld -m elf_i386 -Ttext=0x48d7d0 -e original_decode_worker_deleting_destructor $(OUT)/decode_worker_deleting_destructor.o -o $(OUT)/decode_worker_deleting_destructor.elf
+	objcopy -O binary --only-section=.text $(OUT)/decode_worker_deleting_destructor.elf $@
+
+test-cycle-decode-worker-deleting-destructor: $(OUT)/reriff-match $(OUT)/decode_worker_deleting_destructor.bin
+	$(OUT)/reriff-match native-check "$(GAME)" decode-worker-deleting-destructor $(OUT)/decode_worker_deleting_destructor.bin $(OUT)/decode-worker-deleting-destructor-comparison.json
+
+test-recovered: test-cycle-decode-worker-deleting-destructor
+.PHONY: test-cycle-decode-worker-deleting-destructor
+
+# Reviewed cycle reference: shader-base-destructor (assembly evidence only).
+$(OUT)/shader_base_destructor.bin: native/shader_base_destructor.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/shader_base_destructor.o
+	ld -m elf_i386 -Ttext=0x52c9f0 -e original_shader_base_destructor $(OUT)/shader_base_destructor.o -o $(OUT)/shader_base_destructor.elf
+	objcopy -O binary --only-section=.text $(OUT)/shader_base_destructor.elf $@
+
+test-cycle-shader-base-destructor: $(OUT)/reriff-match $(OUT)/shader_base_destructor.bin
+	$(OUT)/reriff-match native-check "$(GAME)" shader-base-destructor $(OUT)/shader_base_destructor.bin $(OUT)/shader-base-destructor-comparison.json
+
+test-recovered: test-cycle-shader-base-destructor
+.PHONY: test-cycle-shader-base-destructor

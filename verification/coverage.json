@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 181768,
-  "remaining_bytes": 8453624,
-  "verified_percent": 2.104918919720147,
-  "registered_blocks": 826,
-  "exact_blocks": 826,
+  "verified_bytes": 181809,
+  "remaining_bytes": 8453583,
+  "verified_percent": 2.1053937099786553,
+  "registered_blocks": 828,
+  "exact_blocks": 828,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -3289,6 +3289,15 @@
       "candidate_sha256": "f1402b729a93df1272e48c6cbece6d2ce815d708e738216519f76c2e1011721d"
     },
     {
+      "name": "decode-worker-deleting-destructor",
+      "file_offset": 576464,
+      "size": 34,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "12ca4a36051d878985ed6e72eb2a2aa094dc30ea4a9030d1480c9121f42e2378",
+      "candidate_sha256": "12ca4a36051d878985ed6e72eb2a2aa094dc30ea4a9030d1480c9121f42e2378"
+    },
+    {
       "name": "member-cleanup",
       "file_offset": 576512,
       "size": 106,
@@ -5168,6 +5177,15 @@
       "byte_equal": true,
       "reference_sha256": "cb03aff874720f512caef8723dd545966e84b5849092b4c0bbf4377b2fb9c700",
       "candidate_sha256": "cb03aff874720f512caef8723dd545966e84b5849092b4c0bbf4377b2fb9c700"
+    },
+    {
+      "name": "shader-base-destructor",
+      "file_offset": 1228272,
+      "size": 7,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "db13089d72df0a92b995a5b323934029b2ef76f65777f01fe094c31455d9d1d9",
+      "candidate_sha256": "db13089d72df0a92b995a5b323934029b2ef76f65777f01fe094c31455d9d1d9"
     },
     {
       "name": "shader-basic2d-ctor",
