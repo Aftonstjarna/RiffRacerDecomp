@@ -10076,3 +10076,29 @@ test-cycle-u16-vector-range-insert-41c300: $(OUT)/reriff-match $(OUT)/u16_vector
 
 test-recovered: test-cycle-u16-vector-range-insert-41c300
 .PHONY: test-cycle-u16-vector-range-insert-41c300
+
+# Reviewed cycle reference: vfs-record-storage-release (assembly evidence only).
+$(OUT)/vfs_record_storage_release.bin: native/vfs_record_storage_release.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/vfs_record_storage_release.o
+	ld -m elf_i386 -Ttext=0x598ba0 -e original_vfs_record_storage_release $(OUT)/vfs_record_storage_release.o -o $(OUT)/vfs_record_storage_release.elf
+	objcopy -O binary --only-section=.text $(OUT)/vfs_record_storage_release.elf $@
+
+test-cycle-vfs-record-storage-release: $(OUT)/reriff-match $(OUT)/vfs_record_storage_release.bin
+	$(OUT)/reriff-match native-check "$(GAME)" vfs-record-storage-release $(OUT)/vfs_record_storage_release.bin $(OUT)/vfs-record-storage-release-comparison.json
+
+test-recovered: test-cycle-vfs-record-storage-release
+.PHONY: test-cycle-vfs-record-storage-release
+
+# Reviewed cycle reference: script-gc-state-step (assembly evidence only).
+$(OUT)/script_gc_state_step.bin: native/script_gc_state_step.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_gc_state_step.o
+	ld -m elf_i386 -Ttext=0x4f2230 -e original_script_gc_state_step $(OUT)/script_gc_state_step.o -o $(OUT)/script_gc_state_step.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_gc_state_step.elf $@
+
+test-cycle-script-gc-state-step: $(OUT)/reriff-match $(OUT)/script_gc_state_step.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-gc-state-step $(OUT)/script_gc_state_step.bin $(OUT)/script-gc-state-step-comparison.json
+
+test-recovered: test-cycle-script-gc-state-step
+.PHONY: test-cycle-script-gc-state-step

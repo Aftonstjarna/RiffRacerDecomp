@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 180547,
-  "remaining_bytes": 8454845,
-  "verified_percent": 2.0907794342167674,
-  "registered_blocks": 818,
-  "exact_blocks": 818,
+  "verified_bytes": 180860,
+  "remaining_bytes": 8454532,
+  "verified_percent": 2.0944040525317207,
+  "registered_blocks": 820,
+  "exact_blocks": 820,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -4468,6 +4468,15 @@
       "candidate_sha256": "8b1f325e6f96d73e97a472f20765ba7e55376fc5359969234bb0fa1c3da92813"
     },
     {
+      "name": "script-gc-state-step",
+      "file_offset": 988720,
+      "size": 227,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "163705c28055c92401703db4eea00e0746e170e2134d27d6d91f68ffaf974e45",
+      "candidate_sha256": "163705c28055c92401703db4eea00e0746e170e2134d27d6d91f68ffaf974e45"
+    },
+    {
       "name": "script-gc-step",
       "file_offset": 988976,
       "size": 384,
@@ -6455,6 +6464,15 @@
       "byte_equal": true,
       "reference_sha256": "ce4b1656ecf689a972aa1b3bee78c6e75147305d558071b4b5668ea4d68d4545",
       "candidate_sha256": "ce4b1656ecf689a972aa1b3bee78c6e75147305d558071b4b5668ea4d68d4545"
+    },
+    {
+      "name": "vfs-record-storage-release",
+      "file_offset": 1671072,
+      "size": 86,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "852c1afa8ac31cd1bf8e27d10fe8490a631c461203a7b217364d870e53764142",
+      "candidate_sha256": "852c1afa8ac31cd1bf8e27d10fe8490a631c461203a7b217364d870e53764142"
     },
     {
       "name": "archive-index-lookup",
