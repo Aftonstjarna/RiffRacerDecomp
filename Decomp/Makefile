@@ -10284,3 +10284,29 @@ test-cycle-script-error-format-into: $(OUT)/reriff-match $(OUT)/script_error_for
 
 test-recovered: test-cycle-script-error-format-into
 .PHONY: test-cycle-script-error-format-into
+
+# Reviewed cycle reference: script-format-finish (assembly evidence only).
+$(OUT)/script_format_finish.bin: native/script_format_finish.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_format_finish.o
+	ld -m elf_i386 -Ttext=0x485e70 -e original_script_format_finish $(OUT)/script_format_finish.o -o $(OUT)/script_format_finish.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_format_finish.elf $@
+
+test-cycle-script-format-finish: $(OUT)/reriff-match $(OUT)/script_format_finish.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-format-finish $(OUT)/script_format_finish.bin $(OUT)/script-format-finish-comparison.json
+
+test-recovered: test-cycle-script-format-finish
+.PHONY: test-cycle-script-format-finish
+
+# Reviewed cycle reference: script-parse-spec (assembly evidence only).
+$(OUT)/script_parse_spec.bin: native/script_parse_spec.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/script_parse_spec.o
+	ld -m elf_i386 -Ttext=0x485f70 -e original_script_parse_spec $(OUT)/script_parse_spec.o -o $(OUT)/script_parse_spec.elf
+	objcopy -O binary --only-section=.text $(OUT)/script_parse_spec.elf $@
+
+test-cycle-script-parse-spec: $(OUT)/reriff-match $(OUT)/script_parse_spec.bin
+	$(OUT)/reriff-match native-check "$(GAME)" script-parse-spec $(OUT)/script_parse_spec.bin $(OUT)/script-parse-spec-comparison.json
+
+test-recovered: test-cycle-script-parse-spec
+.PHONY: test-cycle-script-parse-spec
