@@ -10362,3 +10362,29 @@ test-cycle-shared-return-ecx: $(OUT)/reriff-match $(OUT)/shared_return_ecx.bin
 
 test-recovered: test-cycle-shared-return-ecx
 .PHONY: test-cycle-shared-return-ecx
+
+# Reviewed cycle reference: decode-worker-create (assembly evidence only).
+$(OUT)/decode_worker_create.bin: native/decode_worker_create.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/decode_worker_create.o
+	ld -m elf_i386 -Ttext=0x55be40 -e original_decode_worker_create $(OUT)/decode_worker_create.o -o $(OUT)/decode_worker_create.elf
+	objcopy -O binary --only-section=.text $(OUT)/decode_worker_create.elf $@
+
+test-cycle-decode-worker-create: $(OUT)/reriff-match $(OUT)/decode_worker_create.bin
+	$(OUT)/reriff-match native-check "$(GAME)" decode-worker-create $(OUT)/decode_worker_create.bin $(OUT)/decode-worker-create-comparison.json
+
+test-recovered: test-cycle-decode-worker-create
+.PHONY: test-cycle-decode-worker-create
+
+# Reviewed cycle reference: wide-string-swap (assembly evidence only).
+$(OUT)/wide_string_swap.bin: native/wide_string_swap.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/wide_string_swap.o
+	ld -m elf_i386 -Ttext=0x562310 -e original_wide_string_swap $(OUT)/wide_string_swap.o -o $(OUT)/wide_string_swap.elf
+	objcopy -O binary --only-section=.text $(OUT)/wide_string_swap.elf $@
+
+test-cycle-wide-string-swap: $(OUT)/reriff-match $(OUT)/wide_string_swap.bin
+	$(OUT)/reriff-match native-check "$(GAME)" wide-string-swap $(OUT)/wide_string_swap.bin $(OUT)/wide-string-swap-comparison.json
+
+test-recovered: test-cycle-wide-string-swap
+.PHONY: test-cycle-wide-string-swap

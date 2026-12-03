@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 183349,
-  "remaining_bytes": 8452043,
-  "verified_percent": 2.123227295298233,
-  "registered_blocks": 840,
-  "exact_blocks": 840,
+  "verified_bytes": 183564,
+  "remaining_bytes": 8451828,
+  "verified_percent": 2.1257170490928496,
+  "registered_blocks": 842,
+  "exact_blocks": 842,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -5764,6 +5764,15 @@
       "candidate_sha256": "e165000f00febb7c72a0ab750548f12cfd1239eca643e12d72f98896c3e53690"
     },
     {
+      "name": "decode-worker-create",
+      "file_offset": 1421888,
+      "size": 95,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "743b35e34d3ed587f007383bf2dd41ca0b812586d915285d4647b45acf172106",
+      "candidate_sha256": "743b35e34d3ed587f007383bf2dd41ca0b812586d915285d4647b45acf172106"
+    },
+    {
       "name": "audio-decoder-close-reset",
       "file_offset": 1424784,
       "size": 85,
@@ -5978,6 +5987,15 @@
       "byte_equal": true,
       "reference_sha256": "adec4150d99f7e80135cb0c5b9a0b1cd5860406fb4723e5e0af4d8d231fe8512",
       "candidate_sha256": "adec4150d99f7e80135cb0c5b9a0b1cd5860406fb4723e5e0af4d8d231fe8512"
+    },
+    {
+      "name": "wide-string-swap",
+      "file_offset": 1447696,
+      "size": 120,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "5533c98e7ed81b9b114df13a85086a620961d6a0b626b86727541ffe77feb2f4",
+      "candidate_sha256": "5533c98e7ed81b9b114df13a85086a620961d6a0b626b86727541ffe77feb2f4"
     },
     {
       "name": "shader-drawprim-ctor",
