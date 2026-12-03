@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Ensure spare capacity for 20-byte UI/sprite record vector",
+  "summary": "Recovered Game.exe VA 0x44bd30..0x44bdc2 (RVA 0x4bd30, 146 bytes) as a genuine i386 thiscall member UiRecord20Vector::ensure_spare(uint32_t). The container header holds three 32-bit addresses (begin, end, capacity_end at +0/+4/+8) for 20-byte records, matching the canonical VectorHeader32 layout. The routine is the count==1 specialization of Dinkumware std::vector<Record20>::_Reserve with _Grow_to inlined, called from the append routine at VA 0x44b9a0 (call sites 0x44b9d2 and 0x44ba25). The single stack argument is never read by the original (callers push the old end pointer) and RET 4 merely discards it. Every element count uses signed 32-bit truncating division by 20 (IMUL 0x66666667, SAR edx,3, sign adjustment) followed by unsigned 32-bit comparisons: spare = (capacity_end - end) / 20 returns immediately when (uint32_t)spare >= 1 (including negative differences <= -20, while differences in [-19, +19] grow); size = (end - begin) / 20 checks max_size() - size < 1 against 0x0ccccccc (retained for fidelity, though unreachable for all 32-bit headers) and would call std::_Xlength_error at IAT 0x92d168 with the 0x999938 text \"vector<T> too long\"; growth computes required = size + 1 and capacity = (capacity_end - begin) / 20, sets grown = (0x0ccccccc - (capacity >> 1) < capacity) ? 0 : capacity + (capacity >> 1), clamps grown = max(grown, required) under unsigned comparison, and calls the accepted reserve dependency at VA 0x44bc30. Verified with freestanding GCC i386 differential tests against the exact linked original references and compiled cleanly with pinned MSVC 2013 under /O1, /O2, and /O2 /Oy- (/W4 /WX). No matching-byte credit is claimed.",
+  "targets": [
+    "ui-record20-growth-44bd30"
+  ],
+  "references": [
+    "ui-record20-growth-44bd30",
+    "sprite-record-reserve-44bc30",
+    "sprite-record-copy-range",
+    "sprite-record-release-range"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding i386 GCC differential harness linking accepted references ui-record20-growth-44bd30 (0x44bd30), sprite-record-reserve-44bc30 (0x44bc30), sprite-record-release-range (0x44bdd0), and sprite-record-copy-range (0x44be90) at their exact original VAs, with audited 4096-byte .shared_iat at 0x92d000 (binding operator new, operator delete, _Xbad_alloc, and _Xlength_error), 4-byte .shared_cookie at 0xbaabc0, and test_install_fs backing verified for exact FS head restoration after every call. Resets one static workspace identically before each original and recovered call so both observe identical 32-bit addresses, comparing full byte-for-byte workspace snapshots (header, surrounding guards, old records, destination arena and untouched 0xa5 record padding, referenced objects/refcounts, allocation/deallocation/dispose event logs) across: 15 no-growth cases (positive spare >= 20, negative spare <= -20, INT32_MIN/MAX, wraparound and malformed headers), 7 null-header sub-element delta growth cases (-19..+19), full-capacity live growth curve for counts 0..12 (covering grown < required, grown == required, geometric 1.5x growth, null/aliased references, and refcount wraparound), a 52-case sub-element slack sweep (deltas -21..+21 across counts 0, 1, 4, 5 proving capacity derives from capacity_end - begin), 16 unused stack-argument independence cases on growth and no-growth states, and a 25-step repeated append progression verifying capacities 0->1->2->3->4->6->9->13->19->28. A 7-mutation check confirmed the harness catches signed/unsigned comparison, capacity source, growth factor, clamp, off-by-one, and message defects.",
+  "known_limits": [
+    "Recovered scope is bounded to VA 0x44bd30..0x44bdc2; reallocation at 0x44bc30 and record copy/release at 0x44be90/0x44bdd0 remain accepted reference dependencies supplied externally in ports.",
+    "The std::_Xlength_error guard (IAT 0x92d168, string \"vector<T> too long\" at 0x999938) is mathematically unreachable for any 32-bit header because signed 32-bit division by 20 produces [-0x06666666, +0x06666666], so 0x0ccccccc - size is always in [0x06666666, 0x13333332]; that path is preserved from the disassembly rather than executed.",
+    "The geometric-growth overflow clamp (0x0ccccccc - (capacity >> 1) < capacity setting grown = 0) only triggers when signed (capacity_end - begin) / 20 is negative while spare == 0, which corresponds to an invalid or ~2 GiB [begin, end) span that cannot safely traverse 0x44be90/0x44bdd0 through the live 0x44bc30 oracle; it is preserved directly from the instructions.",
+    "Controlled .shared_iat callbacks model operator new/delete and trap on _Xbad_alloc/_Xlength_error without implementing Windows CRT, allocator, or SEH exception dispatch/unwinding.",
+    "Exact original class/template identifier names and the semantic roles of the 20-byte record payload fields remain unresolved. This is high-level behavioral recovery and makes no byte-matching or whole-executable claim."
+  ]
+}
