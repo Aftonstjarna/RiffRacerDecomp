@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Decode worker factory",
+  "summary": "Recover the 95-byte factory at VA 0x0055BE40 as readable C++. The original takes the decoder context in ECX, returns EAX and uses a plain RET; its caller-pushed dword is never read. It returns null while the global at 0x00BFCD24 is zero, otherwise malloc(0x6FC8), constructs and initializes the object, sets the dword at +0x6EDC to 1 and returns it. A non-1 initialization result destroys the partial object, frees it and returns null. The constructor 0x00589EC0 (ECX=object, EDX=context), initializer 0x0058EA20 (which normally returns 1) and destructor 0x0058A800 are declared as external dependencies with their observed ABI rather than expanded into this scope. The recovered routine was compared against the accepted original on the gate and allocation-failure branches; the original success branch cannot be executed under the audited reference set because its fixed construction/destruction callees are not accepted references.",
+  "targets": [
+    "decode-worker-create"
+  ],
+  "references": [
+    "decode-worker-create"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 differential harness. A static fastcall member reproduces ECX=context and plain RET; the accepted original is called through a thiscall free-function declaration. The test owns a 4096-byte .shared_iat fixture at 0x92D000 (malloc slot +0x39C, free slot +0x3A4) and a 0x1F000-byte .shared_globals fixture at 0xBF0000 (original readiness word at +0xCD24). It runs 600 controlled recovered-path calls over ready values {0,1,2,0x80000000,0xFFFFFFFF}, allocation success/failure, initializer results {0,1,-1,2,0x7FFFFFFF}, null and two non-null contexts, and two pre-existing creation-flag values, each twice. Assertions cover the returned pointer, exact allocation count and 0x6FC8 size, construct/initialize/destroy/free call counts, order and identities, context forwarding to construct, the +0x6EDC flag being set to 1 only after an initializer result of exactly 1, all other object bytes remaining untouched, no cleanup on allocation failure, no allocation before the gate, and the readiness global unchanged. It also performs 36 direct comparisons against original_decode_worker_create for the executable original branches (readiness zero and malloc failure, including non-null contexts), comparing the returned pointer, allocator/free/helper call counts, allocation size and readiness value.",
+  "known_limits": [
+    "The constructor 0x00589EC0 and destructor 0x0058A800 are not recovered here; the test supplies controlled implementations with the observed ECX/EDX ABI. Their real field initialization and cleanup side effects are not validated.",
+    "The accepted original cannot execute its success branch in this harness because 0x00589EC0 and 0x0058A800 are not part of the accepted reference set. Oracle comparisons therefore cover the readiness-gate and allocation-failure branches only; the success and post-initialization cleanup branches are validated against controlled dependencies, not against the original.",
+    "The initializer 0x0058EA20 always returned 1 in the inspected original path; the non-1 cleanup branch is retained because the original compares EAX with 1, but it is exercised only with controlled return values.",
+    "The owner/context type, the concrete decoder object fields and the names of the three helper routines remain unresolved; only the 0x6FC8 size, the +0x6EDC creation flag and the forwarded context are established by this routine.",
+    "malloc/free are the original CRT imports. The test's controlled allocator does not validate real CRT allocation, ownership, or failure semantics beyond returning a selected pointer or null.",
+    "The caller-pushed stack dword observed at both call sites is never read by the original and is not modeled as a formal parameter.",
+    "A non-null invalid context or object pointer can fault in construct/initialize/destroy; only null and valid test-owned pointers are exercised.",
+    "No concurrency, exception, SEH/unwind, or actual audio-decoding behavior is tested. No byte-matching or whole-executable claim is made."
+  ]
+}
