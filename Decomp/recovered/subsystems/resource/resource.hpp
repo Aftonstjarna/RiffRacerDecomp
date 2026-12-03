@@ -1,7 +1,11 @@
 #pragma once
 // Consolidated Tier-3 behavioral recovery for Riff Racer resource instance
 // destruction, pool/reference vector lifecycle, reference acquisition/release,
-// slot removal, and worker global record construction.
+// slot removal, worker global record construction, resource manager/pool
+// insertion & name lookup/normalization, resource base construction, flag
+// bitmap updates, indexed acquisition, and 24-byte record construction.
+//
+// Tier-3 classification: high_level_unmatched (0 matching-byte credit).
 #include "../common/types.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -12,12 +16,17 @@ namespace rr::recovered::resource {
 inline constexpr std::uint32_t kPrimaryDestructorVtable = 0x009fa558u;
 inline constexpr std::uint32_t kSecondaryDestructorVtable = 0x009fa50cu;
 inline constexpr std::uint32_t kSecondaryBaseVtable = 0x00ba20bcu;
+inline constexpr std::uint32_t kResourceBaseVirtualVtable = 0x009fa570u;
 inline constexpr std::uint32_t kMaxPoolRecords = 0x1fffffffu;
 inline constexpr std::uint32_t kMaxSlotRefs = 0x3fffffffu;
 inline constexpr const char* kVectorTooLongMessage = "vector<T> too long";
 inline constexpr std::uint32_t kWorkerGlobalRecordFormatVa = 0x00999914u;
 inline constexpr std::uint32_t kWorkerGlobalRecordArgVa = 0x00999fb4u;
 inline constexpr std::uint32_t kWorkerFlagExternalNotify = 0x00001000u;
+inline constexpr std::size_t kPoolArenaSize = 0x20000u;
+inline constexpr std::uint32_t kPoolArenaInitialHeader0 = 0x80000001u;
+inline constexpr std::uint32_t kPoolArenaInitialHeader8 = 0x4000bfffu;
+inline constexpr const char* kAnimationResourceName = "elAnimationResource";
 
 struct PoolRecord {
     std::int32_t name_offset = 0;
@@ -213,6 +222,179 @@ struct OwnerSlot58 {
 static_assert(offsetof(OwnerSlot58, slot_58) == 0x58,
               "OwnerSlot58 slot_58 offset mismatch");
 
+struct ResourceRecord24 {
+    std::uint32_t fields[6]{};
+};
+static_assert(sizeof(ResourceRecord24) == 24, "ResourceRecord24 size mismatch");
+
+struct ResourceIndex {
+    std::uint32_t unknown_00[13]{};
+    std::uint32_t* entries_begin = nullptr; // +0x34 in 32-bit layout
+    std::uint32_t* entries_end = nullptr;   // +0x38 in 32-bit layout
+    std::uint32_t unknown_3c = 0;           // +0x3c in 32-bit layout
+    std::uint32_t* counters = nullptr;      // +0x40 in 32-bit layout
+};
+
+struct Int16Vector {
+    std::int16_t* begin = nullptr;
+    std::int16_t* end = nullptr;
+    std::int16_t* capacity_end = nullptr;
+};
+
+struct ResourceManager {
+    Int16Vector handle_to_slot{};        // +0x00
+    Int16Vector slot_to_handle{};        // +0x0c
+    Int16Vector free_handles{};          // +0x18
+    PoolRecordVector records{};          // +0x24
+    std::uint16_t live_records = 0;      // +0x30
+    std::uint16_t max_records = 0;       // +0x32
+    std::uint16_t next_fresh_handle = 0; // +0x34
+    std::uint16_t unused_36 = 0;         // +0x36
+    InlineNarrowText name{};             // +0x38..+0x4f
+};
+
+struct ResourceManagerSingleton {
+    std::uint8_t initial_case_flag = 0;  // +0x00
+    std::uint8_t initial_slash_flag = 0; // +0x01
+    std::uint8_t initial_slash = 0;      // +0x02
+    std::uint8_t padding_03 = 0;         // +0x03
+    ResourceManager pool{};              // +0x04
+    std::uint8_t case_flag = 0;          // +0x54 in 32-bit layout
+    std::uint8_t slash_flag = 0;         // +0x55 in 32-bit layout
+    std::uint8_t slash = 0;              // +0x56 in 32-bit layout
+    std::uint8_t padding_57 = 0;         // +0x57 in 32-bit layout
+};
+
+struct ResourceBase {
+    const std::ptrdiff_t* vbtable = nullptr; // +0x00 (vbtable[1] offsets to VirtualRefBase)
+    std::uint32_t field_04 = 0;              // +0x04 in 32-bit layout
+    std::uint32_t field_08 = 0;              // +0x08 in 32-bit layout
+    ResourceBase* next = nullptr;            // +0x0c in 32-bit layout
+    std::uint32_t field_10 = 0;              // +0x10 in 32-bit layout
+    std::uint8_t active = 0;                 // +0x14 in 32-bit layout (flag)
+};
+
+struct ResourceBitmap {
+    std::uint32_t pool_base = 0;
+    std::uint32_t* words = nullptr;
+    std::uint32_t bit_count = 0;
+};
+
+struct ResourceIndexObject {
+    std::uint8_t unknown_00[8]{};     // +0x00..+0x07
+    std::int32_t index = -1;          // +0x08
+    std::uint8_t unknown_0c[0x1d]{};  // +0x0c..+0x28
+    std::uint8_t dirty = 0;           // +0x29
+};
+static_assert(offsetof(ResourceIndexObject, index) == 0x08,
+              "ResourceIndexObject index offset mismatch");
+static_assert(offsetof(ResourceIndexObject, dirty) == 0x29,
+              "ResourceIndexObject dirty offset mismatch");
+
+struct SlotRefHooks {
+    ResolveSlotBaseFn resolve_base = nullptr;
+    DestroyVirtualBaseFn destroy_base = nullptr;
+    void* user_data = nullptr;
+};
+
+using EnsureSlotVectorSpareFn = void (*)(SlotRefVector& vec, void* user_data);
+
+struct SlotRefAppendHooks {
+    EnsureSlotVectorSpareFn ensure_spare = nullptr;
+    ResolveSlotBaseFn resolve_base = nullptr;
+    void* user_data = nullptr;
+};
+
+using ResizeRecordVectorFn = void (*)(PoolRecordVector& vec,
+                                      std::int32_t new_size,
+                                      void* user_data);
+using ResizeInt16VectorFn = void (*)(Int16Vector& vec,
+                                     std::int32_t new_size,
+                                     std::int16_t fill_value,
+                                     void* user_data);
+using ReleasePoolSlotFn = void (*)(PoolRecord& slot, void* user_data);
+using AllocatePoolStringFn = void (*)(PoolRecord& slot,
+                                      const char* text,
+                                      void* user_data);
+using GetPoolArenaFn = const std::uint8_t* (*)(void* user_data);
+using BoundsFailureFn = void (*)(void* user_data);
+
+struct ResourceManagerInsertHooks {
+    ResizeRecordVectorFn resize_records = nullptr;
+    ResizeInt16VectorFn resize_int16 = nullptr;
+    ReleasePoolSlotFn release_pool_slot = nullptr;
+    AllocatePoolStringFn allocate_pool_string = nullptr;
+    GetPoolArenaFn get_arena = nullptr;
+    const std::uint8_t* arena_base = nullptr;
+    BoundsFailureFn bounds_failure = nullptr;
+    void* user_data = nullptr;
+};
+
+using GetResourceSingletonFn = ResourceManagerSingleton* (*)(void* user_data);
+
+struct ResourceNameHandleTextHooks {
+    GetResourceSingletonFn get_singleton = nullptr;
+    const std::uint8_t* arena_base = nullptr;
+    const char* empty_text = "";
+    void* user_data = nullptr;
+};
+
+using AllocateArenaFn = void* (*)(std::size_t bytes, void* user_data);
+using ZeroArenaFn = void (*)(void* destination, std::size_t bytes, void* user_data);
+using GetResourceManagerFn = ResourceManager* (*)(void* user_data);
+using InsertResourceRecordFn = std::int32_t (*)(ResourceManager& manager,
+                                                const PoolRecord* source,
+                                                void* user_data);
+
+struct ResourceNamePoolInsertHooks {
+    std::uint8_t** arena_slot = nullptr;
+    AllocateArenaFn allocate_arena = nullptr;
+    ZeroArenaFn zero_arena = nullptr;
+    AllocatePoolStringFn allocate_pool_string = nullptr;
+    GetResourceManagerFn get_manager = nullptr;
+    InsertResourceRecordFn insert_record = nullptr;
+    ReleasePoolSlotFn release_pool_slot = nullptr;
+    void* user_data = nullptr;
+};
+
+struct ResourceNameFindHooks {
+    AllocatePoolStringFn allocate_pool_string = nullptr;
+    ReleasePoolSlotFn release_pool_slot = nullptr;
+    GetResourceSingletonFn get_singleton = nullptr;
+    GetResourceSingletonFn get_current_singleton = nullptr;
+    GetPoolArenaFn get_arena = nullptr;
+    BoundsFailureFn bounds_failure = nullptr;
+    void* user_data = nullptr;
+};
+
+using RemoveManagerHandleFn = void (*)(ResourceManager& pool,
+                                       std::int32_t handle,
+                                       void* user_data);
+
+struct ResourceIndexAssignHooks {
+    GetResourceSingletonFn get_singleton = nullptr;
+    RemoveManagerHandleFn remove_handle = nullptr;
+    void* user_data = nullptr;
+};
+
+using AssignNarrowRangeFn = void (*)(InlineNarrowText& dst,
+                                     const char* src,
+                                     std::uint32_t length,
+                                     void* user_data);
+using AllocateSingletonFn = ResourceManagerSingleton* (*)(std::size_t bytes,
+                                                          void* user_data);
+using ConstructResourceManagerFn = void (*)(ResourceManager& manager,
+                                            const char* name,
+                                            void* user_data);
+
+struct ResourceNameNormalizeHooks {
+    AssignNarrowRangeFn assign_range = nullptr;
+    AllocateSingletonFn allocate_singleton = nullptr;
+    ConstructResourceManagerFn construct_manager = nullptr;
+    ResourceManagerSingleton** singleton_slot = nullptr;
+    void* user_data = nullptr;
+};
+
 /// Non-deleting destructor body (original VA 0x4533a0): updates vtable
 /// identities, decrements pooled handle reference count on nonnegative slot,
 /// and invokes handle removal on zero count.
@@ -280,5 +462,100 @@ SlotRefObject** acquire_owner_handle5c(const OwnerHandle5c& owner, SlotRefObject
 /// Copies owner.slot_58 into *out before vbtable lookup and ref-count
 /// increment, returning out (original VA 0x48fc70, RVA 0x8fc70).
 SlotRefObject** acquire_owner_slot58(const OwnerSlot58& owner, SlotRefObject** out);
+
+/// Initializes a 24-byte ResourceRecord24 to {0, 0, 0, 0xffffffff, 0, 0}
+/// and returns &record (original VA 0x5436c0, RVA 0x1436c0).
+ResourceRecord24* construct_record24(ResourceRecord24& record);
+
+/// Acquires an indexed 32-bit resource entry using SAR-by-2 unsigned span
+/// checking, increments counters[index], and returns entries_begin[index]
+/// after reloading entries_begin (original VA 0x511e90).
+std::uint32_t acquire_indexed_resource(ResourceIndex& table, std::uint32_t index);
+
+/// Inserts a resource record into manager (original VA 0x41bf60): increments
+/// live_records/max_records, grows records and slot_to_handle when needed,
+/// copies pooled string when source != destination, pops free_handles or
+/// allocates next_fresh_handle, updates both maps, and returns handle.
+std::int32_t insert_resource_manager_record(ResourceManager& manager,
+                                            const PoolRecord* source,
+                                            const ResourceManagerInsertHooks& hooks);
+
+/// Resolves a resource name handle to its pooled text (original VA 0x418540):
+/// negative handles return hooks.empty_text without invoking hooks.get_singleton;
+/// nonnegative handles map handle -> entry -> arena + 4 + name_offset.
+const char* get_resource_name_handle_text(std::int32_t handle,
+                                          const ResourceNameHandleTextHooks& hooks);
+
+/// Stores value into object.active (+0x14) and sets or clears the odd bit
+/// ((address - pool_base) >> 5) * 2 + 1 in bitmap when in range (original VA 0x41f500).
+void update_resource_flag_bitmap(ResourceBase& object,
+                                 std::uint8_t value,
+                                 const ResourceBitmap& bitmap);
+
+/// Replaces owner.handle_5c (+0x5c) with incoming, releasing the previous
+/// reference before retaining incoming, and always consumes the incoming
+/// reference when non-null (original VA 0x43f1b0).
+void assign_consume_owner_handle5c(OwnerHandle5c& owner,
+                                   SlotRefObject* incoming,
+                                   const SlotRefHooks& hooks = {});
+
+/// Lazily initializes the 0x20000-byte pooled string arena if null, allocates
+/// a temporary pooled name for model resources, inserts into manager, and
+/// releases the temporary slot (original VA 0x41a790, RVA 0x1a790).
+std::int32_t insert_model_resource_name(const char* name,
+                                        const ResourceNamePoolInsertHooks& hooks);
+
+/// Initializes a ResourceBase object (original VA 0x453430): sets the virtual
+/// base vtable via vbtable[1] to kResourceBaseVirtualVtable, clears fields,
+/// sets active = 1, and marks both even and odd pool bitmap bits when in range.
+ResourceBase* construct_resource_base(ResourceBase& object,
+                                      std::uint32_t unused,
+                                      const ResourceBitmap& bitmap);
+
+/// Appends a reference slot to vec (original VA 0x442880): preserves internal
+/// source index before spare growth, writes *vec.end and retains non-null
+/// object via vbtable[1], and advances vec.end even if null.
+void append_reference_slot(SlotRefVector& vec,
+                           SlotRefObject* const* source,
+                           const SlotRefAppendHooks& hooks = {});
+
+/// Scans the worker model-resource singleton table case-sensitively for name
+/// using a temporary pooled slot and returns the matched handle or -1
+/// (original VA 0x41a600, RVA 0x1a600).
+std::int32_t find_worker_resource_name(const char* name,
+                                       const ResourceNameFindHooks& hooks);
+
+/// Assigns *source into object.index (+0x08) with mapped reference-count
+/// release/removal on old >= 0, retention on next >= 0, and always sets
+/// object.dirty (+0x29) = 1 (original VA 0x43f070).
+void assign_resource_index(ResourceIndexObject& object,
+                           const std::int32_t* source,
+                           std::uint32_t unused,
+                           const ResourceIndexAssignHooks& hooks);
+
+/// Lazily initializes the 0x20000-byte pooled string arena if null, allocates
+/// a temporary pooled name for animation resources, inserts into manager, and
+/// releases the temporary slot (original VA 0x41ab30, RVA 0x1ab30).
+std::int32_t insert_animation_resource_key(const char* name,
+                                           const ResourceNamePoolInsertHooks& hooks);
+
+/// Initializes output as an empty InlineNarrowText, assigns input, lazily
+/// creates the animation-resource singleton on non-empty input, and normalizes
+/// ASCII uppercase and backslashes according to manager flags (original VA 0x41abf0).
+InlineNarrowText* normalize_resource_name(InlineNarrowText& output,
+                                          const char* input,
+                                          const ResourceNameNormalizeHooks& hooks = {});
+
+/// Scans the animation-resource singleton table case-sensitively for name
+/// using a temporary pooled slot and returns the matched handle or -1
+/// (original VA 0x41a9a0).
+std::int32_t find_animation_resource_name(const char* name,
+                                          const ResourceNameFindHooks& hooks);
+
+/// Scans the resource-name singleton table case-sensitively for name using an
+/// RAII-guarded temporary pooled slot and returns the matched handle or -1
+/// (original VA 0x419ec0).
+std::int32_t lookup_resource_name(const char* name,
+                                  const ResourceNameFindHooks& hooks);
 
 } // namespace rr::recovered::resource

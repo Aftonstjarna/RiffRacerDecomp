@@ -611,6 +611,831 @@ void test_acquire_owner_slots() {
     assert(out == &no_vbtable);
 }
 
+void test_construct_record24() {
+    ResourceRecord24 rec{};
+    const std::uint32_t patterns[4] = {0u, 0xffffffffu, 0x80000000u, 0xa5a55a5au};
+    for (std::uint32_t pat : patterns) {
+        for (std::uint32_t& f : rec.fields) {
+            f = pat;
+        }
+        ResourceRecord24* const ret = construct_record24(rec);
+        assert(ret == &rec);
+        assert(rec.fields[0] == 0u);
+        assert(rec.fields[1] == 0u);
+        assert(rec.fields[2] == 0u);
+        assert(rec.fields[3] == 0xffffffffu);
+        assert(rec.fields[4] == 0u);
+        assert(rec.fields[5] == 0u);
+    }
+    // Idempotence on repeated call.
+    assert(construct_record24(rec) == &rec);
+    assert(rec.fields[3] == 0xffffffffu);
+}
+
+void test_acquire_indexed_resource() {
+    // 1. Empty and null span reject index 0.
+    ResourceIndex empty{};
+    assert(acquire_indexed_resource(empty, 0u) == 0u);
+
+    std::uint32_t entries[4] = {0x11u, 0u, 0x33u, 0x44u};
+    std::uint32_t counters[4] = {10u, 0xffffffffu, 5u, 0x7fffffffu};
+
+    // Short span (< 4 bytes) rejects index 0.
+    empty.entries_begin = entries;
+    empty.entries_end = reinterpret_cast<std::uint32_t*>(
+        reinterpret_cast<std::uint8_t*>(entries) + 3u);
+    empty.counters = counters;
+    assert(acquire_indexed_resource(empty, 0u) == 0u);
+    assert(counters[0] == 10u);
+
+    // 2. Unaligned 11-byte span exposes 2 entries; index 2 and 0xffffffff rejected.
+    ResourceIndex idx{};
+    idx.entries_begin = entries;
+    idx.entries_end = reinterpret_cast<std::uint32_t*>(
+        reinterpret_cast<std::uint8_t*>(entries) + 11u);
+    idx.counters = counters;
+    assert(acquire_indexed_resource(idx, 2u) == 0u);
+    assert(acquire_indexed_resource(idx, 0xffffffffu) == 0u);
+    assert(counters[2] == 5u);
+
+    // Valid index 0 increments counter and returns entry; index 1 wraps counter 0xffffffff -> 0 and returns 0.
+    assert(acquire_indexed_resource(idx, 0u) == 0x11u);
+    assert(counters[0] == 11u);
+    assert(acquire_indexed_resource(idx, 1u) == 0u);
+    assert(counters[1] == 0u);
+
+    // 3. Full 4-entry span with signed counter wrap 0x7fffffff -> 0x80000000.
+    idx.entries_end = entries + 4;
+    assert(acquire_indexed_resource(idx, 3u) == 0x44u);
+    assert(counters[3] == 0x80000000u);
+    assert(acquire_indexed_resource(idx, 4u) == 0u);
+
+    // 4. Reversed span (SAR-by-2 sign extends): index 0xffffffffu >= 0xffffffffu rejected.
+    ResourceIndex rev{};
+    rev.entries_begin = entries + 1;
+    rev.entries_end = entries;
+    rev.counters = counters;
+    assert(acquire_indexed_resource(rev, 0xffffffffu) == 0u);
+
+    // 5. Counters aliasing entries: reload observes incremented value.
+    std::uint32_t aliased[2] = {0x100u, 0x200u};
+    ResourceIndex alias_idx{};
+    alias_idx.entries_begin = aliased;
+    alias_idx.entries_end = aliased + 2;
+    alias_idx.counters = aliased;
+    assert(acquire_indexed_resource(alias_idx, 1u) == 0x201u);
+    assert(aliased[1] == 0x201u);
+}
+
+struct ManagerTestEnv {
+    std::vector<std::int16_t> handle_to_slot_buf;
+    std::vector<std::int16_t> slot_to_handle_buf;
+    std::vector<std::int16_t> free_handles_buf;
+    std::vector<PoolRecord> records_buf;
+    std::vector<std::uint8_t> arena;
+    std::vector<std::string> events;
+    bool allow_resize = true;
+    int bounds_failures = 0;
+
+    std::uint32_t append_arena_string(const char* text) {
+        if (arena.size() < 4u) {
+            arena.assign(4u, 0u);
+        }
+        const std::uint32_t offset = static_cast<std::uint32_t>(arena.size() - 4u);
+        const std::size_t len = std::strlen(text) + 1u;
+        arena.insert(arena.end(), text, text + len);
+        return offset;
+    }
+};
+
+void sync_int16_vec(Int16Vector& vec, std::vector<std::int16_t>& buf, std::size_t count) {
+    vec.begin = buf.data();
+    vec.end = buf.data() + count;
+    vec.capacity_end = buf.data() + buf.size();
+}
+
+void sync_record_vec(PoolRecordVector& vec, std::vector<PoolRecord>& buf, std::size_t count) {
+    vec.begin = buf.data();
+    vec.end = buf.data() + count;
+    vec.capacity_end = buf.data() + buf.size();
+}
+
+void test_insert_resource_manager_record() {
+    ManagerTestEnv env{};
+    env.arena.assign(4u, 0u);
+    const std::uint32_t off_alpha = env.append_arena_string("alpha");
+    const std::uint32_t off_beta = env.append_arena_string("beta");
+
+    ResourceManager mgr{};
+    ResourceManagerInsertHooks hooks{};
+    hooks.resize_records = [](PoolRecordVector& vec, std::int32_t new_size, void* user_data) {
+        auto* e = static_cast<ManagerTestEnv*>(user_data);
+        e->events.push_back("resize_records:" + std::to_string(new_size));
+        if (!e->allow_resize) {
+            return;
+        }
+        e->records_buf.resize(static_cast<std::size_t>(new_size));
+        sync_record_vec(vec, e->records_buf, static_cast<std::size_t>(new_size));
+    };
+    hooks.resize_int16 = [](Int16Vector& vec,
+                            std::int32_t new_size,
+                            std::int16_t fill_value,
+                            void* user_data) {
+        auto* e = static_cast<ManagerTestEnv*>(user_data);
+        e->events.push_back("resize_int16:" + std::to_string(new_size));
+        if (!e->allow_resize) {
+            return;
+        }
+        auto* target = static_cast<std::vector<std::int16_t>*>(nullptr);
+        if (vec.begin == e->handle_to_slot_buf.data()) {
+            target = &e->handle_to_slot_buf;
+        } else {
+            target = &e->slot_to_handle_buf;
+        }
+        target->resize(static_cast<std::size_t>(new_size), fill_value);
+        sync_int16_vec(vec, *target, static_cast<std::size_t>(new_size));
+    };
+    hooks.release_pool_slot = [](PoolRecord& slot, void* user_data) {
+        auto* e = static_cast<ManagerTestEnv*>(user_data);
+        e->events.push_back("release:" + std::to_string(slot.name_offset));
+        slot.name_offset = 0;
+    };
+    hooks.allocate_pool_string = [](PoolRecord& slot, const char* text, void* user_data) {
+        auto* e = static_cast<ManagerTestEnv*>(user_data);
+        e->events.push_back(std::string("alloc:") + text);
+        slot.name_offset = static_cast<std::int32_t>(e->append_arena_string(text));
+    };
+    hooks.get_arena = [](void* user_data) -> const std::uint8_t* {
+        return static_cast<ManagerTestEnv*>(user_data)->arena.data();
+    };
+    hooks.bounds_failure = [](void* user_data) {
+        ++static_cast<ManagerTestEnv*>(user_data)->bounds_failures;
+    };
+    hooks.user_data = &env;
+
+    // Give each vector distinct backing so pointer disambiguation is unambiguous.
+    env.handle_to_slot_buf.assign(1, -1);
+    env.slot_to_handle_buf.assign(1, -1);
+    env.records_buf.resize(1);
+    sync_int16_vec(mgr.handle_to_slot, env.handle_to_slot_buf, 0u);
+    sync_int16_vec(mgr.slot_to_handle, env.slot_to_handle_buf, 0u);
+    sync_record_vec(mgr.records, env.records_buf, 0u);
+
+    // 1. Insert slot 0 with growth (round_up(0+8, 8) = 8) and copy from external source.
+    PoolRecord src_alpha{static_cast<std::int32_t>(off_alpha), 3u};
+    const std::int32_t h0 = insert_resource_manager_record(mgr, &src_alpha, hooks);
+    assert(h0 == 0);
+    assert(mgr.live_records == 1u && mgr.max_records == 1u && mgr.next_fresh_handle == 1u);
+    assert(env.records_buf.size() == 8u && env.slot_to_handle_buf.size() == 8u &&
+           env.handle_to_slot_buf.size() == 8u);
+    assert(env.handle_to_slot_buf[0] == 0 && env.slot_to_handle_buf[0] == 0);
+    assert(env.slot_to_handle_buf[1] == -1 && env.handle_to_slot_buf[1] == -1);
+    assert(env.records_buf[0].references == 3u);
+    assert(std::strcmp(reinterpret_cast<const char*>(env.arena.data() + 4u +
+                                                  env.records_buf[0].name_offset),
+                       "alpha") == 0);
+    assert(env.events == (std::vector<std::string>{
+                             "resize_records:8", "resize_int16:8", "alloc:alpha", "resize_int16:8"}));
+
+    // 2. Insert slot 1 with non-zero pre-existing destination name_offset: releases old before alloc.
+    env.events.clear();
+    env.records_buf[1].name_offset = 999;
+    PoolRecord src_beta{static_cast<std::int32_t>(off_beta), 5u};
+    const std::int32_t h1 = insert_resource_manager_record(mgr, &src_beta, hooks);
+    assert(h1 == 1);
+    assert(mgr.live_records == 2u && mgr.max_records == 2u && mgr.next_fresh_handle == 2u);
+    assert(env.events == (std::vector<std::string>{"release:999", "alloc:beta"}));
+    assert(env.handle_to_slot_buf[1] == 1 && env.slot_to_handle_buf[1] == 1);
+
+    // 3. Free-handle stack pop bypasses next_fresh_handle and source == destination skips copy/release.
+    env.events.clear();
+    env.free_handles_buf = {7};
+    sync_int16_vec(mgr.free_handles, env.free_handles_buf, 1u);
+    env.records_buf[2].name_offset = 777;
+    PoolRecord* const dest2 = &mgr.records.begin[2];
+    dest2->references = 9u;
+    const std::int32_t h2 = insert_resource_manager_record(mgr, dest2, hooks);
+    assert(h2 == 7);
+    assert(mgr.live_records == 3u && mgr.max_records == 3u && mgr.next_fresh_handle == 2u);
+    assert(mgr.free_handles.end == mgr.free_handles.begin);
+    assert(env.records_buf[2].name_offset == 777 && env.records_buf[2].references == 9u);
+    assert(env.handle_to_slot_buf[7] == 2 && env.slot_to_handle_buf[2] == 7);
+    assert(env.events.empty());
+
+    // 4. Signed 16-bit high-water mark boundary: 0x7fff -> 0x8000 does not raise max_records.
+    mgr.live_records = 0x7fffu;
+    mgr.max_records = 0x7fffu;
+    env.records_buf.resize(0x8001u);
+    env.slot_to_handle_buf.resize(0x8001u, -1);
+    env.handle_to_slot_buf.resize(8u, -1);
+    sync_record_vec(mgr.records, env.records_buf, 0x8000u);
+    sync_int16_vec(mgr.slot_to_handle, env.slot_to_handle_buf, 0x8000u);
+    sync_int16_vec(mgr.handle_to_slot, env.handle_to_slot_buf, 8u);
+    PoolRecord* const dest_max = &mgr.records.begin[0x7fff];
+    dest_max->references = 1u;
+    const std::int32_t h_max = insert_resource_manager_record(mgr, dest_max, hooks);
+    assert(h_max == 2);
+    assert(mgr.live_records == 0x8000u);
+    assert(mgr.max_records == 0x7fffu);
+
+    // 5. Bounds failure hook invoked when resize fails to provide slot.
+    env.allow_resize = false;
+    mgr.live_records = 0x8000u;
+    assert(insert_resource_manager_record(mgr, &src_alpha, hooks) == -1);
+    assert(env.bounds_failures == 1);
+}
+
+void test_get_resource_name_handle_text() {
+    struct TextEnv {
+        ResourceManagerSingleton singleton{};
+        std::vector<std::uint8_t> arena;
+        int get_calls = 0;
+    } env{};
+
+    env.arena.assign(4u, 0u);
+    const std::string s0 = "first";
+    const std::string s1 = "second";
+    const std::uint32_t off0 = static_cast<std::uint32_t>(env.arena.size() - 4u);
+    env.arena.insert(env.arena.end(), s0.c_str(), s0.c_str() + s0.size() + 1u);
+    const std::uint32_t off1 = static_cast<std::uint32_t>(env.arena.size() - 4u);
+    env.arena.insert(env.arena.end(), s1.c_str(), s1.c_str() + s1.size() + 1u);
+
+    // Include negative signed int16 remapping index (-1) pointing before records_storage[1].
+    PoolRecord records_storage[2] = {
+        {static_cast<std::int32_t>(off1), 1u},
+        {static_cast<std::int32_t>(off0), 2u},
+    };
+    std::int16_t handle_map[3] = {0, -1, 1};
+    env.singleton.pool.handle_to_slot.begin = handle_map;
+    env.singleton.pool.records.begin = &records_storage[1];
+
+    const char* const empty_literal = "<empty>";
+    ResourceNameHandleTextHooks hooks{
+        [](void* user_data) -> ResourceManagerSingleton* {
+            auto* e = static_cast<TextEnv*>(user_data);
+            ++e->get_calls;
+            return &e->singleton;
+        },
+        env.arena.data(),
+        empty_literal,
+        &env,
+    };
+
+    assert(get_resource_name_handle_text(-1, hooks) == empty_literal);
+    assert(get_resource_name_handle_text(-2, hooks) == empty_literal);
+    assert(get_resource_name_handle_text(INT32_MIN, hooks) == empty_literal);
+    assert(env.get_calls == 0);
+
+    assert(std::strcmp(get_resource_name_handle_text(0, hooks), "first") == 0);
+    assert(std::strcmp(get_resource_name_handle_text(1, hooks), "second") == 0);
+    assert(env.get_calls == 2);
+}
+
+void test_resource_base_and_flag_bitmap() {
+    struct DerivedBase {
+        ResourceBase base{};
+        std::uint32_t guard = 0x12345678u;
+        VirtualRefBase vbase{};
+    };
+
+    const std::ptrdiff_t vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(DerivedBase, vbase)),
+    };
+
+    alignas(32) std::uint8_t pool_mem[128]{};
+    auto* const d0 = reinterpret_cast<DerivedBase*>(pool_mem);
+    auto* const d1 = reinterpret_cast<DerivedBase*>(pool_mem + 64u);
+    d0->base.vbtable = vbtable;
+    d0->base.field_04 = 1u;
+    d0->base.field_08 = 2u;
+    d0->base.next = &d1->base;
+    d0->base.field_10 = 3u;
+    d0->base.active = 0u;
+    d0->guard = 0x12345678u;
+
+    d1->base.vbtable = vbtable;
+    d1->base.active = 0u;
+
+    std::uint32_t words[2] = {0u, 0u};
+    ResourceBitmap bitmap{
+        static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(pool_mem)),
+        words,
+        6u,
+    };
+
+    // 1. Construct d0 (even=0, odd=1) and verify fields, virtual base vtable, and bits 0..1.
+    assert(construct_resource_base(d0->base, 0xdeadbeefu, bitmap) == &d0->base);
+    assert(d0->vbase.vtable_address == kResourceBaseVirtualVtable);
+    assert(d0->base.field_04 == 0u && d0->base.field_08 == 0u && d0->base.next == nullptr &&
+           d0->base.field_10 == 0u && d0->base.active == 1u);
+    assert(d0->guard == 0x12345678u);
+    assert(words[0] == 0x00000003u);
+
+    // 2. Construct d1 (offset 64 -> even=4, odd=5) with bit_count == 5 (even=4 set, odd=5 out of range).
+    bitmap.bit_count = 5u;
+    assert(construct_resource_base(d1->base, 0u, bitmap) == &d1->base);
+    assert(words[0] == 0x00000013u);
+
+    // 3. update_resource_flag_bitmap clears odd bit 1 on 0, sets on 0x80, ignores out-of-range bit 5.
+    bitmap.bit_count = 6u;
+    update_resource_flag_bitmap(d0->base, 0u, bitmap);
+    assert(d0->base.active == 0u);
+    assert(words[0] == 0x00000011u); // bit 0 and bit 4 remain set
+
+    update_resource_flag_bitmap(d0->base, 0x80u, bitmap);
+    assert(d0->base.active == 0x80u);
+    assert(words[0] == 0x00000013u);
+
+    bitmap.bit_count = 5u;
+    update_resource_flag_bitmap(d1->base, 1u, bitmap);
+    assert(d1->base.active == 1u);
+    assert(words[0] == 0x00000013u);
+
+    // 4. Wrapped 32-bit pool_base > &object produces huge bit index and does not write bitmap.
+    ResourceBitmap wrapped_bitmap{
+        static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&d0->base)) + 32u,
+        words,
+        64u,
+    };
+    update_resource_flag_bitmap(d0->base, 0u, wrapped_bitmap);
+    assert(words[0] == 0x00000013u);
+}
+
+void test_assign_consume_owner_handle5c() {
+    struct AssignEnv {
+        std::vector<std::pair<VirtualRefBase*, SlotRefObject*>> destroyed;
+        OwnerHandle5c* owner = nullptr;
+    } env{};
+
+    const std::ptrdiff_t vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(TestSlotTarget, base)),
+    };
+
+    TestSlotTarget a{}, b{};
+    init_slot_target(a, 1u, 1u, vbtable);
+    init_slot_target(b, 2u, 2u, vbtable);
+
+    OwnerHandle5c owner{};
+    env.owner = &owner;
+    SlotRefHooks hooks{
+        nullptr,
+        [](VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+            assert(flags == 1u);
+            auto* e = static_cast<AssignEnv*>(user_data);
+            e->destroyed.emplace_back(base, e->owner->handle_5c);
+        },
+        &env,
+    };
+
+    // 1. null -> null
+    assign_consume_owner_handle5c(owner, nullptr, hooks);
+    assert(owner.handle_5c == nullptr && env.destroyed.empty());
+
+    // 2. null -> A (A starts at ref 1: retain -> 2, consume -> 1)
+    assign_consume_owner_handle5c(owner, &a.header, hooks);
+    assert(owner.handle_5c == &a.header && a.base.ref_count == 1u && env.destroyed.empty());
+
+    // 3. A -> B (A destroyed while owner.handle_5c == &a.header; B ref 2 -> 3 -> 2)
+    assign_consume_owner_handle5c(owner, &b.header, hooks);
+    assert(owner.handle_5c == &b.header);
+    assert(a.base.ref_count == 0u && b.base.ref_count == 2u);
+    assert(env.destroyed.size() == 1u && env.destroyed[0].first == &a.base &&
+           env.destroyed[0].second == &a.header);
+
+    // 4. Self-assignment B -> B consumes incoming (ref 2 -> 1)
+    env.destroyed.clear();
+    assign_consume_owner_handle5c(owner, &b.header, hooks);
+    assert(owner.handle_5c == &b.header && b.base.ref_count == 1u && env.destroyed.empty());
+
+    // 5. B -> null destroys B (ref 1 -> 0) and clears slot.
+    assign_consume_owner_handle5c(owner, nullptr, hooks);
+    assert(owner.handle_5c == nullptr && b.base.ref_count == 0u);
+    assert(env.destroyed.size() == 1u && env.destroyed[0].first == &b.base &&
+           env.destroyed[0].second == &b.header);
+}
+
+void test_insert_model_and_animation_name() {
+    struct PoolInsertEnv {
+        std::uint8_t* arena = nullptr;
+        std::vector<std::uint8_t> backing;
+        ResourceManager manager{};
+        std::vector<std::string> order;
+        std::size_t allocated_bytes = 0;
+        std::size_t zeroed_bytes = 0;
+        std::string last_name;
+        std::int32_t next_handle = 11;
+    } env{};
+
+    ResourceNamePoolInsertHooks hooks{
+        &env.arena,
+        [](std::size_t bytes, void* user_data) -> void* {
+            auto* e = static_cast<PoolInsertEnv*>(user_data);
+            e->order.push_back("allocate");
+            e->allocated_bytes = bytes;
+            e->backing.assign(bytes, 0xa5u);
+            return e->backing.data();
+        },
+        [](void* dst, std::size_t bytes, void* user_data) {
+            auto* e = static_cast<PoolInsertEnv*>(user_data);
+            e->order.push_back("zero");
+            e->zeroed_bytes = bytes;
+            std::memset(dst, 0, bytes);
+        },
+        [](PoolRecord& slot, const char* text, void* user_data) {
+            auto* e = static_cast<PoolInsertEnv*>(user_data);
+            assert(slot.name_offset == 0 && slot.references == 0u);
+            e->order.push_back("make");
+            e->last_name = text;
+            slot.name_offset = 16;
+            slot.references = 1u;
+        },
+        [](void* user_data) -> ResourceManager* {
+            auto* e = static_cast<PoolInsertEnv*>(user_data);
+            e->order.push_back("get_manager");
+            return &e->manager;
+        },
+        [](ResourceManager& mgr, const PoolRecord* src, void* user_data) -> std::int32_t {
+            auto* e = static_cast<PoolInsertEnv*>(user_data);
+            assert(&mgr == &e->manager);
+            assert(src->name_offset == 16 && src->references == 1u);
+            e->order.push_back("insert");
+            return e->next_handle++;
+        },
+        [](PoolRecord& slot, void* user_data) {
+            auto* e = static_cast<PoolInsertEnv*>(user_data);
+            e->order.push_back("release");
+            slot.name_offset = 0;
+            slot.references = 0u;
+        },
+        &env,
+    };
+
+    // 1. Lazy arena init for model resource name.
+    assert(insert_model_resource_name("hero.mdl", hooks) == 11);
+    assert(env.arena == env.backing.data());
+    assert(env.allocated_bytes == kPoolArenaSize && env.zeroed_bytes == kPoolArenaSize);
+    std::uint32_t h0 = 0u;
+    std::uint32_t h8 = 0u;
+    std::memcpy(&h0, env.arena, 4u);
+    std::memcpy(&h8, env.arena + 8u, 4u);
+    assert(h0 == kPoolArenaInitialHeader0 && h8 == kPoolArenaInitialHeader8);
+    assert(env.arena[4] == 0u && env.arena[12] == 0u);
+    assert(env.last_name == "hero.mdl");
+    assert(env.order == (std::vector<std::string>{
+                             "allocate", "zero", "make", "get_manager", "insert", "release"}));
+
+    // 2. Preinitialized arena skips allocate/zero for animation key.
+    env.order.clear();
+    assert(insert_animation_resource_key("run.anim", hooks) == 12);
+    assert(env.last_name == "run.anim");
+    assert(env.order == (std::vector<std::string>{"make", "get_manager", "insert", "release"}));
+}
+
+void test_append_reference_slot() {
+    struct AppendEnv {
+        std::vector<SlotRefObject*> backing;
+        int spare_calls = 0;
+    } env{};
+
+    const std::ptrdiff_t vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(TestSlotTarget, base)),
+    };
+
+    TestSlotTarget t0{}, t1{};
+    init_slot_target(t0, 1u, 1u, vbtable);
+    init_slot_target(t1, 2u, 2u, vbtable);
+
+    SlotRefAppendHooks hooks{
+        [](SlotRefVector& vec, void* user_data) {
+            auto* e = static_cast<AppendEnv*>(user_data);
+            ++e->spare_calls;
+            const std::size_t size = static_cast<std::size_t>(vec.end - vec.begin);
+            std::size_t new_cap = size == 0u ? 2u : size * 2u;
+            std::vector<SlotRefObject*> next(new_cap, nullptr);
+            for (std::size_t i = 0; i < size; ++i) {
+                next[i] = vec.begin[i];
+            }
+            e->backing = std::move(next);
+            vec.begin = e->backing.data();
+            vec.end = e->backing.data() + size;
+            vec.capacity_end = e->backing.data() + new_cap;
+        },
+        nullptr,
+        &env,
+    };
+
+    // 1. Empty vector grows and appends external non-null and null slots.
+    SlotRefVector vec{};
+    SlotRefObject* src0 = &t0.header;
+    append_reference_slot(vec, &src0, hooks);
+    assert(env.spare_calls == 1);
+    assert(vec.end - vec.begin == 1);
+    assert(vec.begin[0] == &t0.header && t0.base.ref_count == 2u);
+
+    SlotRefObject* null_src = nullptr;
+    append_reference_slot(vec, &null_src, hooks);
+    assert(env.spare_calls == 1);
+    assert(vec.end - vec.begin == 2 && vec.begin[1] == nullptr);
+
+    // 2. Internal source at vec.begin[0] across reallocation.
+    SlotRefObject** const old_internal = &vec.begin[0];
+    append_reference_slot(vec, old_internal, hooks);
+    assert(env.spare_calls == 2);
+    assert(vec.end - vec.begin == 3);
+    assert(vec.begin[2] == &t0.header && t0.base.ref_count == 3u);
+
+    // 3. External source pointing at vec.end is NOT internal; reads *vec.end before overwriting.
+    *vec.end = &t1.header;
+    append_reference_slot(vec, vec.end, hooks);
+    assert(vec.end - vec.begin == 4);
+    assert(vec.begin[3] == &t1.header && t1.base.ref_count == 3u);
+
+    // 4. Synthetic null destination with non-null capacity_end advances without reading source.
+    SlotRefVector null_dest{nullptr, nullptr, vec.capacity_end};
+    append_reference_slot(null_dest, nullptr, hooks);
+    assert(reinterpret_cast<std::uintptr_t>(null_dest.end) == sizeof(SlotRefObject*));
+}
+
+void test_find_and_lookup_resource_name() {
+    struct FindEnv {
+        ResourceManagerSingleton singleton{};
+        std::vector<std::uint8_t> arena;
+        std::vector<PoolRecord> records;
+        std::vector<std::int16_t> handles;
+        bool current_is_null = false;
+        int get_singleton_calls = 0;
+        int get_arena_calls = 0;
+        int make_calls = 0;
+        int release_calls = 0;
+        int bounds_calls = 0;
+        bool throw_on_bounds = false;
+    } env{};
+
+    auto add_entry = [&](const char* str, std::int16_t handle) {
+        if (env.arena.size() < 4u) {
+            env.arena.assign(4u, 0u);
+        }
+        const std::uint32_t off = static_cast<std::uint32_t>(env.arena.size() - 4u);
+        env.arena.insert(env.arena.end(), str, str + std::strlen(str) + 1u);
+        env.records.push_back({static_cast<std::int32_t>(off), 1u});
+        env.handles.push_back(handle);
+    };
+
+    add_entry("", -32768);
+    add_entry("Alpha", -1);
+    add_entry("alpha", 42);
+    add_entry("ab", 10);
+    add_entry("abc", 11);
+    add_entry("alpha", 99); // duplicate should return first match 42
+    const char high_bytes[] = {'h', static_cast<char>(0x80), static_cast<char>(0xff), '\0'};
+    add_entry(high_bytes, 32767);
+
+    auto sync_mgr = [&]() {
+        env.singleton.pool.records.begin = env.records.data();
+        env.singleton.pool.records.end = env.records.data() + env.records.size();
+        env.singleton.pool.records.capacity_end = env.singleton.pool.records.end;
+        env.singleton.pool.slot_to_handle.begin = env.handles.data();
+        env.singleton.pool.live_records = static_cast<std::uint16_t>(env.records.size());
+    };
+    sync_mgr();
+
+    ResourceNameFindHooks hooks{};
+    hooks.allocate_pool_string = [](PoolRecord& slot, const char* name, void* user_data) {
+        auto* e = static_cast<FindEnv*>(user_data);
+        ++e->make_calls;
+        const std::uint32_t off = static_cast<std::uint32_t>(e->arena.size() - 4u);
+        e->arena.insert(e->arena.end(), name, name + std::strlen(name) + 1u);
+        slot.name_offset = static_cast<std::int32_t>(off);
+        slot.references = 0xdeadbeefu;
+    };
+    hooks.release_pool_slot = [](PoolRecord& slot, void* user_data) {
+        auto* e = static_cast<FindEnv*>(user_data);
+        ++e->release_calls;
+        slot.name_offset = 0;
+        slot.references = 0u;
+    };
+    hooks.get_singleton = [](void* user_data) -> ResourceManagerSingleton* {
+        auto* e = static_cast<FindEnv*>(user_data);
+        ++e->get_singleton_calls;
+        return &e->singleton;
+    };
+    hooks.get_current_singleton = [](void* user_data) -> ResourceManagerSingleton* {
+        auto* e = static_cast<FindEnv*>(user_data);
+        return e->current_is_null ? nullptr : &e->singleton;
+    };
+    hooks.get_arena = [](void* user_data) -> const std::uint8_t* {
+        auto* e = static_cast<FindEnv*>(user_data);
+        ++e->get_arena_calls;
+        return e->arena.data();
+    };
+    hooks.bounds_failure = [](void* user_data) {
+        auto* e = static_cast<FindEnv*>(user_data);
+        ++e->bounds_calls;
+        if (e->throw_on_bounds) {
+            throw 99;
+        }
+    };
+    hooks.user_data = &env;
+
+    // 1. Matches, case sensitivity, prefix, duplicates, high-bit bytes, and misses across all 3 functions.
+    assert(find_worker_resource_name("", hooks) == -32768);
+    assert(find_animation_resource_name("Alpha", hooks) == -1);
+    assert(lookup_resource_name("alpha", hooks) == 42);
+    assert(find_worker_resource_name("ab", hooks) == 10);
+    assert(find_animation_resource_name("abc", hooks) == 11);
+    assert(lookup_resource_name(high_bytes, hooks) == 32767);
+    assert(find_worker_resource_name("missing", hooks) == -1);
+    assert(find_animation_resource_name("missing", hooks) == -1);
+    assert(lookup_resource_name("missing", hooks) == -1);
+    assert(env.make_calls == 9 && env.release_calls == 9);
+
+    // 2. Zero live_records skips get_arena and returns -1 while releasing temporary.
+    env.singleton.pool.live_records = 0u;
+    env.get_arena_calls = 0;
+    assert(lookup_resource_name("alpha", hooks) == -1);
+    assert(env.get_arena_calls == 0);
+    assert(env.make_calls == 10 && env.release_calls == 10);
+
+    // 3. Lazy current_singleton == nullptr triggers reload of singleton and arena inside loop.
+    sync_mgr();
+    env.current_is_null = true;
+    env.get_singleton_calls = 0;
+    env.get_arena_calls = 0;
+    assert(find_worker_resource_name("Alpha", hooks) == -1);
+    assert(env.get_singleton_calls == 2);
+    assert(env.get_arena_calls == 2);
+
+    // 4. Negative live_records sign-extends to unsigned >= available and triggers bounds_failure + RAII cleanup.
+    env.current_is_null = false;
+    env.singleton.pool.live_records = 0xffffu;
+    env.records.clear();
+    sync_mgr();
+    env.singleton.pool.live_records = 0xffffu;
+    env.throw_on_bounds = true;
+    env.release_calls = 0;
+    bool caught = false;
+    try {
+        lookup_resource_name("alpha", hooks);
+    } catch (int code) {
+        caught = (code == 99);
+    }
+    assert(caught && env.bounds_calls == 1 && env.release_calls == 1);
+}
+
+void test_assign_resource_index() {
+    struct AssignIdxEnv {
+        ResourceManagerSingleton singleton{};
+        std::vector<std::int16_t> handle_to_slot{0, 1};
+        std::vector<PoolRecord> records{{100, 1u}, {200, 2u}};
+        int get_calls = 0;
+        std::vector<std::int32_t> removed;
+    } env{};
+
+    env.singleton.pool.handle_to_slot.begin = env.handle_to_slot.data();
+    env.singleton.pool.records.begin = env.records.data();
+
+    ResourceIndexAssignHooks hooks{
+        [](void* user_data) -> ResourceManagerSingleton* {
+            auto* e = static_cast<AssignIdxEnv*>(user_data);
+            ++e->get_calls;
+            return &e->singleton;
+        },
+        [](ResourceManager& pool, std::int32_t handle, void* user_data) {
+            auto* e = static_cast<AssignIdxEnv*>(user_data);
+            assert(&pool == &e->singleton.pool);
+            e->removed.push_back(handle);
+        },
+        &env,
+    };
+
+    // 1. Equal negative index: no pool access, sets dirty = 1.
+    ResourceIndexObject obj{};
+    obj.index = -1;
+    obj.dirty = 0u;
+    std::int32_t neg = -1;
+    assign_resource_index(obj, &neg, 0x1234u, hooks);
+    assert(obj.index == -1 && obj.dirty == 1u && env.get_calls == 0);
+
+    // 2. -1 -> 0 increments record 0 (1 -> 2).
+    obj.dirty = 0u;
+    std::int32_t h0 = 0;
+    assign_resource_index(obj, &h0, 0u, hooks);
+    assert(obj.index == 0 && obj.dirty == 1u && env.records[0].references == 2u && env.get_calls == 1);
+
+    // 3. Aliased source == &obj.index is a no-op except dirty = 1.
+    obj.dirty = 0u;
+    assign_resource_index(obj, &obj.index, 0u, hooks);
+    assert(obj.dirty == 1u && env.records[0].references == 2u && env.get_calls == 1);
+
+    // 4. 0 -> 1 decrements 0 (2 -> 1, no remove) and increments 1 (2 -> 3).
+    std::int32_t h1 = 1;
+    assign_resource_index(obj, &h1, 0u, hooks);
+    assert(obj.index == 1 && env.records[0].references == 1u && env.records[1].references == 3u);
+    assert(env.removed.empty());
+
+    // 5. Swap 1 -> 0, then 0 -> -1 hits zero ref count on 0 and calls get_singleton twice + remove.
+    assign_resource_index(obj, &h0, 0u, hooks);
+    assert(obj.index == 0 && env.records[0].references == 2u && env.records[1].references == 2u);
+    env.records[0].references = 1u;
+    env.get_calls = 0;
+    assign_resource_index(obj, &neg, 0u, hooks);
+    assert(obj.index == -1 && obj.dirty == 1u && env.records[0].references == 0u);
+    assert(env.get_calls == 2 && env.removed == (std::vector<std::int32_t>{0}));
+
+    // 6. Underflow 0 -> 0xffffffff does not trigger remove_handle.
+    env.removed.clear();
+    obj.index = 0;
+    assign_resource_index(obj, &neg, 0u, hooks);
+    assert(env.records[0].references == 0xffffffffu && env.removed.empty());
+}
+
+void test_normalize_resource_name() {
+    struct NormEnv {
+        ResourceManagerSingleton* singleton = nullptr;
+        std::string heap_buf;
+        std::vector<std::string> constructed_names;
+        int alloc_calls = 0;
+    } env{};
+
+    ResourceNameNormalizeHooks hooks{};
+    hooks.assign_range = [](InlineNarrowText& dst,
+                            const char* src,
+                            std::uint32_t length,
+                            void* user_data) {
+        auto* e = static_cast<NormEnv*>(user_data);
+        if (length < 16u) {
+            if (length > 0u) {
+                std::memcpy(dst.buffer, src, length);
+            }
+            dst.buffer[length] = 0u;
+            dst.length = length;
+            dst.capacity = 15u;
+        } else {
+            e->heap_buf.assign(src, length);
+            char* const ptr = &e->heap_buf[0];
+            std::memcpy(dst.buffer, &ptr, sizeof(ptr));
+            dst.length = length;
+            dst.capacity = length;
+        }
+    };
+    hooks.allocate_singleton = [](std::size_t bytes, void* user_data) -> ResourceManagerSingleton* {
+        assert(bytes == sizeof(ResourceManagerSingleton));
+        auto* e = static_cast<NormEnv*>(user_data);
+        ++e->alloc_calls;
+        return new ResourceManagerSingleton{};
+    };
+    hooks.construct_manager = [](ResourceManager&, const char* name, void* user_data) {
+        static_cast<NormEnv*>(user_data)->constructed_names.push_back(name);
+    };
+    hooks.singleton_slot = &env.singleton;
+    hooks.user_data = &env;
+
+    // 1. Empty input does not allocate singleton and preserves buffer[1..15].
+    InlineNarrowText out{};
+    std::memset(out.buffer, 0x55, sizeof(out.buffer));
+    assert(normalize_resource_name(out, "", hooks) == &out);
+    assert(out.length == 0u && out.capacity == 15u && out.buffer[0] == 0u &&
+           out.buffer[1] == 0x55u);
+    assert(env.singleton == nullptr && env.alloc_calls == 0);
+
+    // 2. Non-empty inline input lazily constructs singleton with elAnimationResource and lowercases A-Z.
+    assert(normalize_resource_name(out, "Mdl\\Car_01.BIN", hooks) == &out);
+    assert(env.alloc_calls == 1 && env.singleton != nullptr);
+    assert(env.constructed_names == (std::vector<std::string>{kAnimationResourceName}));
+    assert(env.singleton->case_flag == 0u && env.singleton->slash_flag == 1u &&
+           env.singleton->slash == '\\');
+    assert(out.capacity == 15u && out.length == 14u);
+    assert(std::strcmp(reinterpret_cast<const char*>(out.buffer), "mdl\\car_01.bin") == 0);
+
+    // 3. Custom slash '/' and NUL replacement + case_flag=1.
+    env.singleton->slash = '/';
+    assert(normalize_resource_name(out, "A\\B\\C", hooks) == &out);
+    assert(std::strcmp(reinterpret_cast<const char*>(out.buffer), "a/b/c") == 0);
+
+    env.singleton->case_flag = 1u;
+    env.singleton->slash = '\0';
+    assert(normalize_resource_name(out, "A\\B\\C", hooks) == &out);
+    assert(out.length == 5u);
+    assert(std::memcmp(out.buffer, "A\0B\0C", 5u) == 0);
+
+    env.singleton->slash_flag = 0u;
+    assert(normalize_resource_name(out, "A\\B", hooks) == &out);
+    assert(std::strcmp(reinterpret_cast<const char*>(out.buffer), "A\\B") == 0);
+
+    // 4. Long heap-allocated path (>= 16 chars) normalizes through heap pointer.
+    env.singleton->case_flag = 0u;
+    env.singleton->slash_flag = 1u;
+    env.singleton->slash = '/';
+    assert(normalize_resource_name(out, "TRACKS\\CITY_NIGHT\\MESH.DAT", hooks) == &out);
+    assert(out.capacity >= 16u && out.length == 26u);
+    assert(env.heap_buf == "tracks/city_night/mesh.dat");
+
+    delete env.singleton;
+}
+
 } // namespace
 
 int main() {
@@ -623,6 +1448,17 @@ int main() {
     test_worker_slot_remove();
     test_worker_global_record_construct();
     test_acquire_owner_slots();
+    test_construct_record24();
+    test_acquire_indexed_resource();
+    test_insert_resource_manager_record();
+    test_get_resource_name_handle_text();
+    test_resource_base_and_flag_bitmap();
+    test_assign_consume_owner_handle5c();
+    test_insert_model_and_animation_name();
+    test_append_reference_slot();
+    test_find_and_lookup_resource_name();
+    test_assign_resource_index();
+    test_normalize_resource_name();
     std::printf("PASS: test-resource\n");
     return 0;
 }

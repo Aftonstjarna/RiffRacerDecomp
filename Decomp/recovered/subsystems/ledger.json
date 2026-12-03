@@ -95,6 +95,21 @@
       "test_binary": "test-resource",
       "oracle_verified": true,
       "provenance": [
+        "Decomp/recovered/batches/source-429",
+        "Decomp/recovered/batches/source-533",
+        "Decomp/recovered/batches/source-1734",
+        "Decomp/recovered/batches/source-1875",
+        "Decomp/recovered/batches/source-1895",
+        "Decomp/recovered/batches/source-1953",
+        "Decomp/recovered/batches/source-1970",
+        "Decomp/recovered/batches/source-1976",
+        "Decomp/recovered/batches/source-2064",
+        "Decomp/recovered/batches/source-2074",
+        "Decomp/recovered/batches/source-2091",
+        "Decomp/recovered/batches/source-2092",
+        "Decomp/recovered/batches/source-2104",
+        "Decomp/recovered/batches/source-2105",
+        "Decomp/recovered/batches/source-2215",
         "Decomp/recovered/batches/source-2220",
         "Decomp/recovered/batches/source-2227",
         "Decomp/recovered/batches/source-2231",
@@ -108,7 +123,7 @@
         "Decomp/native/owner_handle5c_acquire.S",
         "Decomp/native/owner_slot58_acquire.S"
       ],
-      "notes": "Consolidates ResourceInstance destructor/thunk, PoolRecord vector disposal, 32-bit SAR-by-3 vector reserve, construct_worker_global_record, resize_reference_vector, remove_worker_slot, acquire_table_resource, release_resource_reference, release_virtual_base_reference_slot, acquire_owner_handle5c, and acquire_owner_slot58."
+      "notes": "Consolidates ResourceInstance/ResourceBase lifecycle, ResourceManager insertion/name-pool/index/bitmap/record helpers, PoolRecord vector disposal, 32-bit SAR-by-3 vector reserve, worker global/slot helpers, and reference acquisition/release."
     },
     "decode_worker": {
       "status": "integrated",
@@ -120,6 +135,20 @@
       "test_binary": "test-decode-worker",
       "oracle_verified": true,
       "provenance": [
+        "Decomp/recovered/batches/source-246",
+        "Decomp/recovered/batches/source-250",
+        "Decomp/recovered/batches/source-933",
+        "Decomp/recovered/batches/source-934",
+        "Decomp/recovered/batches/source-938",
+        "Decomp/recovered/batches/source-939",
+        "Decomp/recovered/batches/source-943",
+        "Decomp/recovered/batches/source-944",
+        "Decomp/recovered/batches/source-963",
+        "Decomp/recovered/batches/source-983",
+        "Decomp/recovered/batches/source-985",
+        "Decomp/recovered/batches/source-1007",
+        "Decomp/recovered/batches/source-1032",
+        "Decomp/recovered/batches/source-1052",
         "Decomp/recovered/batches/source-2221",
         "Decomp/recovered/batches/source-2232",
         "Decomp/recovered/batches/source-2235",
@@ -127,7 +156,7 @@
         "Decomp/native/decode_worker_name_state_update.S",
         "Decomp/native/audio_unavailable_callback.S"
       ],
-      "notes": "Consolidates DecodeWorkerThread deleting destructor and unified 0x6FC8-byte AudioDecoder lifecycle (create_audio_decoder, reset_format_state, get_name_buffers, update_name_state, audio_unavailable_callback)."
+      "notes": "Consolidates full DecodeWorkerThread ctor/cleanup/deleting-dtor lifecycle, unified 0x6FC8-byte AudioDecoder lifecycle/metadata/format-reset, audio memory seek/read callbacks, stream commit/query/read-exact/shift/append/backend-reset, stereo bridge, and Q15 resample output count."
     },
     "network": {
       "status": "integrated",
@@ -139,10 +168,16 @@
       "test_binary": "test-network",
       "oracle_verified": true,
       "provenance": [
+        "Decomp/recovered/batches/source-1680",
+        "Decomp/recovered/batches/source-1682",
+        "Decomp/recovered/batches/source-1683",
+        "Decomp/recovered/batches/source-1861",
+        "Decomp/recovered/batches/source-1968",
         "Decomp/recovered/batches/source-2237",
-        "Decomp/recovered/batches/source-2241"
+        "Decomp/recovered/batches/source-2241",
+        "Decomp/native/startup_objects.S"
       ],
-      "notes": "Consolidates WsNetworkCloudStorage and WsNetworkHTTP initializers preserving untouched padding and initial 0x20-element reservation."
+      "notes": "Consolidates WsNetworkCloudStorage, WsNetworkHTTP, HttpConnection reset, HTTP response string erase / request header append, cloud device select, ApplicationService ctor, and the four startup_objects.S singletons (object_5cfb10/5cfb60/5cfbe0/5cfc60)."
     },
     "vehicle": {
       "status": "integrated",

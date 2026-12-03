@@ -30,21 +30,24 @@ and `test-input-font` with `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`.
    construct, 8 archive index/mount/reader helpers (`source-1611`..`source-2222`),
    and full `SaveDevice` lifecycle (`construct`, `close`, `size`, `destruct`,
    `dispose`, `read`, `write`).
-4. **`resource/`** (`integrated`): `ResourceInstance` destructor and secondary
-   deleting thunk, `PoolRecord` vector disposal, 32-bit SAR-by-3 vector reserve
-   (`source-2220`, `source-2227`, `source-2231`, `source-2238`),
-   `construct_worker_global_record`, `resize_reference_vector`,
-   `remove_worker_slot`, `acquire_table_resource`,
+4. **`resource/`** (`integrated`): `ResourceInstance` & `ResourceBase`
+   lifecycle, `ResourceManager` insertion/name-pool/index/bitmap/record24
+   helpers (`source-429`..`source-2238`), `construct_worker_global_record`,
+   `resize_reference_vector`, `remove_worker_slot`, `acquire_table_resource`,
    `release_resource_reference`, `release_virtual_base_reference_slot`,
    `acquire_owner_handle5c`, and `acquire_owner_slot58`.
-5. **`decode_worker/`** (`integrated`): `DecodeWorkerThread` deleting destructor
-   and unified `0x6FC8`-byte `AudioDecoder` lifecycle (`create_audio_decoder`,
-   `reset_format_state`, `get_name_buffers`, `update_name_state`,
-   `audio_unavailable_callback`) (`source-2221`, `source-2232`, `source-2235`,
-   `source-2240`).
-6. **`network/`** (`integrated`): `WsNetworkCloudStorage` and `WsNetworkHTTP`
-   constructors reusing `InlineNarrowText` and `VectorHeader32`
-   (`source-2237`, `source-2241`).
+5. **`decode_worker/`** (`integrated`): `DecodeWorkerThread`
+   (`construct_decode_worker`, `cleanup_decode_worker`,
+   `scalar_deleting_destructor`), unified `0x6FC8`-byte `AudioDecoder`
+   lifecycle (`create_audio_decoder`, `reset_format_state`,
+   `get_name_buffers`, `update_name_state`, `clear_decoder_metadata`,
+   `audio_unavailable_callback`), audio memory seek/read callbacks, stream
+   commit/query/read-exact/shift/append/backend-reset, stereo bridge, and Q15
+   resample output count (`source-246`..`source-2240`).
+6. **`network/`** (`integrated`): `WsNetworkCloudStorage`, `WsNetworkHTTP`,
+   `HttpConnection` reset, HTTP response string erase / request header append,
+   cloud device select, `ApplicationService` ctor, and the four
+   `startup_objects.S` singletons (`source-1680`..`source-2241`).
 7. **`vehicle/`** (`integrated`): complete `PHYSICS-RECOVERY.md` integration —
    `elPhysBody` / `btRigidBody` velocity/force/torque/inertia accessors,
    `Spring`, pedals, pace, lane count, input state machine, drive, skid, yaw

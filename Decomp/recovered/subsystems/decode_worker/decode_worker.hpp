@@ -1,6 +1,6 @@
 #pragma once
 // Consolidated Tier-3 behavioral recovery for Riff Racer decode worker and
-// audio decoder lifecycle (VAs 0x48d7d0, 0x55be40, 0x55c360, 0x55cff0, and 0x55c910).
+// audio decoder/stream/buffer/resample lifecycle.
 #include "../common/types.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -14,7 +14,20 @@ inline constexpr std::int32_t kNameStateInterruptedStatus = -11;
 inline constexpr std::uint32_t kDecodeWorkerCreatedFlag = 1u;
 inline constexpr const char* kDisablingFormatsNote = "Note: Disabling all formats.\n";
 
-/// Partial layout of the decode worker thread object (VA 0x48d7d0).
+inline constexpr std::uint32_t kDecodeWorkerActiveVtable = 0x009fbdf0u;
+inline constexpr std::uint32_t kDecodeWorkerBaseVtable = 0x009fbe20u;
+inline constexpr std::uint32_t kDecodeWorkerEntryAddress = 0x0048dc50u;
+inline constexpr std::uint32_t kAudioBackendResetTableAddress = 0x00baf470u;
+inline constexpr std::int32_t kStreamReadExactMismatchStatus = -10;
+inline constexpr std::int32_t kStreamAppendDiagnosticLine = 0x301;
+inline constexpr const char* kStreamAppendDiagnosticFormat =
+    "\n[..\\SDK\\mpg123\\readers.c:%i] error: Failed to add buffer, return: %i\n";
+inline constexpr std::uint32_t kResampleInitialPhaseQ15 = 0x4000u;
+inline constexpr std::int32_t kResampleQ15Scale = 32768;
+
+/// Partial layout of the decode worker thread object (VAs 0x48d6e0, 0x48d7d0, 0x48d800).
+/// unknown_4c[0] corresponds to +0x4c (primary text first byte) and
+/// unknown_4c[0x100] corresponds to +0x14c (secondary text first byte).
 struct DecodeWorkerThread {
     std::uint32_t vtable_address = 0; // +0x00
     std::uint32_t priority = 0;       // +0x04
@@ -35,11 +48,17 @@ struct DecodeWorkerThread {
     std::uint8_t unknown_4c[0x200]{}; // +0x4c..+0x24b
 };
 
+static_assert(offsetof(DecodeWorkerThread, vtable_address) == 0x00, "vtable_address offset");
+static_assert(offsetof(DecodeWorkerThread, priority) == 0x04, "priority offset");
 static_assert(offsetof(DecodeWorkerThread, thread_handle) == 0x08, "thread_handle offset");
+static_assert(offsetof(DecodeWorkerThread, thread_id) == 0x0c, "thread_id offset");
+static_assert(offsetof(DecodeWorkerThread, unknown_10) == 0x10, "unknown_10 offset");
 static_assert(offsetof(DecodeWorkerThread, request_event) == 0x14, "request_event offset");
 static_assert(offsetof(DecodeWorkerThread, idle_event) == 0x18, "idle_event offset");
 static_assert(offsetof(DecodeWorkerThread, stop) == 0x1c, "stop offset");
 static_assert(offsetof(DecodeWorkerThread, text) == 0x20, "text offset");
+static_assert(offsetof(DecodeWorkerThread, unknown_38) == 0x38, "unknown_38 offset");
+static_assert(offsetof(DecodeWorkerThread, unknown_4c) == 0x4c, "unknown_4c offset");
 static_assert(sizeof(DecodeWorkerThread) == 0x24c, "DecodeWorkerThread size");
 
 struct WorkerThreadHooks {
@@ -47,6 +66,54 @@ struct WorkerThreadHooks {
     void (*delete_object)(void* block, void* user_data) = nullptr;
     void* user_data = nullptr;
 };
+
+struct WorkerConstructHooks {
+    std::uint32_t (*create_event)(void* security_attributes,
+                                  int manual_reset,
+                                  int initial_state,
+                                  const char* name,
+                                  void* user_data) = nullptr;
+    std::uint32_t (*begin_thread)(void* security_attributes,
+                                  std::uint32_t stack_size,
+                                  std::uint32_t entry_address,
+                                  DecodeWorkerThread* worker,
+                                  std::uint32_t init_flags,
+                                  std::uint32_t* out_thread_id,
+                                  void* user_data) = nullptr;
+    int (*set_thread_priority)(std::uint32_t thread_handle,
+                               int priority,
+                               void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct WorkerCleanupHooks {
+    std::uint32_t (*wait_for_object)(std::uint32_t handle,
+                                     std::uint32_t timeout_ms,
+                                     void* user_data) = nullptr;
+    std::int32_t (*reset_event)(std::uint32_t handle, void* user_data) = nullptr;
+    std::int32_t (*set_event)(std::uint32_t handle, void* user_data) = nullptr;
+    void (*delete_text_buffer)(void* block, void* user_data) = nullptr;
+    std::int32_t (*close_handle)(std::uint32_t handle, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Embedded 32-bit-compatible ring/chunk buffer header inside AudioDecoder (+0x6D7C..+0x6DA3).
+struct AudioBuffer32 {
+    std::uint32_t head = 0;           // +0x00 (+0x6D7C)
+    std::uint32_t tail = 0;           // +0x04 (+0x6D80)
+    std::uint32_t buffered_bytes = 0; // +0x08 (+0x6D84)
+    std::uint32_t position = 0;       // +0x0c (+0x6D88)
+    std::uint32_t checkpoint = 0;     // +0x10 (+0x6D8C)
+    std::uint32_t committed_base = 0; // +0x14 (+0x6D90)
+    std::uint32_t unknown_18 = 0;     // +0x18 (+0x6D94)
+    std::uint32_t recycle_limit = 0;  // +0x1c (+0x6D98)
+    std::uint32_t recycled_count = 0; // +0x20 (+0x6D9C)
+    std::uint32_t recycled = 0;       // +0x24 (+0x6DA0)
+};
+
+static_assert(offsetof(AudioBuffer32, position) == 0x0c, "AudioBuffer32 position offset");
+static_assert(offsetof(AudioBuffer32, committed_base) == 0x14, "AudioBuffer32 committed_base offset");
+static_assert(sizeof(AudioBuffer32) == 0x28, "AudioBuffer32 size");
 
 /// Embedded format-selection state inside AudioDecoder (+0x6DA8..+0x6EB7).
 struct DecodeFormatState {
@@ -58,12 +125,18 @@ struct DecodeFormatState {
 
 static_assert(sizeof(DecodeFormatState) == 0x110, "DecodeFormatState size");
 
-/// Unified 0x6FC8-byte AudioDecoder combining observed regions from
-/// VAs 0x55be40, 0x55c360, 0x55cff0, and 0x55c910.
+/// Unified 0x6FC8-byte AudioDecoder combining observed regions across decode,
+/// stream, buffer, backend, metadata, and resample routines.
 struct AudioDecoder {
     std::uint8_t unknown_0000[0x0004]{};                 // +0x0000..+0x0003
     std::uint32_t state_0004 = 0;                        // +0x0004
-    std::uint8_t unknown_0008[0x6CD8 - 0x0008]{};        // +0x0008..+0x6CD7
+    std::uint8_t unknown_0008[0x4BA0 - 0x0008]{};        // +0x0008..+0x4B9F
+    std::int32_t resample_step_q15 = 0;                  // +0x4BA0
+    std::uint8_t unknown_4BA4[0x4CB4 - 0x4BA4]{};        // +0x4BA4..+0x4CB3
+    std::uint32_t stereo_callback_address = 0;           // +0x4CB4
+    std::uint8_t unknown_4CB8[0x4CEC - 0x4CB8]{};        // +0x4CB8..+0x4CEB
+    std::int32_t resample_chunk_input_limit = 0;         // +0x4CEC
+    std::uint8_t unknown_4CF0[0x6CD8 - 0x4CF0]{};        // +0x4CF0..+0x6CD7
     std::uint32_t state_6cd8 = 0;                        // +0x6CD8
     std::uint32_t state_6cdc = 0;                        // +0x6CDC
     std::uint32_t state_6ce0 = 0;                        // +0x6CE0
@@ -72,9 +145,15 @@ struct AudioDecoder {
     std::uint32_t state_6d00 = 0;                        // +0x6D00
     std::uint32_t state_6d04 = 0;                        // +0x6D04
     std::uint32_t state_6d08 = 0;                        // +0x6D08
-    std::uint8_t unknown_6D0C[0x6D50 - 0x6D0C]{};        // +0x6D0C..+0x6D4F
+    std::uint8_t unknown_6D0C[0x6D3C - 0x6D0C]{};        // +0x6D0C..+0x6D3B
+    std::uint32_t backend_table_address = 0;             // +0x6D3C
+    std::int32_t state_6d40 = 0;                         // +0x6D40
+    std::uint32_t cached_position = 0;                   // +0x6D44
+    std::uint8_t unknown_6D48[0x6D50 - 0x6D48]{};        // +0x6D48..+0x6D4F
     std::uint32_t stream_flags = 0;                      // +0x6D50
-    std::uint8_t unknown_6D54[0x6DA8 - 0x6D54]{};
+    std::uint8_t unknown_6D54[0x6D7C - 0x6D54]{};        // +0x6D54..+0x6D7B
+    AudioBuffer32 buffer{};                              // +0x6D7C..+0x6DA3
+    std::uint8_t unknown_6DA4[0x6DA8 - 0x6DA4]{};        // +0x6DA4..+0x6DA7
     DecodeFormatState format_state{};                    // +0x6DA8..+0x6EB7
     std::uint8_t unknown_6EB8[0x6ED8 - 0x6EB8]{};
     std::int32_t last_error = 0;                         // +0x6ED8
@@ -87,6 +166,9 @@ struct AudioDecoder {
 };
 
 static_assert(offsetof(AudioDecoder, state_0004) == 0x0004, "state_0004 offset");
+static_assert(offsetof(AudioDecoder, resample_step_q15) == 0x4BA0, "resample_step_q15 offset");
+static_assert(offsetof(AudioDecoder, stereo_callback_address) == 0x4CB4, "stereo_callback_address offset");
+static_assert(offsetof(AudioDecoder, resample_chunk_input_limit) == 0x4CEC, "resample_chunk_input_limit offset");
 static_assert(offsetof(AudioDecoder, state_6cd8) == 0x6CD8, "state_6cd8 offset");
 static_assert(offsetof(AudioDecoder, state_6cdc) == 0x6CDC, "state_6cdc offset");
 static_assert(offsetof(AudioDecoder, state_6ce0) == 0x6CE0, "state_6ce0 offset");
@@ -94,7 +176,11 @@ static_assert(offsetof(AudioDecoder, state_6ce4) == 0x6CE4, "state_6ce4 offset")
 static_assert(offsetof(AudioDecoder, state_6d00) == 0x6D00, "state_6d00 offset");
 static_assert(offsetof(AudioDecoder, state_6d04) == 0x6D04, "state_6d04 offset");
 static_assert(offsetof(AudioDecoder, state_6d08) == 0x6D08, "state_6d08 offset");
+static_assert(offsetof(AudioDecoder, backend_table_address) == 0x6D3C, "backend_table_address offset");
+static_assert(offsetof(AudioDecoder, state_6d40) == 0x6D40, "state_6d40 offset");
+static_assert(offsetof(AudioDecoder, cached_position) == 0x6D44, "cached_position offset");
 static_assert(offsetof(AudioDecoder, stream_flags) == 0x6D50, "stream_flags offset");
+static_assert(offsetof(AudioDecoder, buffer) == 0x6D7C, "buffer offset");
 static_assert(offsetof(AudioDecoder, format_state) == 0x6DA8, "format_state offset");
 static_assert(offsetof(AudioDecoder, last_error) == 0x6ED8, "last_error offset");
 static_assert(offsetof(AudioDecoder, created) == 0x6EDC, "created offset");
@@ -103,6 +189,42 @@ static_assert(offsetof(AudioDecoder, name_storage) == 0x6EEC, "name_storage offs
 static_assert(offsetof(AudioDecoder, state_6f6c) == 0x6F6C, "state_6f6c offset");
 static_assert(offsetof(AudioDecoder, metadata_structure) == 0x6F70, "metadata_structure offset");
 static_assert(sizeof(AudioDecoder) == 0x6FC8, "AudioDecoder size");
+
+/// Portable view of the memory-stream callback context (VAs 0x55dd50, 0x55dd90).
+/// Original 32-bit offsets: data at +0x2c, length at +0x30, position at +0x34.
+struct AudioMemoryState {
+    std::uint8_t opaque[0x2c]{};
+    const std::uint8_t* data = nullptr;
+    std::uint32_t length = 0;
+    std::uint32_t position = 0;
+};
+
+struct AudioMemoryReadHooks {
+    void* (*copy_bytes)(void* dst, const void* src, std::size_t bytes, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Packed 32-byte metadata state record (VA 0x58b2c0), preserving byte +7.
+#pragma pack(push, 1)
+struct AudioMetadataState {
+    std::uint16_t field_00 = 0;
+    std::uint8_t field_02 = 0;
+    std::uint32_t field_03 = 0;
+    std::uint8_t preserved_07 = 0;
+    std::uint32_t field_08 = 0;
+    std::uint32_t field_0c = 0;
+    std::uint32_t field_10 = 0;
+    std::uint32_t field_14 = 0;
+    std::uint32_t field_18 = 0;
+    std::uint32_t field_1c = 0;
+};
+#pragma pack(pop)
+
+static_assert(offsetof(AudioMetadataState, field_03) == 3, "AudioMetadataState field_03 offset");
+static_assert(offsetof(AudioMetadataState, preserved_07) == 7, "AudioMetadataState preserved_07 offset");
+static_assert(offsetof(AudioMetadataState, field_08) == 8, "AudioMetadataState field_08 offset");
+static_assert(offsetof(AudioMetadataState, field_14) == 20, "AudioMetadataState field_14 offset");
+static_assert(sizeof(AudioMetadataState) == 32, "AudioMetadataState size");
 
 struct DecoderFactoryHooks {
     AudioDecoder* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
@@ -131,10 +253,61 @@ struct NameStateUpdateHooks {
     void* user_data = nullptr;
 };
 
+struct AudioStreamCommitHooks {
+    void (*commit_consumed)(AudioBuffer32* buffer, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+using StreamReadFn = std::int32_t (*)(AudioDecoder* decoder,
+                                      void* destination,
+                                      std::uint32_t count,
+                                      void* user_data);
+
+struct AudioStreamReadHooks {
+    StreamReadFn read = nullptr;
+    StreamReadFn (*resolve_read)(std::uint32_t backend_table_address, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct AudioStreamAppendHooks {
+    std::int32_t (*append)(AudioBuffer32* buffer,
+                           const void* source,
+                           std::int32_t count,
+                           void* user_data) = nullptr;
+    void (*report_diagnostic)(const char* format,
+                              std::int32_t line,
+                              std::int32_t result,
+                              void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+using StereoChannelCallbackFn = std::uint32_t (*)(std::uint32_t input,
+                                                  std::uint32_t channel,
+                                                  AudioDecoder* decoder,
+                                                  std::uint32_t lane,
+                                                  void* user_data);
+
+struct AudioStereoBridgeHooks {
+    StereoChannelCallbackFn callback = nullptr;
+    StereoChannelCallbackFn (*resolve_callback)(std::uint32_t callback_address,
+                                                void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
 /// DecodeWorkerThread scalar deleting destructor (original VA 0x48d7d0).
 DecodeWorkerThread* scalar_deleting_destructor(DecodeWorkerThread* worker,
                                                std::uint32_t flags,
                                                const WorkerThreadHooks& hooks);
+
+/// Initializes DecodeWorkerThread fields, creates request/idle events, spawns
+/// worker thread at kDecodeWorkerEntryAddress, and sets priority (original VA 0x48d6e0).
+DecodeWorkerThread* construct_decode_worker(DecodeWorkerThread* worker,
+                                            const WorkerConstructHooks& hooks);
+
+/// Shuts down DecodeWorkerThread, frees heap-backed text when capacity >= 16,
+/// resets SSO text, transitions vtable, and closes thread handle (original VA 0x48d800).
+void cleanup_decode_worker(DecodeWorkerThread* worker,
+                           const WorkerCleanupHooks& hooks);
 
 /// Allocates, constructs, and initializes a 0x6FC8-byte AudioDecoder when
 /// ready_flag is nonzero (original VA 0x55be40).
@@ -163,5 +336,70 @@ std::int32_t update_name_state(AudioDecoder* decoder,
 /// Shared fallback callback for audio dispatch slots (original VA 0x58e5b0,
 /// RVA 0x18e5b0): sets last_error = kAudioUnavailableStatus (0x18) and returns -1.
 std::int32_t audio_unavailable_callback(AudioDecoder* decoder);
+
+/// Memory-backed stream seek callback (original VA 0x55dd90): updates position
+/// for origins 0 (set), 1 (cur), 2 (end) modulo 2^32, returning new position.
+std::uint32_t audio_memory_seek_callback(AudioMemoryState* state,
+                                         std::int32_t displacement,
+                                         std::int32_t origin);
+
+/// Memory-backed stream read callback (original VA 0x55dd50): copies bounded
+/// bytes from state->data + state->position and advances position after copying.
+std::uint32_t audio_memory_read_callback(AudioMemoryState* state,
+                                         void* destination,
+                                         std::uint32_t requested,
+                                         const AudioMemoryReadHooks& hooks = {});
+
+/// Resets AudioDecoder backend table identity (0x00baf470), stream_flags,
+/// buffer accounting fields (+0x6d7c..+0x6d90), and state_6d40 = -1 (original VA 0x58e6f0).
+void audio_backend_reset(AudioDecoder* decoder);
+
+/// Invokes buffer commit dependency and stores/returns modulo-2^32
+/// committed_base + position into cached_position (original VA 0x58e3d0).
+std::uint32_t audio_stream_commit_position(AudioDecoder* decoder,
+                                           const AudioStreamCommitHooks& hooks);
+
+/// Queries cached_position, refreshing from buffer.committed_base + buffer.position
+/// when stream_flags bit 3 (0x08) is set (original VA 0x58dc90).
+std::uint32_t audio_stream_query_position(AudioDecoder* decoder);
+
+/// Calls stream backend read once and preserves result if unsignedly equal to
+/// count, otherwise returns kStreamReadExactMismatchStatus (-10) (original VA 0x58dc60).
+std::int32_t audio_stream_read_exact(AudioDecoder* decoder,
+                                     void* destination,
+                                     std::uint32_t count,
+                                     const AudioStreamReadHooks& hooks);
+
+/// Reads 1 byte via stream backend read; preserves -10, maps other non-1 counts
+/// to 0, and shifts byte into *accumulator on 1 (original VA 0x58dad0).
+std::int32_t audio_stream_shift_byte(AudioDecoder* decoder,
+                                     std::uint32_t* accumulator,
+                                     const AudioStreamReadHooks& hooks);
+
+/// Appends source bytes to decoder->buffer via hook, returning 0 on success or
+/// logging (unless format_state.flags & 0x20) and returning -1 on failure (original VA 0x58e250).
+std::int32_t audio_stream_append_buffer(AudioDecoder* decoder,
+                                        const void* source,
+                                        std::int32_t count,
+                                        const AudioStreamAppendHooks& hooks);
+
+/// Zeroes AudioMetadataState fields except preserved_07 at +7 (original VA 0x58b2c0).
+void initialize_metadata_state(AudioMetadataState* state);
+
+/// Clears AudioDecoder metadata flag at +0x6f70 and 14 32-bit words at
+/// +0x6f74..+0x6fab while preserving bytes +0x6f71..+0x6f73 (original VA 0x58b220).
+void clear_decoder_metadata(AudioDecoder* decoder);
+
+/// Invokes selected stereo callback twice for channels/lanes (0, 0) and (1, 1),
+/// reloading after the first call, and returns the modulo-2^32 sum (original VA 0x58e7a0).
+std::uint32_t audio_stereo_callback_bridge(std::uint32_t first_input,
+                                           std::uint32_t second_input,
+                                           AudioDecoder* decoder,
+                                           const AudioStereoBridgeHooks& hooks);
+
+/// Computes Q15 resampler output sample count over chunks up to
+/// resample_chunk_input_limit starting at phase 0x4000 (original VA 0x5909e0).
+std::int32_t audio_resample_output_count(const AudioDecoder* decoder,
+                                         std::int32_t input_count);
 
 } // namespace rr::recovered::decode_worker

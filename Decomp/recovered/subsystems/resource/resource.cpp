@@ -1,18 +1,48 @@
 #include "resource.hpp"
 
 #include <cstddef>
+#include <cstring>
 
 namespace rr::recovered::resource {
 namespace {
 
-std::uint32_t arithmetic_shift_right_3(std::uint32_t value) {
-    const std::uint32_t shifted = value >> 3;
-    return (value & 0x80000000u) != 0u ? (shifted | 0xe0000000u) : shifted;
+std::uint32_t arithmetic_shift_right(std::uint32_t value, unsigned shift) {
+    const std::uint32_t shifted = value >> shift;
+    const std::uint32_t sign_mask =
+        (value & 0x80000000u) != 0u ? (~0u << (32u - shift)) : 0u;
+    return shifted | sign_mask;
 }
 
-VirtualRefBase* resolve_slot_base(SlotRefObject* obj, const SlotRefVectorHooks& hooks) {
-    if (hooks.resolve_base != nullptr) {
-        return hooks.resolve_base(obj, hooks.user_data);
+std::uint32_t arithmetic_shift_right_3(std::uint32_t value) {
+    return arithmetic_shift_right(value, 3u);
+}
+
+std::uint32_t ptr_byte_diff32(const void* end_ptr, const void* begin_ptr) {
+    return static_cast<std::uint32_t>(
+        reinterpret_cast<std::uintptr_t>(end_ptr) -
+        reinterpret_cast<std::uintptr_t>(begin_ptr));
+}
+
+std::int32_t record_vector_count(const PoolRecordVector& vec) {
+    return static_cast<std::int32_t>(
+        arithmetic_shift_right_3(ptr_byte_diff32(vec.end, vec.begin)));
+}
+
+std::int32_t int16_vector_count(const Int16Vector& vec) {
+    return static_cast<std::int32_t>(
+        arithmetic_shift_right(ptr_byte_diff32(vec.end, vec.begin), 1u));
+}
+
+std::int32_t rounded_growth_capacity(std::int32_t index) {
+    return static_cast<std::int32_t>(
+        (static_cast<std::uint32_t>(index) + 8u) & 0xfffffff8u);
+}
+
+VirtualRefBase* resolve_slot_base(SlotRefObject* obj,
+                                  ResolveSlotBaseFn resolve_fn,
+                                  void* user_data) {
+    if (resolve_fn != nullptr) {
+        return resolve_fn(obj, user_data);
     }
     if (obj->vbtable == nullptr) {
         return nullptr;
@@ -21,28 +51,39 @@ VirtualRefBase* resolve_slot_base(SlotRefObject* obj, const SlotRefVectorHooks& 
     return reinterpret_cast<VirtualRefBase*>(addr);
 }
 
-void release_slot_ref(SlotRefObject* obj, const SlotRefVectorHooks& hooks) {
+void release_slot_ref(SlotRefObject* obj,
+                      ResolveSlotBaseFn resolve_fn,
+                      DestroyVirtualBaseFn destroy_fn,
+                      void* user_data) {
     if (obj == nullptr) {
         return;
     }
-    VirtualRefBase* const base = resolve_slot_base(obj, hooks);
+    VirtualRefBase* const base = resolve_slot_base(obj, resolve_fn, user_data);
     if (base == nullptr) {
         return;
     }
     --base->ref_count;
-    if (base->ref_count == 0u && hooks.destroy_base != nullptr) {
-        hooks.destroy_base(base, 1u, hooks.user_data);
+    if (base->ref_count == 0u && destroy_fn != nullptr) {
+        destroy_fn(base, 1u, user_data);
     }
 }
 
-void retain_slot_ref(SlotRefObject* obj, const SlotRefVectorHooks& hooks) {
+void retain_slot_ref(SlotRefObject* obj, ResolveSlotBaseFn resolve_fn, void* user_data) {
     if (obj == nullptr) {
         return;
     }
-    VirtualRefBase* const base = resolve_slot_base(obj, hooks);
+    VirtualRefBase* const base = resolve_slot_base(obj, resolve_fn, user_data);
     if (base != nullptr) {
         ++base->ref_count;
     }
+}
+
+void release_slot_ref(SlotRefObject* obj, const SlotRefVectorHooks& hooks) {
+    release_slot_ref(obj, hooks.resolve_base, hooks.destroy_base, hooks.user_data);
+}
+
+void retain_slot_ref(SlotRefObject* obj, const SlotRefVectorHooks& hooks) {
+    retain_slot_ref(obj, hooks.resolve_base, hooks.user_data);
 }
 
 SlotRefObject** acquire_slot_ref(SlotRefObject* obj, SlotRefObject** out) {
@@ -50,8 +91,146 @@ SlotRefObject** acquire_slot_ref(SlotRefObject* obj, SlotRefObject** out) {
         return nullptr;
     }
     *out = obj;
-    retain_slot_ref(obj, SlotRefVectorHooks{});
+    retain_slot_ref(obj, nullptr, nullptr);
     return out;
+}
+
+void update_bitmap_bit(const ResourceBitmap& bitmap, std::uint32_t bit, bool value) {
+    if (bit < bitmap.bit_count && bitmap.words != nullptr) {
+        const std::uint32_t word = bit >> 5;
+        const std::uint32_t mask = 1u << (bit & 31u);
+        bitmap.words[word] &= ~mask;
+        if (value) {
+            bitmap.words[word] |= mask;
+        }
+    }
+}
+
+std::uint32_t resource_base_even_bit(const ResourceBase& object,
+                                     const ResourceBitmap& bitmap) {
+    const std::uint32_t address =
+        static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&object));
+    return ((address - bitmap.pool_base) >> 5) * 2u;
+}
+
+std::int32_t insert_pooled_resource_name_impl(const char* name,
+                                              const ResourceNamePoolInsertHooks& hooks) {
+    PoolRecord temporary{0, 0};
+    if (hooks.arena_slot != nullptr && *hooks.arena_slot == nullptr &&
+        hooks.allocate_arena != nullptr) {
+        auto* const arena = static_cast<std::uint8_t*>(
+            hooks.allocate_arena(kPoolArenaSize, hooks.user_data));
+        *hooks.arena_slot = arena;
+        if (arena != nullptr) {
+            if (hooks.zero_arena != nullptr) {
+                hooks.zero_arena(arena, kPoolArenaSize, hooks.user_data);
+            } else {
+                std::memset(arena, 0, kPoolArenaSize);
+            }
+            std::memcpy(arena, &kPoolArenaInitialHeader0, sizeof(kPoolArenaInitialHeader0));
+            std::memcpy(arena + 8u, &kPoolArenaInitialHeader8, sizeof(kPoolArenaInitialHeader8));
+        }
+    }
+    if (hooks.allocate_pool_string != nullptr) {
+        hooks.allocate_pool_string(temporary, name, hooks.user_data);
+    }
+    ResourceManager* const manager =
+        hooks.get_manager != nullptr ? hooks.get_manager(hooks.user_data) : nullptr;
+    std::int32_t result = -1;
+    if (manager != nullptr && hooks.insert_record != nullptr) {
+        result = hooks.insert_record(*manager, &temporary, hooks.user_data);
+    }
+    if (hooks.release_pool_slot != nullptr) {
+        hooks.release_pool_slot(temporary, hooks.user_data);
+    }
+    return result;
+}
+
+struct PoolSlotGuard {
+    PoolRecord& slot;
+    const ResourceNameFindHooks& hooks;
+    bool armed = true;
+
+    ~PoolSlotGuard() {
+        if (armed && hooks.release_pool_slot != nullptr) {
+            hooks.release_pool_slot(slot, hooks.user_data);
+        }
+    }
+};
+
+std::int32_t find_resource_name_impl(const char* name,
+                                     const ResourceNameFindHooks& hooks,
+                                     bool use_raii_cleanup) {
+    PoolRecord temporary{0, 0};
+    PoolSlotGuard guard{temporary, hooks, use_raii_cleanup};
+    if (hooks.allocate_pool_string != nullptr) {
+        hooks.allocate_pool_string(temporary, name, hooks.user_data);
+    }
+    temporary.references = 0u;
+
+    ResourceManagerSingleton* const manager =
+        hooks.get_singleton != nullptr ? hooks.get_singleton(hooks.user_data) : nullptr;
+    const std::int32_t count =
+        manager != nullptr ? static_cast<std::int16_t>(manager->pool.live_records) : 0;
+    std::int32_t result = -1;
+
+    if (count != 0) {
+        ResourceManagerSingleton* current =
+            hooks.get_current_singleton != nullptr
+                ? hooks.get_current_singleton(hooks.user_data)
+                : manager;
+        const std::uint8_t* arena =
+            hooks.get_arena != nullptr ? hooks.get_arena(hooks.user_data) : nullptr;
+        const std::uint32_t limit = static_cast<std::uint32_t>(count);
+
+        for (std::uint32_t i = 0u; i < limit; ++i) {
+            if (current == nullptr) {
+                current = hooks.get_singleton != nullptr
+                              ? hooks.get_singleton(hooks.user_data)
+                              : nullptr;
+                arena = hooks.get_arena != nullptr
+                            ? hooks.get_arena(hooks.user_data)
+                            : nullptr;
+            }
+            const std::uint32_t available =
+                static_cast<std::uint32_t>(record_vector_count(current->pool.records));
+            if (i >= available) {
+                if (hooks.bounds_failure != nullptr) {
+                    hooks.bounds_failure(hooks.user_data);
+                }
+                break;
+            }
+            const std::uint8_t* a =
+                arena + 4u + static_cast<std::uint32_t>(current->pool.records.begin[i].name_offset);
+            const std::uint8_t* b =
+                arena + 4u + static_cast<std::uint32_t>(temporary.name_offset);
+            while (*a != 0u && *a == *b) {
+                ++a;
+                ++b;
+            }
+            if (*a == *b) {
+                if (current == nullptr && hooks.get_singleton != nullptr) {
+                    current = hooks.get_singleton(hooks.user_data);
+                }
+                result = current->pool.slot_to_handle.begin[i];
+                break;
+            }
+        }
+    }
+
+    if (!use_raii_cleanup && hooks.release_pool_slot != nullptr) {
+        hooks.release_pool_slot(temporary, hooks.user_data);
+    }
+    return result;
+}
+
+char* narrow_text_data(InlineNarrowText& text) {
+    if (text.capacity < 16u) {
+        return reinterpret_cast<char*>(text.buffer);
+    }
+    char* heap_ptr = nullptr;
+    std::memcpy(&heap_ptr, text.buffer, sizeof(heap_ptr));
+    return heap_ptr;
 }
 
 std::uint32_t slot_vector_size(const SlotRefVector& vec) {
@@ -371,6 +550,335 @@ SlotRefObject** acquire_owner_handle5c(const OwnerHandle5c& owner, SlotRefObject
 
 SlotRefObject** acquire_owner_slot58(const OwnerSlot58& owner, SlotRefObject** out) {
     return acquire_slot_ref(owner.slot_58, out);
+}
+
+ResourceRecord24* construct_record24(ResourceRecord24& record) {
+    record.fields[0] = 0u;
+    record.fields[1] = 0u;
+    record.fields[2] = 0u;
+    record.fields[3] = 0xffffffffu;
+    record.fields[4] = 0u;
+    record.fields[5] = 0u;
+    return &record;
+}
+
+std::uint32_t acquire_indexed_resource(ResourceIndex& table, std::uint32_t index) {
+    const std::uint32_t bytes = ptr_byte_diff32(table.entries_end, table.entries_begin);
+    const std::uint32_t count = arithmetic_shift_right(bytes, 2u);
+    if (index >= count) {
+        return 0u;
+    }
+    ++table.counters[index];
+    // Reload entries_begin after increment in case counters aliases entries or table fields.
+    return table.entries_begin[index];
+}
+
+std::int32_t insert_resource_manager_record(ResourceManager& manager,
+                                            const PoolRecord* source,
+                                            const ResourceManagerInsertHooks& hooks) {
+    const std::uint16_t old_record_count = manager.live_records;
+    const std::int16_t slot = static_cast<std::int16_t>(old_record_count);
+    const std::uint16_t new_record_count =
+        static_cast<std::uint16_t>(static_cast<std::uint32_t>(old_record_count) + 1u);
+
+    manager.live_records = new_record_count;
+    if (static_cast<std::int16_t>(new_record_count) >
+        static_cast<std::int16_t>(manager.max_records)) {
+        manager.max_records = new_record_count;
+    }
+
+    if (!(static_cast<std::int32_t>(slot) < record_vector_count(manager.records))) {
+        const std::int32_t new_capacity = rounded_growth_capacity(slot);
+        if (hooks.resize_records != nullptr) {
+            hooks.resize_records(manager.records, new_capacity, hooks.user_data);
+        }
+        if (hooks.resize_int16 != nullptr) {
+            hooks.resize_int16(manager.slot_to_handle,
+                               new_capacity,
+                               static_cast<std::int16_t>(-1),
+                               hooks.user_data);
+        }
+    }
+
+    if (!(static_cast<std::uint32_t>(record_vector_count(manager.records)) >
+          static_cast<std::uint32_t>(static_cast<std::int32_t>(slot)))) {
+        if (hooks.bounds_failure != nullptr) {
+            hooks.bounds_failure(hooks.user_data);
+        }
+        return -1;
+    }
+
+    PoolRecord* const destination =
+        &manager.records.begin[static_cast<std::uint32_t>(static_cast<std::int32_t>(slot))];
+
+    if (source != destination) {
+        if (destination->name_offset != 0 && hooks.release_pool_slot != nullptr) {
+            hooks.release_pool_slot(*destination, hooks.user_data);
+        }
+        const std::uint8_t* const arena =
+            hooks.get_arena != nullptr ? hooks.get_arena(hooks.user_data) : hooks.arena_base;
+        const char* const text = reinterpret_cast<const char*>(
+            arena + 4u + static_cast<std::uint32_t>(source->name_offset));
+        if (hooks.allocate_pool_string != nullptr) {
+            hooks.allocate_pool_string(*destination, text, hooks.user_data);
+        }
+    }
+
+    // Re-read source->references after pool string helper calls.
+    destination->references = source->references;
+
+    std::int32_t handle = 0;
+    if (int16_vector_count(manager.free_handles) != 0) {
+        std::int16_t* const new_end = manager.free_handles.end - 1;
+        handle = static_cast<std::int32_t>(*new_end);
+        manager.free_handles.end = new_end;
+    } else {
+        const std::uint16_t fresh_bits = manager.next_fresh_handle;
+        handle = static_cast<std::int32_t>(static_cast<std::int16_t>(fresh_bits));
+        manager.next_fresh_handle =
+            static_cast<std::uint16_t>(static_cast<std::uint32_t>(fresh_bits) + 1u);
+
+        if (!(handle < int16_vector_count(manager.handle_to_slot))) {
+            const std::int32_t new_capacity = rounded_growth_capacity(handle);
+            if (hooks.resize_int16 != nullptr) {
+                hooks.resize_int16(manager.handle_to_slot,
+                                   new_capacity,
+                                   static_cast<std::int16_t>(-1),
+                                   hooks.user_data);
+            }
+        }
+    }
+
+    if (!(static_cast<std::uint32_t>(int16_vector_count(manager.handle_to_slot)) >
+          static_cast<std::uint32_t>(handle))) {
+        if (hooks.bounds_failure != nullptr) {
+            hooks.bounds_failure(hooks.user_data);
+        }
+        return -1;
+    }
+    manager.handle_to_slot.begin[static_cast<std::uint32_t>(handle)] = slot;
+
+    if (!(static_cast<std::uint32_t>(int16_vector_count(manager.slot_to_handle)) >
+          static_cast<std::uint32_t>(static_cast<std::int32_t>(slot)))) {
+        if (hooks.bounds_failure != nullptr) {
+            hooks.bounds_failure(hooks.user_data);
+        }
+        return -1;
+    }
+    manager.slot_to_handle.begin[static_cast<std::uint32_t>(static_cast<std::int32_t>(slot))] =
+        static_cast<std::int16_t>(handle);
+
+    return handle;
+}
+
+const char* get_resource_name_handle_text(std::int32_t handle,
+                                          const ResourceNameHandleTextHooks& hooks) {
+    if (handle < 0) {
+        return hooks.empty_text;
+    }
+    const ResourceManagerSingleton* const singleton =
+        hooks.get_singleton != nullptr ? hooks.get_singleton(hooks.user_data) : nullptr;
+    const std::int16_t entry_index = singleton->pool.handle_to_slot.begin[handle];
+    const std::uint32_t offset =
+        static_cast<std::uint32_t>(singleton->pool.records.begin[entry_index].name_offset);
+    return reinterpret_cast<const char*>(hooks.arena_base + 4u + offset);
+}
+
+void update_resource_flag_bitmap(ResourceBase& object,
+                                 std::uint8_t value,
+                                 const ResourceBitmap& bitmap) {
+    object.active = value;
+    const std::uint32_t odd_bit = resource_base_even_bit(object, bitmap) + 1u;
+    update_bitmap_bit(bitmap, odd_bit, value != 0u);
+}
+
+void assign_consume_owner_handle5c(OwnerHandle5c& owner,
+                                   SlotRefObject* incoming,
+                                   const SlotRefHooks& hooks) {
+    if (owner.handle_5c != incoming) {
+        if (owner.handle_5c != nullptr) {
+            release_slot_ref(owner.handle_5c, hooks.resolve_base, hooks.destroy_base, hooks.user_data);
+        }
+        owner.handle_5c = incoming;
+        if (incoming != nullptr) {
+            retain_slot_ref(incoming, hooks.resolve_base, hooks.user_data);
+        }
+    }
+    if (incoming != nullptr) {
+        release_slot_ref(incoming, hooks.resolve_base, hooks.destroy_base, hooks.user_data);
+    }
+}
+
+std::int32_t insert_model_resource_name(const char* name,
+                                        const ResourceNamePoolInsertHooks& hooks) {
+    return insert_pooled_resource_name_impl(name, hooks);
+}
+
+ResourceBase* construct_resource_base(ResourceBase& object,
+                                      std::uint32_t unused,
+                                      const ResourceBitmap& bitmap) {
+    (void)unused;
+    if (object.vbtable != nullptr) {
+        auto* const vtable_slot =
+            reinterpret_cast<std::uint8_t*>(&object) + object.vbtable[1];
+        std::memcpy(vtable_slot, &kResourceBaseVirtualVtable, sizeof(kResourceBaseVirtualVtable));
+    }
+    object.field_04 = 0u;
+    object.field_08 = 0u;
+    object.next = nullptr;
+    object.field_10 = 0u;
+    object.active = 1u;
+
+    const std::uint32_t even_bit = resource_base_even_bit(object, bitmap);
+    update_bitmap_bit(bitmap, even_bit, true);
+    update_bitmap_bit(bitmap, even_bit + 1u, true);
+    return &object;
+}
+
+void append_reference_slot(SlotRefVector& vec,
+                           SlotRefObject* const* source,
+                           const SlotRefAppendHooks& hooks) {
+    const std::uintptr_t source_addr = reinterpret_cast<std::uintptr_t>(source);
+    const std::uintptr_t begin_addr = reinterpret_cast<std::uintptr_t>(vec.begin);
+    const std::uintptr_t end_addr = reinterpret_cast<std::uintptr_t>(vec.end);
+    const bool internal = source_addr < end_addr && source_addr >= begin_addr;
+    std::size_t index = 0u;
+    if (internal) {
+        index = static_cast<std::size_t>(source_addr - begin_addr) / sizeof(SlotRefObject*);
+    }
+
+    if (vec.end == vec.capacity_end && hooks.ensure_spare != nullptr) {
+        hooks.ensure_spare(vec, hooks.user_data);
+    }
+
+    if (vec.end != nullptr) {
+        SlotRefObject* const value = internal ? vec.begin[index] : *source;
+        *vec.end = value;
+        retain_slot_ref(value, hooks.resolve_base, hooks.user_data);
+    }
+
+    // Advance even when end is null, matching the original 32-bit pointer increment.
+    vec.end = reinterpret_cast<SlotRefObject**>(
+        reinterpret_cast<std::uintptr_t>(vec.end) + sizeof(SlotRefObject*));
+}
+
+std::int32_t find_worker_resource_name(const char* name,
+                                       const ResourceNameFindHooks& hooks) {
+    return find_resource_name_impl(name, hooks, false);
+}
+
+void assign_resource_index(ResourceIndexObject& object,
+                           const std::int32_t* source,
+                           std::uint32_t unused,
+                           const ResourceIndexAssignHooks& hooks) {
+    (void)unused;
+    std::int32_t old = object.index;
+    if (old != *source) {
+        if (old >= 0) {
+            ResourceManagerSingleton* const singleton = hooks.get_singleton(hooks.user_data);
+            const std::int16_t dense = singleton->pool.handle_to_slot.begin[old];
+            PoolRecord& record = singleton->pool.records.begin[dense];
+            --record.references;
+            if (record.references == 0u) {
+                old = object.index;
+                ResourceManagerSingleton* const remove_singleton =
+                    hooks.get_singleton(hooks.user_data);
+                if (hooks.remove_handle != nullptr) {
+                    hooks.remove_handle(remove_singleton->pool, old, hooks.user_data);
+                }
+            }
+        }
+        const std::int32_t next = *source;
+        object.index = next;
+        if (next >= 0) {
+            ResourceManagerSingleton* const singleton = hooks.get_singleton(hooks.user_data);
+            const std::int16_t dense = singleton->pool.handle_to_slot.begin[next];
+            ++singleton->pool.records.begin[dense].references;
+        }
+    }
+    object.dirty = 1u;
+}
+
+std::int32_t insert_animation_resource_key(const char* name,
+                                           const ResourceNamePoolInsertHooks& hooks) {
+    return insert_pooled_resource_name_impl(name, hooks);
+}
+
+InlineNarrowText* normalize_resource_name(InlineNarrowText& output,
+                                          const char* input,
+                                          const ResourceNameNormalizeHooks& hooks) {
+    output.capacity = 15u;
+    output.length = 0u;
+    output.buffer[0] = 0u;
+
+    std::uint32_t length = 0u;
+    while (input[length] != '\0') {
+        ++length;
+    }
+
+    if (hooks.assign_range != nullptr) {
+        hooks.assign_range(output, input, length, hooks.user_data);
+    } else if (length < 16u) {
+        if (length > 0u) {
+            std::memcpy(output.buffer, input, length);
+        }
+        output.buffer[length] = 0u;
+        output.length = length;
+        output.capacity = 15u;
+    }
+
+    const std::uint32_t count = output.length;
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        char* const data = narrow_text_data(output);
+        std::uint8_t ch = static_cast<std::uint8_t>(data[i]);
+
+        ResourceManagerSingleton* manager =
+            hooks.singleton_slot != nullptr ? *hooks.singleton_slot : nullptr;
+        if (manager == nullptr) {
+            if (hooks.allocate_singleton != nullptr) {
+                manager = hooks.allocate_singleton(sizeof(ResourceManagerSingleton),
+                                                   hooks.user_data);
+            }
+            if (manager != nullptr) {
+                manager->initial_case_flag = 0u;
+                manager->initial_slash_flag = 1u;
+                manager->initial_slash = static_cast<std::uint8_t>('\\');
+                if (hooks.construct_manager != nullptr) {
+                    hooks.construct_manager(manager->pool,
+                                            kAnimationResourceName,
+                                            hooks.user_data);
+                }
+                manager->case_flag = 0u;
+                manager->slash_flag = 1u;
+                manager->slash = static_cast<std::uint8_t>('\\');
+            }
+            if (hooks.singleton_slot != nullptr) {
+                *hooks.singleton_slot = manager;
+            }
+        }
+
+        if (manager != nullptr) {
+            if (manager->case_flag == 0u && ch >= 'A' && ch <= 'Z') {
+                ch = static_cast<std::uint8_t>(ch + ('a' - 'A'));
+            }
+            if (manager->slash_flag != 0u && ch == '\\') {
+                ch = manager->slash;
+            }
+        }
+        data[i] = static_cast<char>(ch);
+    }
+
+    return &output;
+}
+
+std::int32_t find_animation_resource_name(const char* name,
+                                          const ResourceNameFindHooks& hooks) {
+    return find_resource_name_impl(name, hooks, false);
+}
+
+std::int32_t lookup_resource_name(const char* name,
+                                  const ResourceNameFindHooks& hooks) {
+    return find_resource_name_impl(name, hooks, true);
 }
 
 } // namespace rr::recovered::resource
