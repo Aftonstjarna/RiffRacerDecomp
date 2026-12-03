@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "approved": true,
+  "reviewer_role": "trusted_controller",
+  "reviewer": "Isolated reviewer plus trusted cycle compiler/behavior gates",
+  "build_report_sha256": "c23db768d4ddcc924cde38f9a58016ae42f86a4ce5adc769b353c4c75014e400",
+  "behavior_sha256": "4368e33b08ff3a711b3f9283756e666a027228d4d0603df3b7da714f5fb28c08",
+  "functions": [
+    {
+      "scope": "swap-16-bytes-two-buffers",
+      "source_sha256": "959317e15d571d68758cdd6210add2ed3268156fd53e7db11e486a01475e5806",
+      "approved": true,
+      "reason": "Independent checks confirm the candidate source hash (959317e15d571d68758cdd6210add2ed3268156fd53e7db11e486a01475e5806), test hash (3b8ce0117e74e8d00f894ff36dd94fb9200f2801773a8a9595f3bfa107e610aa), and declared 63-byte boundary at VA 0x562390..0x5623ce with padding before and the next routine after. Compiling impl.cpp with /O2 /Oy- /GS- /GR- /EHsc /Zl /Gy /arch:SSE2 /fp:precise produced a single .text$mn section of exactly 63 bytes, byte-identical to both the original Game.exe span and the supplied hex; the disassembly confirms the ECX/EDX __fastcall ABI, equal-pointer early return, forward eight-word exchange preserving overlap behavior, first-pointer wrap suppression, and ebx/esi/edi preservation. The test source contains no original code, compares the actual MSVC-compiled fragment with the original reference over equal, overlapping, adjacent, unaligned and disjoint operands, checks untouched guards, and exercises the wrap and no-access paths. Validation input hashes match the inspected source and reference runtime; mutation runs demonstrate the tests reject incorrect swap counts and out-of-region writes. No fake provenance, boundary mismatch, literal instruction data, or substituted implementation was found."
+    }
+  ],
+  "review_receipt_sha256": "74bc779af6275cfb4272c167d89a248f6c8a7ac8ec0e804af63dcb6bd060c9e7",
+  "limits": [
+    "Complete native compiler fragment and byte-checked reference tested at relocated addresses",
+    "Sampled tests independently reviewed for the specific routine; not all-input equivalence or a full game run",
+    "Original 32-bit ABI; external calls/relocations require a separate qualified recipe"
+  ]
+}

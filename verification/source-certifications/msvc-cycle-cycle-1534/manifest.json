@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "id": "msvc-cycle-cycle-1534",
+  "recipe": "reviewed-fragment-v1",
+  "profile": "O2-frame",
+  "functions": [
+    {
+      "scope": "swap-16-bytes-two-buffers",
+      "stem": "cycle_swap_16_bytes_two_buffers",
+      "source": "Decomp/recovered/msvc/cycle_swap_16_bytes_two_buffers.cpp",
+      "sha256": "959317e15d571d68758cdd6210add2ed3268156fd53e7db11e486a01475e5806"
+    }
+  ]
+}
