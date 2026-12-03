@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "wsNetworkHTTP constructor",
+  "summary": "Recovered Game.exe VA 0x59ed70..0x59ede7 (RVA 0x19dd70, 119 bytes) as readable C++ for the wsNetworkHTTP constructor. The class identity is proven by the stored primary vtable 0xa05a40: vtable[-1] is the CompleteObjectLocator at 0xb73d30, whose type descriptor is 0xbc8e14 and whose name is \".?AVwsNetworkHTTP@@\"; the base vtable at 0xa05a58 resolves to elNetworkHTTP. The sole caller is 0x56fb75, immediately after operator new(0x10) at 0x56fb5e, and the destructor at 0x59edf0 frees the pointer at object +0x04. The observed object is 0x10 bytes: a raw vtable identity word followed by a three-address vector header (begin/end/capacity_end at +0x04/+0x08/+0x0c) with 4-byte elements. The constructor stores 0xa05a40, clears the three header words, then computes (capacity_end - begin) >> 2 with the original signed SAR and compares it unsigned against 0x20; when it is below 32 it calls the accepted u32-vector-reallocate dependency at VA 0x426800 with capacity 0x20 and returns this. Because the three words were just cleared the call is unconditional on the normal path; the observed guard is retained in source form. The original is SEH-framed and loads the /GS cookie at 0xbaabc0 but never runs the cookie checker on this return path. The recovery exposes the original entry as a thiscall member returning this (matching the MSVC constructor ABI and the caller's stored EAX) and also provides an idiomatic C++ constructor that delegates to the same body.",
+  "targets": [
+    "network-parse-object-construct-59ed70"
+  ],
+  "references": [
+    "network-parse-object-construct-59ed70",
+    "u32-vector-reallocate"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 differential harness. The trusted stage assembles the assigned reference at 0x59ed70 and the accepted u32-vector-reallocate reference at 0x426800; locally both fragments were byte-compared against the original Game.exe and are identical (119 and 127 bytes). Exactly two audited test-owned data fixtures are declared: .shared_iat (4096 bytes at 0x92d000) binds only operator new (0x4b4), memmove (0x4a4), operator delete (0x4b0) and std::_Xbad_alloc (0x164), and .shared_cookie (4 bytes at 0xbaabc0) is read by the original and checked unchanged. test_main requires test_install_fs to succeed on test-owned initialized backing and verifies the FS head and seven untouched backing words after every original and recovered call. 78 cases execute both original_network_parse_object_construct_59ed70 and the recovered member from identical prepared 128-byte buffers: 48 deterministic prefills, 14 four-byte-aligned object offsets from 0 to 104, 6 cases with stale vtable/header words, 4 repeated-construction sequences of two and three calls, all-zero and all-0xff prefills, and 4 calls through the idiomatic C++ constructor. Each case compares the returned this pointer, the complete 128-byte object plus guard image, the complete 4096-byte test allocator pool, allocation top, and the ordered import event log. An independent model asserts vtable 0xa05a40, begin=end, capacity_end=begin+0x80, every untouched byte, and events operator new(128), memmove(new_block,0,0) per call with no operator delete. Mutation checks (capacity 0x21 and vtable identity 0xa05a44) were confirmed to fail this harness. Allocation failure, throwing reallocation and SEH/unwind are not executed.",
+  "known_limits": [
+    "The original is SEH-framed and loads the /GS cookie at 0xbaabc0, but this normal path contains no cookie check. The recovered C++ uses ordinary compiler frames; SEH registration, exception dispatch, unwinding, cookie tampering and throwing reallocation are not modeled or tested, and the FS fixture supports normal-path FS:[0] access only.",
+    "Only the observed 0x10-byte object prefix is recovered. The original virtual functions, vtable slot semantics, fields beyond +0x0c, vector element type, ownership policy and the destructor's free behavior remain unresolved. The 0xa05a40 word is an original Windows vtable identity stored as data, not a usable Linux C++ vtable.",
+    "The constructor overwrites any pre-existing begin/end/capacity words without freeing them; this leak is preserved and tested, but allocation failure, the std::_Xbad_alloc path, huge-capacity states and invalid allocator callbacks are not executed.",
+    "The capacity guard is retained in source form but is unreachable as a false branch after the immediately preceding zero stores, so its untaken path cannot be exercised by this constructor.",
+    "u32-vector-reallocate (VA 0x426800) is an integration dependency that the port must supply; the test forwards the recovered call to the accepted original reference rather than expanding that routine.",
+    "Native MSVC 18.00.40629 compiles impl.cpp at O1, O2 and O2 /Oy-; this is a compile check only. The recovered source is not byte-identical to the 119-byte original and no matching-source, whole-executable or all-input equivalence claim is made.",
+    "Null, unmapped, unaligned, short or concurrently observed objects are not tested. All addresses are deliberately 32-bit and the code is not 64-bit ready. The name wsNetworkHTTP and the field name items are evidence-based but exact original member identifiers are not proven."
+  ]
+}

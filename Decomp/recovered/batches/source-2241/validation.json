@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "oracle_verified": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "ee877f19f6c7f2c9d894655abbb576464266194b8354f63d9c6af951a2d5e5ca",
+    "impl.hpp": "62d8c1a1d828fe2f473cad1c1f51d4532e3b53c89b5c7e446e2f379d243b4d29",
+    "test.cpp": "5247e203e28fa7abdbc3c9641d95cac6d2b8094d9860385d78e7085a9b278549"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 127,
+      "candidate_size": 127,
+      "candidate_sha256": "562c236487ab9c07f934b2fbefef95a04e4dad9bb9929709d14e83b1f720349a",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "562c236487ab9c07f934b2fbefef95a04e4dad9bb9929709d14e83b1f720349a",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "u32-vector-reallocate",
+      "rva": 157696,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 119,
+      "candidate_size": 119,
+      "candidate_sha256": "dc23bc0b8cc1258ff8b045d78abbfcc5921b7c0be379f4e433e1194d9fe4571b",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "dc23bc0b8cc1258ff8b045d78abbfcc5921b7c0be379f4e433e1194d9fe4571b",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "network-parse-object-construct-59ed70",
+      "rva": 1699184,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "9d7a6a330068baa98f73acc884197a98ae072987",
+  "test_output": "PASS: wsNetworkHTTP constructor differential cases\n"
+}
