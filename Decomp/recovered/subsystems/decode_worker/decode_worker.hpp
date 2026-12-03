@@ -1,6 +1,6 @@
 #pragma once
 // Consolidated Tier-3 behavioral recovery for Riff Racer decode worker and
-// audio decoder lifecycle (VAs 0x48d7d0, 0x55be40, 0x55cff0, and 0x55c910).
+// audio decoder lifecycle (VAs 0x48d7d0, 0x55be40, 0x55c360, 0x55cff0, and 0x55c910).
 #include "../common/types.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +8,8 @@
 namespace rr::recovered::decode_worker {
 
 inline constexpr std::int32_t kFormatUnavailableStatus = 0x19;
+inline constexpr std::int32_t kNameStateInsufficientBufferStatus = 0x0e;
+inline constexpr std::int32_t kNameStateInterruptedStatus = -11;
 inline constexpr std::uint32_t kDecodeWorkerCreatedFlag = 1u;
 inline constexpr const char* kDisablingFormatsNote = "Note: Disabling all formats.\n";
 
@@ -56,27 +58,48 @@ struct DecodeFormatState {
 static_assert(sizeof(DecodeFormatState) == 0x110, "DecodeFormatState size");
 
 /// Unified 0x6FC8-byte AudioDecoder combining observed regions from
-/// VAs 0x55be40, 0x55cff0, and 0x55c910.
+/// VAs 0x55be40, 0x55c360, 0x55cff0, and 0x55c910.
 struct AudioDecoder {
-    std::uint8_t unknown_0000[0x6D50]{};
-    std::uint32_t stream_flags = 0;              // +0x6D50
+    std::uint8_t unknown_0000[0x0004]{};                 // +0x0000..+0x0003
+    std::uint32_t state_0004 = 0;                        // +0x0004
+    std::uint8_t unknown_0008[0x6CD8 - 0x0008]{};        // +0x0008..+0x6CD7
+    std::uint32_t state_6cd8 = 0;                        // +0x6CD8
+    std::uint32_t state_6cdc = 0;                        // +0x6CDC
+    std::uint32_t state_6ce0 = 0;                        // +0x6CE0
+    std::uint32_t state_6ce4 = 0;                        // +0x6CE4
+    std::uint8_t unknown_6CE8[0x6D00 - 0x6CE8]{};        // +0x6CE8..+0x6CFF
+    std::uint32_t state_6d00 = 0;                        // +0x6D00
+    std::uint32_t state_6d04 = 0;                        // +0x6D04
+    std::uint32_t state_6d08 = 0;                        // +0x6D08
+    std::uint8_t unknown_6D0C[0x6D50 - 0x6D0C]{};        // +0x6D0C..+0x6D4F
+    std::uint32_t stream_flags = 0;                      // +0x6D50
     std::uint8_t unknown_6D54[0x6DA8 - 0x6D54]{};
-    DecodeFormatState format_state{};            // +0x6DA8..+0x6EB7
+    DecodeFormatState format_state{};                    // +0x6DA8..+0x6EB7
     std::uint8_t unknown_6EB8[0x6ED8 - 0x6EB8]{};
-    std::int32_t last_error = 0;                 // +0x6ED8
-    std::uint32_t created = 0;                   // +0x6EDC
+    std::int32_t last_error = 0;                         // +0x6ED8
+    std::uint32_t created = 0;                           // +0x6EDC
     std::uint8_t unknown_6EE0[0x6EE8 - 0x6EE0]{};
-    std::uint32_t metadata_state = 0;            // +0x6EE8
-    std::uint8_t name_storage[0x6F70 - 0x6EEC]{};       // +0x6EEC..+0x6F6F
-    std::uint8_t metadata_structure[0x6FC8 - 0x6F70]{}; // +0x6F70..+0x6FC7
+    std::uint32_t metadata_state = 0;                    // +0x6EE8
+    std::uint8_t name_storage[0x6F6C - 0x6EEC]{};        // +0x6EEC..+0x6F6B
+    std::uint32_t state_6f6c = 0;                        // +0x6F6C
+    std::uint8_t metadata_structure[0x6FC8 - 0x6F70]{};  // +0x6F70..+0x6FC7
 };
 
+static_assert(offsetof(AudioDecoder, state_0004) == 0x0004, "state_0004 offset");
+static_assert(offsetof(AudioDecoder, state_6cd8) == 0x6CD8, "state_6cd8 offset");
+static_assert(offsetof(AudioDecoder, state_6cdc) == 0x6CDC, "state_6cdc offset");
+static_assert(offsetof(AudioDecoder, state_6ce0) == 0x6CE0, "state_6ce0 offset");
+static_assert(offsetof(AudioDecoder, state_6ce4) == 0x6CE4, "state_6ce4 offset");
+static_assert(offsetof(AudioDecoder, state_6d00) == 0x6D00, "state_6d00 offset");
+static_assert(offsetof(AudioDecoder, state_6d04) == 0x6D04, "state_6d04 offset");
+static_assert(offsetof(AudioDecoder, state_6d08) == 0x6D08, "state_6d08 offset");
 static_assert(offsetof(AudioDecoder, stream_flags) == 0x6D50, "stream_flags offset");
 static_assert(offsetof(AudioDecoder, format_state) == 0x6DA8, "format_state offset");
 static_assert(offsetof(AudioDecoder, last_error) == 0x6ED8, "last_error offset");
 static_assert(offsetof(AudioDecoder, created) == 0x6EDC, "created offset");
 static_assert(offsetof(AudioDecoder, metadata_state) == 0x6EE8, "metadata_state offset");
 static_assert(offsetof(AudioDecoder, name_storage) == 0x6EEC, "name_storage offset");
+static_assert(offsetof(AudioDecoder, state_6f6c) == 0x6F6C, "state_6f6c offset");
 static_assert(offsetof(AudioDecoder, metadata_structure) == 0x6F70, "metadata_structure offset");
 static_assert(sizeof(AudioDecoder) == 0x6FC8, "AudioDecoder size");
 
@@ -97,6 +120,13 @@ struct DecoderResetHooks {
 
 struct NameBufferHooks {
     void (*decode_metadata_names)(AudioDecoder* decoder, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct NameStateUpdateHooks {
+    std::int32_t (*step_state)(AudioDecoder* decoder, void* user_data) = nullptr;
+    void (*prepare_output)(AudioDecoder* decoder, void* user_data) = nullptr;
+    void (*finalize_state)(AudioDecoder* decoder, void* user_data) = nullptr;
     void* user_data = nullptr;
 };
 
@@ -121,5 +151,12 @@ std::int32_t get_name_buffers(AudioDecoder* decoder,
                               void** primary,
                               void** metadata_out,
                               const NameBufferHooks& hooks);
+
+/// Drives AudioDecoder name/frame state update loop (original VA 0x55c360),
+/// publishing updated state_6cdc and state_6ce0 outputs on success.
+std::int32_t update_name_state(AudioDecoder* decoder,
+                               std::uint32_t* out_primary,
+                               std::uint32_t* out_secondary,
+                               const NameStateUpdateHooks& hooks);
 
 } // namespace rr::recovered::decode_worker

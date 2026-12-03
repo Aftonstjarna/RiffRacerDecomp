@@ -104,4 +104,58 @@ std::int32_t get_name_buffers(AudioDecoder* decoder,
     return 0;
 }
 
+std::int32_t update_name_state(AudioDecoder* decoder,
+                               std::uint32_t* out_primary,
+                               std::uint32_t* out_secondary,
+                               const NameStateUpdateHooks& hooks) {
+    if (out_secondary != nullptr) {
+        *out_secondary = 0u;
+    }
+    if (decoder == nullptr) {
+        return -1;
+    }
+    if (decoder->state_6ce4 < decoder->state_6d00) {
+        return kNameStateInsufficientBufferStatus;
+    }
+
+    decoder->state_6ce0 = 0u;
+    decoder->state_6f6c = 0u;
+    while (decoder->state_6d04 == 0u) {
+        if (hooks.step_state == nullptr) {
+            return -1;
+        }
+        const std::int32_t status = hooks.step_state(decoder, hooks.user_data);
+        if (status < 0) {
+            return status;
+        }
+    }
+
+    if (decoder->state_0004 != 0u) {
+        decoder->state_0004 = 0u;
+        return kNameStateInterruptedStatus;
+    }
+
+    if (hooks.prepare_output != nullptr) {
+        hooks.prepare_output(decoder, hooks.user_data);
+    }
+
+    // Reload state_6cd8 after prepare_output (0x55c280) before finalizing.
+    const std::uint32_t next_primary = decoder->state_6cd8;
+    decoder->state_6d08 = 0u;
+    decoder->state_6d04 = 0u;
+    decoder->state_6cdc = next_primary;
+
+    if (hooks.finalize_state != nullptr) {
+        hooks.finalize_state(decoder, hooks.user_data);
+    }
+
+    if (out_primary != nullptr) {
+        *out_primary = decoder->state_6cdc;
+    }
+    if (out_secondary != nullptr) {
+        *out_secondary = decoder->state_6ce0;
+    }
+    return 0;
+}
+
 } // namespace rr::recovered::decode_worker

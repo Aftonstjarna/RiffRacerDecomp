@@ -204,12 +204,345 @@ void test_ensure_spare_32() {
     assert(env.realloc_capacities.empty());
 }
 
+void test_table_acquire_and_ref_release() {
+    struct RefEnv {
+        std::vector<std::pair<RefCountedResource*, std::uint32_t>> destroyed;
+    } env{};
+
+    RefCountedResource r0{0x1111u, 2u};
+    RefCountedResource r1{0x2222u, 0u};
+    RefCountedResource* entries[3] = {&r0, nullptr, &r1};
+    ResourceTable table{entries};
+
+    RefCountedResource* out = &r0;
+    acquire_table_resource(table, &out, 1u);
+    assert(out == nullptr);
+
+    acquire_table_resource(table, &out, 0u);
+    assert(out == &r0 && r0.ref_count == 3u);
+
+    acquire_table_resource(table, &out, 2u);
+    assert(out == &r1 && r1.ref_count == 1u);
+
+    RefCountHooks hooks{
+        [](RefCountedResource* obj, std::uint32_t flags, void* user_data) {
+            static_cast<RefEnv*>(user_data)->destroyed.emplace_back(obj, flags);
+        },
+        &env,
+    };
+
+    // Null slot pointer and pointer-to-null are no-ops.
+    release_resource_reference(nullptr, hooks);
+    RefCountedResource* null_slot = nullptr;
+    release_resource_reference(&null_slot, hooks);
+    assert(env.destroyed.empty());
+
+    // Nonzero after decrement does not destroy and preserves slot pointer.
+    RefCountedResource* slot0 = &r0;
+    release_resource_reference(&slot0, hooks);
+    assert(slot0 == &r0 && r0.ref_count == 2u);
+    assert(env.destroyed.empty());
+
+    // Decrement to zero invokes destroy(obj, 1) and does not clear slot.
+    RefCountedResource* slot1 = &r1;
+    release_resource_reference(&slot1, hooks);
+    assert(slot1 == &r1 && r1.ref_count == 0u);
+    assert(env.destroyed.size() == 1 && env.destroyed[0].first == &r1 &&
+           env.destroyed[0].second == 1u);
+
+    // Underflow 0 -> 0xffffffff does not invoke destroy.
+    release_resource_reference(&slot1, hooks);
+    assert(r1.ref_count == 0xffffffffu);
+    assert(env.destroyed.size() == 1);
+}
+
+void test_virtual_base_reference_slot_release() {
+    struct EmbeddedVirtualObject {
+        VirtualBaseRefObject header;
+        std::uint32_t payload = 0x55aa55aau;
+        VirtualRefBase base;
+    };
+
+    struct VbEnv {
+        std::vector<std::pair<VirtualRefBase*, std::uint32_t>> destroyed;
+    } env{};
+
+    const std::ptrdiff_t vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(EmbeddedVirtualObject, base) -
+                                    offsetof(EmbeddedVirtualObject, header.vbtable)),
+    };
+
+    EmbeddedVirtualObject obj{};
+    obj.header.primary_vtable_address = 0x10101010u;
+    obj.header.vbtable = vbtable;
+    obj.base.vtable_address = 0x20202020u;
+    obj.base.ref_count = 2u;
+
+    VirtualBaseRefHooks hooks{
+        nullptr,
+        [](VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+            static_cast<VbEnv*>(user_data)->destroyed.emplace_back(base, flags);
+        },
+        &env,
+    };
+
+    VirtualBaseRefObject* null_slot = nullptr;
+    release_virtual_base_reference_slot(&null_slot, hooks);
+    assert(env.destroyed.empty());
+
+    VirtualBaseRefObject* slot = &obj.header;
+    release_virtual_base_reference_slot(&slot, hooks);
+    assert(slot == &obj.header);
+    assert(obj.base.ref_count == 1u);
+    assert(env.destroyed.empty());
+
+    release_virtual_base_reference_slot(&slot, hooks);
+    assert(slot == &obj.header);
+    assert(obj.base.ref_count == 0u);
+    assert(env.destroyed.size() == 1 && env.destroyed[0].first == &obj.base &&
+           env.destroyed[0].second == 1u);
+
+    // Underflow 0 -> 0xffffffff does not invoke destroy.
+    release_virtual_base_reference_slot(&slot, hooks);
+    assert(obj.base.ref_count == 0xffffffffu);
+    assert(env.destroyed.size() == 1);
+}
+
+struct TestSlotTarget {
+    SlotRefObject header{};
+    std::uint32_t id = 0;
+    VirtualRefBase base{};
+};
+
+void init_slot_target(TestSlotTarget& target,
+                      std::uint32_t id,
+                      std::uint32_t ref_count,
+                      const std::ptrdiff_t* vbtable) {
+    target.header.vbtable = vbtable;
+    target.id = id;
+    target.base.vtable_address = 0x9000u + id;
+    target.base.ref_count = ref_count;
+}
+
+void test_resize_reference_vector() {
+    struct ResizeEnv {
+        std::vector<SlotRefObject*> backing;
+        std::vector<VirtualRefBase*> destroyed;
+        std::vector<std::uint32_t> realloc_caps;
+        std::vector<std::string> length_errors;
+        std::vector<void*> deleted_blocks;
+        int notify_calls = 0;
+        bool throw_on_zero_init = false;
+    } env{};
+
+    const std::ptrdiff_t vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(TestSlotTarget, base)),
+    };
+
+    SlotRefVectorHooks hooks{};
+    hooks.destroy_base = [](VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+        assert(flags == 1u);
+        static_cast<ResizeEnv*>(user_data)->destroyed.push_back(base);
+    };
+    hooks.length_error = [](const char* msg, void* user_data) {
+        static_cast<ResizeEnv*>(user_data)->length_errors.push_back(msg);
+    };
+    hooks.reallocate = [](SlotRefVector& vec, std::uint32_t cap, void* user_data) {
+        auto* e = static_cast<ResizeEnv*>(user_data);
+        e->realloc_caps.push_back(cap);
+        const std::size_t cur_size = static_cast<std::size_t>(vec.end - vec.begin);
+        std::vector<SlotRefObject*> next(cap, nullptr);
+        for (std::size_t i = 0; i < cur_size; ++i) {
+            next[i] = vec.begin[i];
+        }
+        e->backing = std::move(next);
+        vec.begin = e->backing.data();
+        vec.end = e->backing.data() + cur_size;
+        vec.capacity_end = e->backing.data() + cap;
+    };
+    hooks.delete_storage = [](void* block, void* user_data) {
+        static_cast<ResizeEnv*>(user_data)->deleted_blocks.push_back(block);
+    };
+    hooks.user_data = &env;
+
+    // 1. Grow from empty to 4, then 1.5x growth to 6 when requesting 5.
+    SlotRefVector vec{};
+    resize_reference_vector(vec, 0u, hooks);
+    assert(env.realloc_caps.empty());
+
+    resize_reference_vector(vec, 4u, hooks);
+    assert(env.realloc_caps == (std::vector<std::uint32_t>{4u}));
+    assert(vec.end - vec.begin == 4);
+    for (int i = 0; i < 4; ++i) {
+        assert(vec.begin[i] == nullptr);
+    }
+
+    TestSlotTarget t0{};
+    TestSlotTarget t1{};
+    init_slot_target(t0, 0u, 1u, vbtable);
+    init_slot_target(t1, 1u, 2u, vbtable);
+    vec.begin[2] = &t0.header;
+    vec.begin[3] = &t1.header;
+
+    resize_reference_vector(vec, 5u, hooks);
+    assert((env.realloc_caps == std::vector<std::uint32_t>{4u, 6u}));
+    assert(vec.end - vec.begin == 5);
+    assert(vec.capacity_end - vec.begin == 6);
+    assert(vec.begin[4] == nullptr);
+
+    // 2. Shrink from 5 to 2 releases [2..4]: t0 destroyed, t1 decremented to 1.
+    resize_reference_vector(vec, 2u, hooks);
+    assert(vec.end - vec.begin == 2);
+    assert(t0.base.ref_count == 0u && t1.base.ref_count == 1u);
+    assert(env.destroyed == (std::vector<VirtualRefBase*>{&t0.base}));
+
+    // 3. Exception during zero_initialize invokes unwind storage release and rethrows.
+    env.destroyed.clear();
+    vec.begin[0] = &t1.header; // ref_count = 1
+    vec.begin[1] = nullptr;
+    hooks.zero_initialize = [](SlotRefObject**, std::uint32_t, void* user_data) {
+        if (static_cast<ResizeEnv*>(user_data)->throw_on_zero_init) {
+            throw 42;
+        }
+    };
+    env.throw_on_zero_init = true;
+    bool caught = false;
+    try {
+        resize_reference_vector(vec, 8u, hooks);
+    } catch (int code) {
+        caught = (code == 42);
+    }
+    assert(caught);
+    assert(t1.base.ref_count == 0u);
+    assert(env.destroyed == (std::vector<VirtualRefBase*>{&t1.base}));
+    assert(env.deleted_blocks == (std::vector<void*>{env.backing.data()}));
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+}
+
+void test_worker_slot_remove() {
+    struct RemoveEnv {
+        std::vector<VirtualRefBase*> destroyed;
+        std::vector<std::string> events;
+    } env{};
+
+    const std::ptrdiff_t vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(TestSlotTarget, base)),
+    };
+
+    WorkerSlotRemoveHooks hooks{};
+    hooks.notify_flag_1000 = [](void* user_data) {
+        static_cast<RemoveEnv*>(user_data)->events.push_back("notify");
+    };
+    hooks.vector_hooks.destroy_base = [](VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+        assert(flags == 1u);
+        auto* e = static_cast<RemoveEnv*>(user_data);
+        e->destroyed.push_back(base);
+        e->events.push_back("destroy");
+    };
+    hooks.vector_hooks.user_data = &env;
+
+    TestSlotTarget a{}, b{}, c{};
+    init_slot_target(a, 1u, 1u, vbtable);
+    init_slot_target(b, 2u, 1u, vbtable);
+    init_slot_target(c, 3u, 1u, vbtable);
+
+    // 1. Flag 0x1000 notifies, then removes matched slots [A, B, A] -> [B].
+    SlotRefObject* storage[4] = {&a.header, &b.header, &a.header, nullptr};
+    WorkerSlotOwner owner{};
+    owner.flags = kWorkerFlagExternalNotify;
+    owner.slots = {storage, storage + 3, storage + 4};
+    a.base.ref_count = 2u;
+
+    remove_worker_slot(owner, &a.header, hooks);
+    assert(!env.events.empty() && env.events[0] == "notify");
+    assert(owner.slots.end - owner.slots.begin == 1);
+    assert(owner.slots.begin[0] == &b.header);
+    assert(a.base.ref_count == 0u && b.base.ref_count == 1u);
+    assert(env.destroyed == (std::vector<VirtualRefBase*>{&a.base}));
+
+    // 2. Adjacent duplicates [A, A, B] skip the shifted duplicate on the single pass.
+    env.events.clear();
+    env.destroyed.clear();
+    init_slot_target(a, 1u, 2u, vbtable);
+    init_slot_target(b, 2u, 1u, vbtable);
+    SlotRefObject* dup_storage[3] = {&a.header, &a.header, &b.header};
+    owner.flags = 0u;
+    owner.slots = {dup_storage, dup_storage + 3, dup_storage + 3};
+
+    remove_worker_slot(owner, &a.header, hooks);
+    assert(env.events.empty());
+    assert(owner.slots.end - owner.slots.begin == 2);
+    assert(owner.slots.begin[0] == &a.header && owner.slots.begin[1] == &b.header);
+    assert(a.base.ref_count == 1u && b.base.ref_count == 1u);
+}
+
+void test_worker_global_record_construct() {
+    struct FormatEnv {
+        int calls = 0;
+        char* dst = nullptr;
+        std::size_t size = 0;
+        const char* fmt = nullptr;
+        const char* val = nullptr;
+        char first_byte_before_format = 0x7f;
+    } env{};
+
+    WorkerGlobalRecord rec{};
+    std::memset(static_cast<void*>(&rec), 0xa5, sizeof(rec));
+
+    WorkerGlobalRecordHooks hooks{
+        [](char* dst, std::size_t size, const char* fmt, const char* val, void* user_data) -> int {
+            auto* e = static_cast<FormatEnv*>(user_data);
+            ++e->calls;
+            e->dst = dst;
+            e->size = size;
+            e->fmt = fmt;
+            e->val = val;
+            e->first_byte_before_format = dst[0];
+            return std::snprintf(dst, size, fmt, val);
+        },
+        "%s",
+        "worker",
+        &env,
+    };
+
+    WorkerGlobalRecord* ret = construct_worker_global_record(rec, hooks);
+    assert(ret == &rec);
+    assert(rec.field_00 == -1);
+    assert(rec.field_04 == 0u);
+    assert(rec.field_08 == -1);
+    assert(rec.field_0c == 0u);
+    for (std::uint32_t v : rec.fields_30_through_64) {
+        assert(v == 0u);
+    }
+    for (std::size_t i = 0; i < 0x100; ++i) {
+        assert(rec.table_a[i] == 0u);
+        assert(rec.table_b[i] == 0u);
+    }
+    assert(rec.field_468 == 0u);
+
+    assert(env.calls == 1);
+    assert(env.dst == rec.name);
+    assert(env.size == 0x20u);
+    assert(env.first_byte_before_format == '\0');
+    assert(std::strcmp(rec.name, "worker") == 0);
+    // Bytes after formatted NUL in name[7..31] were not pre-cleared by the constructor.
+    assert(static_cast<unsigned char>(rec.name[0x1f]) == 0xa5u);
+}
+
 } // namespace
 
 int main() {
     test_destroy_and_thunk();
     test_dispose_record_vector();
     test_ensure_spare_32();
+    test_table_acquire_and_ref_release();
+    test_virtual_base_reference_slot_release();
+    test_resize_reference_vector();
+    test_worker_slot_remove();
+    test_worker_global_record_construct();
     std::printf("PASS: test-resource\n");
     return 0;
 }

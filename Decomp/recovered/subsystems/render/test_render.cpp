@@ -99,6 +99,81 @@ int main() {
         assert(bindings.tables[4][279] == &b_noop);
     }
 
-    std::cout << "PASS: subsystems/render matrix scale, shader base ctor, and binding cleanup\n";
+    // 4. Shader base destructor: restores kWsShaderVtable without touching any other fields.
+    {
+        ShaderBase s;
+        s.vtable = 0x12345678u;
+        s.unknown_04 = 0xaaaa0004u;
+        s.unknown_08 = 0xaaaa0008u;
+        for (auto& f : s.fields_0c_through_38) f = 0xdeadbeefu;
+        s.unknown_3c = 0xaaaa003cu;
+        s.unknown_40 = 0xaaaa0040u;
+        s.field_44 = 0xdeadbeefu;
+        s.unknown_48 = 0xaaaa0048u;
+        s.unknown_4c = 0xaaaa004cu;
+        s.field_50 = 0xdeadbeefu;
+        s.field_54 = 0xdeadbeefu;
+
+        destroy_shader_base(s);
+        assert(s.vtable == kWsShaderVtable);
+        assert(s.unknown_04 == 0xaaaa0004u && s.unknown_08 == 0xaaaa0008u);
+        for (auto f : s.fields_0c_through_38) assert(f == 0xdeadbeefu);
+        assert(s.unknown_3c == 0xaaaa003cu && s.unknown_40 == 0xaaaa0040u);
+        assert(s.field_44 == 0xdeadbeefu);
+        assert(s.unknown_48 == 0xaaaa0048u && s.unknown_4c == 0xaaaa004cu);
+        assert(s.field_50 == 0xdeadbeefu && s.field_54 == 0xdeadbeefu);
+    }
+
+    // 5. Shader boolean callback: normalizes nonzero bytes to 1 and preserves surrounding bytes.
+    {
+        ShaderBooleanState state{};
+        for (std::size_t i = 0; i < sizeof(state.reserved_00); ++i) {
+            state.reserved_00[i] = static_cast<std::uint8_t>(0xa0u + i);
+        }
+        state.enabled = 0x7fu;
+
+        const std::uint8_t zero_val = 0u;
+        apply_shader_boolean_callback(state, &zero_val);
+        assert(state.enabled == 0u);
+
+        const std::uint8_t high_val = 0x82u;
+        apply_shader_boolean_callback(state, &high_val);
+        assert(state.enabled == 1u);
+
+        const std::uint8_t one_val = 1u;
+        apply_shader_boolean_callback(state, &one_val);
+        assert(state.enabled == 1u);
+
+        for (std::size_t i = 0; i < sizeof(state.reserved_00); ++i) {
+            assert(state.reserved_00[i] == static_cast<std::uint8_t>(0xa0u + i));
+        }
+    }
+
+    // 6. Device indexed handle select: branches on byte +0x03 and indexes +0x04 or +0x420 by +0x44c.
+    {
+        DeviceHandleTable table{};
+        for (std::uint32_t i = 0; i < DeviceHandleTable::kPrimaryHandleCount; ++i) {
+            table.primary_handles[i] = 0x1000u + i;
+        }
+        for (std::uint32_t i = 0; i < DeviceHandleTable::kAlternateHandleCount; ++i) {
+            table.alternate_handles[i] = 0x2000u + i;
+        }
+
+        table.use_primary = 0u;
+        table.active_index = 0u;
+        assert(select_device_indexed_handle(table) == 0x2000u);
+
+        table.active_index = 10u;
+        assert(select_device_indexed_handle(table) == 0x200au);
+
+        table.use_primary = 1u;
+        assert(select_device_indexed_handle(table) == 0x100au);
+
+        table.use_primary = 0xffu;
+        table.active_index = 262u;
+        assert(select_device_indexed_handle(table) == 0x1106u);
+    }
+
+    std::cout << "PASS: subsystems/render matrix scale, shader base ctor/dtor, boolean callback, handle select, and binding cleanup\n";
     return 0;
 }

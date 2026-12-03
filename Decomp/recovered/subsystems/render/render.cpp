@@ -18,6 +18,24 @@ ShaderBase& init_shader_base(ShaderBase& shader) {
     return shader;
 }
 
+void destroy_shader_base(ShaderBase& shader) {
+    shader.vtable = kWsShaderVtable;
+}
+
+void apply_shader_boolean_callback(ShaderBooleanState& state, const std::uint8_t* value) {
+    if (value == nullptr) {
+        return;
+    }
+    state.enabled = (*value != 0u) ? 1u : 0u;
+}
+
+std::uint32_t select_device_indexed_handle(const DeviceHandleTable& table) {
+    if (table.use_primary != 0u) {
+        return table.primary_handles[table.active_index];
+    }
+    return table.alternate_handles[table.active_index];
+}
+
 void cleanup_shader_bindings(ShaderBindings& bindings) {
     for (std::size_t column = 0; column != ShaderBindings::kColumnCount; ++column) {
         for (std::size_t table = 0; table != ShaderBindings::kTableCount; ++table) {

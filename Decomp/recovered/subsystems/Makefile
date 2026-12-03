@@ -5,9 +5,10 @@ AR ?= ar
 OUT ?= ../../../build/subsystems
 
 OBJS := $(OUT)/trackgen.o $(OUT)/render.o $(OUT)/vfs.o $(OUT)/resource.o \
-        $(OUT)/decode_worker.o $(OUT)/network.o
+        $(OUT)/decode_worker.o $(OUT)/network.o $(OUT)/vehicle.o
 TESTS := $(OUT)/test-trackgen $(OUT)/test-render $(OUT)/test-vfs \
-         $(OUT)/test-resource $(OUT)/test-decode-worker $(OUT)/test-network
+         $(OUT)/test-resource $(OUT)/test-decode-worker $(OUT)/test-network \
+         $(OUT)/test-vehicle
 
 .PHONY: all test clean
 all: $(OUT)/libsubsystems.a $(TESTS)
@@ -33,6 +34,9 @@ $(OUT)/decode_worker.o: decode_worker/decode_worker.cpp decode_worker/decode_wor
 $(OUT)/network.o: network/network.cpp network/network.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(OUT)/vehicle.o: vehicle/vehicle.cpp vehicle/vehicle.hpp common/types.hpp Makefile | $(OUT)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 $(OUT)/libsubsystems.a: $(OBJS)
 	rm -f "$@"
 	$(AR) rcs "$@" $^
@@ -55,6 +59,9 @@ $(OUT)/test-decode-worker: decode_worker/test_decode_worker.cpp $(OUT)/libsubsys
 $(OUT)/test-network: network/test_network.cpp $(OUT)/libsubsystems.a network/network.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
 
+$(OUT)/test-vehicle: vehicle/test_vehicle.cpp $(OUT)/libsubsystems.a vehicle/vehicle.hpp common/types.hpp Makefile | $(OUT)
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
+
 test: all
 	$(OUT)/test-trackgen
 	$(OUT)/test-render
@@ -62,6 +69,7 @@ test: all
 	$(OUT)/test-resource
 	$(OUT)/test-decode-worker
 	$(OUT)/test-network
+	$(OUT)/test-vehicle
 
 clean:
 	rm -rf "$(OUT)"

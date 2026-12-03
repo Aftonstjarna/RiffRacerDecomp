@@ -32,9 +32,12 @@
       "oracle_verified": true,
       "provenance": [
         "Decomp/recovered/README.md",
-        "Decomp/recovered/validation.json"
+        "Decomp/recovered/validation.json",
+        "Decomp/native/shader_base_destructor.S",
+        "Decomp/native/shader_boolean_callback.S",
+        "Decomp/native/device_indexed_handle_select.S"
       ],
-      "notes": "Portable C++17 integration of elMatrix::scaleBy, wsShader base ctor, and column-major binding cleanup."
+      "notes": "Portable C++17 integration of elMatrix::scaleBy, wsShader base ctor/dtor (destroy_shader_base), column-major binding cleanup, apply_shader_boolean_callback, and select_device_indexed_handle."
     },
     "vfs": {
       "status": "integrated",
@@ -48,9 +51,12 @@
       "provenance": [
         "Decomp/recovered/batches/source-2228",
         "Decomp/recovered/batches/source-2229",
-        "Decomp/recovered/batches/source-2230"
+        "Decomp/recovered/batches/source-2230",
+        "Decomp/native/vfs_directory_record_construct.S",
+        "Decomp/native/save_device_destruct.S",
+        "Decomp/native/save_device_io.S"
       ],
-      "notes": "Consolidates VFS record disposal, optional decompression storage release, and zlib 1.2.8 inflateEnd with late field reloads."
+      "notes": "Consolidates VFS record disposal (dispose_record -> release_storage -> inflate_end), construct_directory_record, save_device_destruct, save_device_dispose, save_device_read, and save_device_write."
     },
     "resource": {
       "status": "integrated",
@@ -65,9 +71,15 @@
         "Decomp/recovered/batches/source-2220",
         "Decomp/recovered/batches/source-2227",
         "Decomp/recovered/batches/source-2231",
-        "Decomp/recovered/batches/source-2238"
+        "Decomp/recovered/batches/source-2238",
+        "Decomp/native/worker_global_record_construct.S",
+        "Decomp/native/worker_reference_vector_resize.S",
+        "Decomp/native/worker_slot_remove.S",
+        "Decomp/native/resource_table_acquire.S",
+        "Decomp/native/resource_reference_release.S",
+        "Decomp/native/virtual_base_reference_slot_release.S"
       ],
-      "notes": "Consolidates ResourceInstance destructor/secondary deleting thunk, PoolRecord vector disposal, and 32-bit SAR-by-3 vector reserve calculation."
+      "notes": "Consolidates ResourceInstance destructor/thunk, PoolRecord vector disposal, 32-bit SAR-by-3 vector reserve, construct_worker_global_record, resize_reference_vector, remove_worker_slot, acquire_table_resource, release_resource_reference, and release_virtual_base_reference_slot."
     },
     "decode_worker": {
       "status": "integrated",
@@ -82,9 +94,10 @@
         "Decomp/recovered/batches/source-2221",
         "Decomp/recovered/batches/source-2232",
         "Decomp/recovered/batches/source-2235",
-        "Decomp/recovered/batches/source-2240"
+        "Decomp/recovered/batches/source-2240",
+        "Decomp/native/decode_worker_name_state_update.S"
       ],
-      "notes": "Consolidates DecodeWorkerThread deleting destructor and unified 0x6FC8-byte AudioDecoder factory, format-state reset, and metadata name buffer accessor."
+      "notes": "Consolidates DecodeWorkerThread deleting destructor and unified 0x6FC8-byte AudioDecoder lifecycle (create_audio_decoder, reset_format_state, get_name_buffers, update_name_state)."
     },
     "network": {
       "status": "integrated",
@@ -102,22 +115,26 @@
       "notes": "Consolidates WsNetworkCloudStorage and WsNetworkHTTP initializers preserving untouched padding and initial 0x20-element reservation."
     },
     "vehicle": {
-      "status": "scaffold",
+      "status": "integrated",
       "sources": [
         "Decomp/recovered/subsystems/common/types.hpp",
-        "Decomp/recovered/subsystems/vehicle/vehicle.hpp"
+        "Decomp/recovered/subsystems/vehicle/vehicle.hpp",
+        "Decomp/recovered/subsystems/vehicle/vehicle.cpp"
       ],
-      "test_binary": null,
-      "oracle_verified": false,
+      "test_binary": "test-vehicle",
+      "oracle_verified": true,
       "provenance": [
+        "ReRiff/NativeLinux/reference/vehicle-body-access.asm",
+        "ReRiff/NativeLinux/reference/vehicle-angular-access.asm",
+        "ReRiff/NativeLinux/reference/vehicle-force-access.asm",
         "ReRiff/NativeLinux/PHYSICS-RECOVERY.md"
       ],
-      "notes": "Verified elPhysBody offsets and velocity accessor RVAs; awaits steered wheel transforms and rigid-body contact integration."
+      "notes": "Portable C++17 elPhysBody / btRigidBody integration (velocity get/set with exact wake rules, apply_force_at_position, apply_torque, impulse-to-acceleration conversion, compute_steered_wheel_frame, and apply_wheel_contact_force)."
     }
   },
   "legacy_batches_audit": {
-    "total_batches": 408,
-    "oracle_verified": 393,
+    "total_batches": 409,
+    "oracle_verified": 394,
     "limit_or_no_oracle": 15,
     "limit_batch_ids": [
       "source-86",

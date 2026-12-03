@@ -209,11 +209,172 @@ void test_decoder_lifecycle_and_methods() {
     assert(env.events.empty());
 }
 
+struct NameStateUpdateEnv {
+    std::vector<std::string> events;
+    int step_calls = 0;
+    int steps_before_ready = 1;
+    std::int32_t step_status = 0;
+    std::int32_t fail_on_step = -1;
+    bool set_abort_in_step = false;
+    std::uint32_t prepare_6cd8 = 0;
+    std::uint32_t prepare_6ce0 = 0;
+    bool mutate_in_prepare = false;
+    std::uint32_t finalize_6cdc = 0;
+    std::uint32_t finalize_6ce0 = 0;
+    bool mutate_in_finalize = false;
+};
+
+std::int32_t hook_step_state(AudioDecoder* decoder, void* user_data) {
+    auto* env = static_cast<NameStateUpdateEnv*>(user_data);
+    ++env->step_calls;
+    env->events.push_back("step");
+    assert(decoder->state_6ce0 == 0u);
+    assert(decoder->state_6f6c == 0u);
+    if (env->fail_on_step == env->step_calls) {
+        return env->step_status;
+    }
+    if (env->step_calls >= env->steps_before_ready) {
+        decoder->state_6d04 = 1u;
+        if (env->set_abort_in_step) {
+            decoder->state_0004 = 1u;
+        }
+    }
+    return 0;
+}
+
+void hook_prepare_output(AudioDecoder* decoder, void* user_data) {
+    auto* env = static_cast<NameStateUpdateEnv*>(user_data);
+    env->events.push_back("prepare");
+    if (env->mutate_in_prepare) {
+        decoder->state_6cd8 = env->prepare_6cd8;
+        decoder->state_6ce0 = env->prepare_6ce0;
+    }
+}
+
+void hook_finalize_state(AudioDecoder* decoder, void* user_data) {
+    auto* env = static_cast<NameStateUpdateEnv*>(user_data);
+    env->events.push_back("finalize");
+    assert(decoder->state_6d08 == 0u);
+    assert(decoder->state_6d04 == 0u);
+    if (env->mutate_in_finalize) {
+        decoder->state_6cdc = env->finalize_6cdc;
+        decoder->state_6ce0 = env->finalize_6ce0;
+    }
+}
+
+void test_update_name_state() {
+    NameStateUpdateEnv env{};
+    NameStateUpdateHooks hooks{&hook_step_state, &hook_prepare_output, &hook_finalize_state, &env};
+
+    // 1. Null decoder zeroes out_secondary (leaves out_primary untouched) and returns -1.
+    std::uint32_t out_primary = 0x11223344u;
+    std::uint32_t out_secondary = 0x55667788u;
+    assert(update_name_state(nullptr, &out_primary, &out_secondary, hooks) == -1);
+    assert(out_primary == 0x11223344u);
+    assert(out_secondary == 0u);
+    assert(env.events.empty());
+
+    // Null out_secondary on null decoder also succeeds safely.
+    assert(update_name_state(nullptr, nullptr, nullptr, hooks) == -1);
+
+    AudioDecoder decoder{};
+
+    // 2. Unsigned comparison: state_6ce4 < state_6d00 returns 0xe without zeroing state_6ce0/6f6c.
+    decoder.state_6ce4 = 0x7fffffffu;
+    decoder.state_6d00 = 0x80000000u;
+    decoder.state_6ce0 = 99u;
+    decoder.state_6f6c = 88u;
+    out_primary = 0xaaaaaaaaU;
+    out_secondary = 0xbbbbbbbbU;
+    assert(update_name_state(&decoder, &out_primary, &out_secondary, hooks) ==
+           kNameStateInsufficientBufferStatus);
+    assert(out_primary == 0xaaaaaaaaU);
+    assert(out_secondary == 0u);
+    assert(decoder.state_6ce0 == 99u);
+    assert(decoder.state_6f6c == 88u);
+    assert(env.events.empty());
+
+    // 3. step_state negative status propagates immediately without clearing state_0004.
+    decoder.state_6ce4 = 0x80000000u;
+    decoder.state_6d00 = 0x80000000u;
+    decoder.state_6d04 = 0u;
+    decoder.state_0004 = 7u;
+    env.step_calls = 0;
+    env.steps_before_ready = 5;
+    env.fail_on_step = 2;
+    env.step_status = -42;
+    assert(update_name_state(&decoder, &out_primary, &out_secondary, hooks) == -42);
+    assert(env.events == (std::vector<std::string>{"step", "step"}));
+    assert(decoder.state_6ce0 == 0u);
+    assert(decoder.state_6f6c == 0u);
+    assert(decoder.state_0004 == 7u);
+    assert(out_primary == 0xaaaaaaaaU);
+
+    // 4. Multi-iteration step loop ends with state_0004 != 0 -> clears state_0004 and returns -0xb.
+    env = NameStateUpdateEnv{};
+    env.steps_before_ready = 3;
+    env.step_status = 0;
+    env.set_abort_in_step = true;
+    decoder.state_0004 = 0u;
+    decoder.state_6d04 = 0u;
+    decoder.state_6ce0 = 123u;
+    decoder.state_6f6c = 456u;
+    out_secondary = 777u;
+    assert(update_name_state(&decoder, &out_primary, &out_secondary, hooks) ==
+           kNameStateInterruptedStatus);
+    assert(env.events == (std::vector<std::string>{"step", "step", "step"}));
+    assert(decoder.state_0004 == 0u);
+    assert(out_primary == 0xaaaaaaaaU);
+    assert(out_secondary == 0u);
+
+    // 5. state_6d04 already nonzero skips step loop, clears 6d08/6d04, reloads 6cd8->6cdc,
+    //    calls finalize_state, and reloads 6cdc/6ce0 into out_primary/out_secondary.
+    env = NameStateUpdateEnv{};
+    env.mutate_in_prepare = true;
+    env.prepare_6cd8 = 0x12345678u;
+    env.prepare_6ce0 = 0x400u;
+    decoder.state_6d04 = 1u;
+    decoder.state_6d08 = 1u;
+    decoder.state_0004 = 0u;
+    decoder.state_6ce0 = 55u;
+    decoder.state_6f6c = 66u;
+    decoder.state_6cd8 = 0u;
+    decoder.state_6cdc = 0u;
+    assert(update_name_state(&decoder, &out_primary, &out_secondary, hooks) == 0);
+    assert(env.events == (std::vector<std::string>{"prepare", "finalize"}));
+    assert(decoder.state_6d08 == 0u);
+    assert(decoder.state_6d04 == 0u);
+    assert(decoder.state_6cdc == 0x12345678u);
+    assert(out_primary == 0x12345678u);
+    assert(out_secondary == 0x400u);
+
+    // 6. Reload after finalize_state and optional null out-parameters.
+    env = NameStateUpdateEnv{};
+    env.mutate_in_prepare = true;
+    env.prepare_6cd8 = 0x01020304u;
+    env.prepare_6ce0 = 0x100u;
+    env.mutate_in_finalize = true;
+    env.finalize_6cdc = 0xdeadbeefu;
+    env.finalize_6ce0 = 0x800u;
+    decoder.state_6d04 = 0u;
+    decoder.state_6d08 = 9u;
+    assert(update_name_state(&decoder, &out_primary, &out_secondary, hooks) == 0);
+    assert(env.events == (std::vector<std::string>{"step", "prepare", "finalize"}));
+    assert(out_primary == 0xdeadbeefu);
+    assert(out_secondary == 0x800u);
+
+    env.events.clear();
+    decoder.state_6d04 = 1u;
+    assert(update_name_state(&decoder, nullptr, nullptr, hooks) == 0);
+    assert(env.events == (std::vector<std::string>{"prepare", "finalize"}));
+}
+
 } // namespace
 
 int main() {
     test_worker_thread_deleting_destructor();
     test_decoder_lifecycle_and_methods();
+    test_update_name_state();
     std::printf("PASS: test-decode-worker\n");
     return 0;
 }
