@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "VFS zlib inflateEnd callback release",
+  "summary": "Recovered VA 0x5b57f0 (69 bytes, RVA 0x1b47f0) as an ecx-this method equivalent to 32-bit zlib 1.2.8 inflateEnd. It requires a non-null stream, stream.state at +0x1c and stream.zfree at +0x24; if state.window at state+0x34 is non-null it calls zfree(stream.opaque at +0x28, window), then calls a freshly reloaded zfree(stream.opaque, stream.state), clears stream.state, and returns 0. Missing this/state/zfree returns -2 (0xfffffffe). Both callbacks are cdecl with two pointer arguments. Caller 0x598bd4 passes storage+4; caller 0x5c22ed uses a stack-resident object and contains an inlined copy at 0x5c233f. The zlib 1.2.8 version string at VA 0x9f8254, the 0x1bcc-byte state allocation, and window-handling code at 0x5b3fa0 corroborate the z_stream/inflate_state layout. With pinned MSVC 18.00.40629 /O2 and /O2 /Oy-, the readable member method generated all 69 original bytes locally; that is optional local evidence, not coordinator-certified matching credit.",
+  "targets": [
+    "vfs-callback-release-5b57f0"
+  ],
+  "references": [
+    "vfs-callback-release-5b57f0"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "13 differential scenarios call the accepted original_vfs_callback_release_5b57f0 and the recovered member method on identical fresh fixtures. Cases cover normal release with and without a window; null this, null state and null zfree; first-callback mutation of state+opaque, zfree, state-to-null, window, and all fields; plus no-window mutation cases. Assertions check return 0/-2, ordered cdecl callback identity/opaque/address, exactly one or two frees, window freed only when non-null, final state==0, all other z_stream fields and the inflate_state prefix unchanged, the second state untouched, and 16-byte fixture guards intact. Failure paths compare every fixture byte before and after. Built and run with the fixed GCC -m32 -O0 flags, rerun at -O2, and compiled cleanly with MSVC2013 at O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "Original symbols are stripped; the zlib inflateEnd identification rests on layout, caller sequence, the zlib 1.2.8 string and related window code. Exact original class/member names and full inflate_state fields beyond +0x34 remain unresolved.",
+    "Tests use logging callbacks, not a real allocator or OS free; allocation ownership outside this routine and actual zlib stream initialization/inflate operation are not exercised.",
+    "A callback that replaces zfree with null or an invalid address would fault in the original; exception dispatch, unwind behavior and invalid/non-mapped pointers are outside this controlled normal-path test.",
+    "The original and recovery use 32-bit x86 layouts; a 64-bit port must adapt pointer widths and the ABI.",
+    "Local pinned MSVC /O2 and /O2 /Oy- builds reproduced the exact 69 original bytes, but this remains optional local evidence; classification stays high_level_unmatched and no coordinator-certified matching credit is claimed.",
+    "Concurrent mutation by other threads and real filesystem/compression effects are untested."
+  ]
+}
