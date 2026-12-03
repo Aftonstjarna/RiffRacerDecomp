@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Decode-worker name buffer accessor",
+  "summary": "Recovered the 117-byte accessor at original VA 0x0055C910 (RVA 0x15C910, through the RET at 0x0055C984) as portable C++ for the 0x6FC8-byte decode-worker audio decoder. The original uses the game's internal caller-clean register convention: ECX is the decoder or null, EDX is the primary out-parameter, and the metadata out-parameter is a caller-cleaned stack argument; EAX is -1 only for a null decoder, otherwise 0. The routine first zeroes each non-null out-parameter, then rejects a null decoder, then tests only low byte bits 0 and 1 at +0x6EE8. If both are clear it returns without calling any helper. Otherwise it calls the external thiscall helper at 0x0058B720 (ID3-style metadata-name refresh, outside this extent), writes +0x6EEC to the primary output only when low byte bit 1 at +0x6D50 is set and the pointer is non-null, unconditionally writes +0x6F70 to the metadata output when non-null, and rewrites +0x6EE8 as (value_re_read_after_helper & 0xFFFFFFFE) | 2, preserving bits 2..31. The helper's return value is ignored. The sole direct caller at 0x004F89E8 is inside the accepted decode-worker-name-free span and uses the two results as a fallback name buffer and a metadata structure. The implementation preserves the output-before-null ordering, the byte-only gate, the after-helper reads of both flag words, the state re-read, and the primary-then-metadata store order.",
+  "targets": [
+    "decode-worker-name-buffers"
+  ],
+  "references": [
+    "decode-worker-name-buffers"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "A GCC regparm(3) adapter places the original arguments in EAX(dummy)/EDX(primary)/ECX(decoder) with a caller-cleaned stack metadata pointer, matching the original register convention and plain RET. The test performs 2,035 direct original-oracle comparisons on every safe branch: low state bits {0,0} with upper bits and arbitrary stream flags, null decoders with arbitrary state including set low bits, all four null/non-null combinations of the two outputs, five object fill patterns, and aliasing cases where an out-pointer store clears +0x6EE8 or +0x6D50 before the gate is tested (including null decoders with outputs pointing into object storage). Each comparison checks the result, both out values, the complete 0x6FE8-byte guarded object image including 16-byte front/rear guards, and that the 0x0058B720 helper was never entered. The helper-call path uses a controlled stub for the un-recovered 0x0058B720 and runs 12,800 checks plus shared-slot ordering checks: initial state values with either/both low bits set, stream-flag bit 1 set/clear, null/non-null outputs, and stub mutations of metadata_state and stream_flags. These verify the helper is called exactly once with the decoder as receiver, sees both outputs already zeroed, and that the primary gate and state update read the fields after the helper, clear bit 0, set bit 1, preserve upper bits, and use the post-helper values. Every active case compares the full guarded image against an expected image, so untouched bytes and guards are verified too. test_main returns zero only if all checks pass.",
+  "known_limits": [
+    "The external helper at 0x0058B720 is not in the accepted reference set, so the original oracle cannot execute the nonzero-low-state path in this test; that path is checked against controlled stub observations and explicitly computed expected values derived from the original instructions rather than by running the original through the helper.",
+    "The original entry is not C++ thiscall or MSVC fastcall: it uses ECX plus EDX and a caller-cleaned stack argument. The recovered source exposes a portable cdecl semantic entry with an explicit decoder pointer; integration at the original call site requires a small register-convention adapter. A native __fastcall declaration would make the callee pop the stack argument and therefore would not match the original.",
+    "Field names and types beyond the observed offsets are unresolved. The metadata structure at +0x6F70 and the name storage at +0x6EEC are modeled as opaque byte regions; the ID3/TIT2/TALB/TPE1/TYER/TCON parsing inside 0x0058B720 and the metadata payload contents are outside this 117-byte recovery.",
+    "The 0x6FC8 object size comes from the accepted decode-worker factory at 0x0055BE40; only the fields touched by this routine are asserted.",
+    "The test uses naturally aligned, valid out-parameter pointers and a valid full object. Invalid or unaligned caller pointers are not exercised, matching the original's lack of validation.",
+    "No matching-byte claim is made; the compiled source was not byte-compared with the original."
+  ]
+}
