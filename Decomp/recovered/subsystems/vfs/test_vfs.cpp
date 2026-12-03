@@ -2,6 +2,8 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -530,6 +532,815 @@ void test_save_device_read_and_write() {
     assert(save_device_write(&device, 0, buf, 0u, hooks));
 }
 
+struct SaveConstructEnv {
+    std::vector<SaveDevice*> published;
+};
+
+void record_publish_save_device(SaveDevice* device, void* user_data) {
+    auto* env = static_cast<SaveConstructEnv*>(user_data);
+    env->published.push_back(device);
+}
+
+void test_save_device_construct() {
+    assert(save_device_construct(nullptr) == nullptr);
+
+    SaveDevice* active = nullptr;
+    SaveConstructEnv env{};
+    SaveDeviceConstructHooks hooks{&active, &record_publish_save_device, &env};
+
+    const std::uint8_t patterns[] = {0x00u, 0xaau, 0xffu};
+    SaveDevice prev{};
+    for (std::uint8_t fill : patterns) {
+        SaveDevice device{};
+        auto* raw = reinterpret_cast<std::uint8_t*>(&device);
+        for (std::size_t i = 0u; i < sizeof(device); ++i) {
+            raw[i] = fill;
+        }
+        SaveDevice original_snapshot{};
+        std::memcpy(reinterpret_cast<std::uint8_t*>(&original_snapshot), raw, sizeof(device));
+
+        assert(save_device_construct(&device, hooks) == &device);
+        assert(device.enabled == 1u);
+        assert(device.primary_vtable == kWsSaveDevicePrimaryVtable);
+        assert(device.secondary_vtable == kWsSaveDeviceSecondaryVtable);
+        assert(device.mode == 0u);
+        assert(device.stream == nullptr);
+        assert(device.first.capacity == 7u && device.first.length == 0u &&
+               device.first.storage.inline_chars[0] == u'\0');
+        assert(device.second.capacity == 7u && device.second.length == 0u &&
+               device.second.storage.inline_chars[0] == u'\0');
+        // Untouched padding and inline tail chars remain preserved.
+        assert(std::memcmp(device.reserved_05, original_snapshot.reserved_05,
+                           sizeof(device.reserved_05)) == 0);
+        assert(std::memcmp(&device.first.storage.inline_chars[1],
+                           &original_snapshot.first.storage.inline_chars[1],
+                           7u * sizeof(char16_t)) == 0);
+        assert(std::memcmp(&device.second.storage.inline_chars[1],
+                           &original_snapshot.second.storage.inline_chars[1],
+                           7u * sizeof(char16_t)) == 0);
+        assert(active == &device);
+
+        // Overwrite active with a second device construction.
+        assert(save_device_construct(&prev, hooks) == &prev);
+        assert(active == &prev);
+    }
+    assert(env.published.size() == 6u);
+}
+
+struct SaveCloseEnv {
+    SaveDevice* device = nullptr;
+    void* expected_stream = nullptr;
+    int calls = 0;
+    std::int32_t close_return = 0;
+    bool mutate = false;
+    bool order_ok = true;
+};
+
+std::int32_t hook_save_close(void* stream, void* user_data) {
+    auto* env = static_cast<SaveCloseEnv*>(user_data);
+    ++env->calls;
+    if (stream != env->expected_stream || env->device->mode != 0u ||
+        env->device->stream != env->expected_stream) {
+        env->order_ok = false;
+    }
+    if (env->mutate) {
+        env->device->mode = 0x12345678u;
+        env->device->stream = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x87654320u));
+    }
+    return env->close_return;
+}
+
+void test_save_device_close() {
+    SaveCloseEnv env{};
+    SaveDeviceCloseHooks hooks{&hook_save_close, &env};
+
+    assert(!save_device_close(nullptr, hooks));
+
+    // Null stream leaves mode and other fields untouched without calling close.
+    SaveDevice device{};
+    device.mode = 0xdeadbeefu;
+    device.stream = nullptr;
+    assert(save_device_close(&device, hooks));
+    assert(device.mode == 0xdeadbeefu);
+    assert(device.stream == nullptr);
+    assert(env.calls == 0);
+
+    // Non-null stream clears mode before close, ignores any return code, and clears stream after.
+    int dummy_stream = 42;
+    const std::int32_t close_returns[] = {
+        0, -1, 1, std::numeric_limits<std::int32_t>::max(),
+        std::numeric_limits<std::int32_t>::min()};
+    for (std::int32_t ret : close_returns) {
+        for (int mutate = 0; mutate < 2; ++mutate) {
+            env = SaveCloseEnv{};
+            env.device = &device;
+            env.expected_stream = &dummy_stream;
+            env.close_return = ret;
+            env.mutate = (mutate != 0);
+
+            device.mode = 3u;
+            device.stream = &dummy_stream;
+            assert(save_device_close(&device, hooks));
+            assert(env.calls == 1);
+            assert(env.order_ok);
+            assert(device.stream == nullptr);
+            assert(device.mode == (env.mutate ? 0x12345678u : 0u));
+
+            // Repeated close is a no-op.
+            assert(save_device_close(&device, hooks));
+            assert(env.calls == 1);
+        }
+    }
+}
+
+struct SaveSizeEnv {
+    SaveDevice* device = nullptr;
+    SaveDeviceSizeHooks* hooks_ptr = nullptr;
+    std::vector<std::string> calls;
+    std::vector<void*> seen_streams;
+    std::int32_t initial_pos = 0;
+    std::int32_t end_pos = 0;
+    std::int32_t seek_end_result = 0;
+    std::int32_t seek_restore_result = 0;
+    std::int32_t last_restore_offset = -1;
+    int tells = 0;
+    int seeks = 0;
+    bool mutate_stream = false;
+    void* alt_streams[4]{};
+    bool swap_hooks_on_first_tell = false;
+    SaveTellFn alt_tell = nullptr;
+    SaveSeekFn alt_seek = nullptr;
+    bool alt_seek_called = false;
+};
+
+std::int32_t hook_size_tell(void* stream, void* user_data) {
+    auto* env = static_cast<SaveSizeEnv*>(user_data);
+    const std::size_t idx = env->calls.size();
+    env->calls.push_back("tell");
+    env->seen_streams.push_back(stream);
+    const std::int32_t result = (env->tells++ == 0) ? env->initial_pos : env->end_pos;
+    if (env->mutate_stream && idx < 3u) {
+        env->device->stream = env->alt_streams[idx + 1u];
+    }
+    if (env->swap_hooks_on_first_tell && env->tells == 1 && env->hooks_ptr != nullptr) {
+        env->hooks_ptr->tell = env->alt_tell;
+        env->hooks_ptr->seek = env->alt_seek;
+    }
+    return result;
+}
+
+std::int32_t hook_size_alt_tell(void*, void*) {
+    assert(false && "ftell should have been cached once");
+    return -1;
+}
+
+std::int32_t hook_size_seek(void* stream,
+                            std::int32_t offset,
+                            std::int32_t origin,
+                            void* user_data) {
+    auto* env = static_cast<SaveSizeEnv*>(user_data);
+    const std::size_t idx = env->calls.size();
+    env->calls.push_back("seek");
+    env->seen_streams.push_back(stream);
+    const bool is_restore = (env->seeks++ != 0);
+    if (!is_restore) {
+        assert(offset == 0 && origin == 2);
+    } else {
+        assert(origin == 0);
+        env->last_restore_offset = offset;
+    }
+    if (env->mutate_stream && idx < 3u) {
+        env->device->stream = env->alt_streams[idx + 1u];
+    }
+    return is_restore ? env->seek_restore_result : env->seek_end_result;
+}
+
+std::int32_t hook_size_alt_seek(void* stream,
+                                std::int32_t offset,
+                                std::int32_t origin,
+                                void* user_data) {
+    auto* env = static_cast<SaveSizeEnv*>(user_data);
+    env->alt_seek_called = true;
+    return hook_size_seek(stream, offset, origin, user_data);
+}
+
+void test_save_device_size() {
+    SaveSizeEnv env{};
+    SaveDeviceSizeHooks hooks{&hook_size_seek, &hook_size_tell, &env};
+
+    assert(save_device_size(nullptr, hooks) == 0);
+
+    SaveDevice device{};
+    device.mode = 5u;
+    assert(save_device_size(&device, hooks) == 0);
+    assert(env.calls.empty());
+
+    int s0 = 1, s1 = 2, s2 = 3, s3 = 4;
+    const std::int32_t positions[] = {
+        0, 1, -1, 4096, std::numeric_limits<std::int32_t>::max(),
+        std::numeric_limits<std::int32_t>::min()};
+    for (std::int32_t pos : positions) {
+        for (std::int32_t end : positions) {
+            env = SaveSizeEnv{};
+            env.device = &device;
+            env.initial_pos = pos;
+            env.end_pos = end;
+            device.stream = &s0;
+            const SaveDevice before = device;
+            assert(save_device_size(&device, hooks) == end);
+            assert(env.calls == (std::vector<std::string>{"tell", "seek", "tell", "seek"}));
+            assert(env.last_restore_offset == pos);
+            assert(std::memcmp(&device, &before, sizeof(device)) == 0);
+        }
+    }
+
+    // Seek-to-end failure short-circuits after 2 calls.
+    env = SaveSizeEnv{};
+    env.device = &device;
+    env.end_pos = 1234;
+    env.seek_end_result = -1;
+    device.stream = &s0;
+    assert(save_device_size(&device, hooks) == 0);
+    assert(env.calls == (std::vector<std::string>{"tell", "seek"}));
+
+    // Seek-restore failure returns 0 after 4 calls.
+    env = SaveSizeEnv{};
+    env.device = &device;
+    env.initial_pos = 77;
+    env.end_pos = 1234;
+    env.seek_restore_result = -1;
+    device.stream = &s0;
+    assert(save_device_size(&device, hooks) == 0);
+    assert(env.calls == (std::vector<std::string>{"tell", "seek", "tell", "seek"}));
+
+    // Stream reload and cached tell vs reloaded seek.
+    env = SaveSizeEnv{};
+    env.device = &device;
+    env.hooks_ptr = &hooks;
+    env.initial_pos = 16;
+    env.end_pos = 2048;
+    env.mutate_stream = true;
+    env.alt_streams[0] = &s0;
+    env.alt_streams[1] = &s1;
+    env.alt_streams[2] = &s2;
+    env.alt_streams[3] = &s3;
+    env.swap_hooks_on_first_tell = true;
+    env.alt_tell = &hook_size_alt_tell;
+    env.alt_seek = &hook_size_alt_seek;
+    device.stream = &s0;
+    assert(save_device_size(&device, hooks) == 2048);
+    assert(env.alt_seek_called);
+    assert(env.seen_streams == (std::vector<void*>{&s0, &s1, &s2, &s3}));
+}
+
+void test_archive_component_lookup() {
+    ArchiveEntry root{};
+    root.first_child = kArchiveInvalidEntryIndex;
+    ArchiveIndex empty_index{};
+    assert(archive_component_lookup(nullptr, "a", &root) == nullptr);
+    assert(archive_component_lookup(&empty_index, nullptr, &root) == nullptr);
+    assert(archive_component_lookup(&empty_index, "a", nullptr) == nullptr);
+    assert(archive_component_lookup(&empty_index, "a", &root) == nullptr);
+
+    // Exercise all 4 18-bit name offset banks: 0x00000, 0x10000, 0x20000, 0x30000.
+    std::vector<char> names(0x30020u, '\0');
+    std::memcpy(&names[0x00005u], "alpha", 6u);
+    std::memcpy(&names[0x10002u], "beta", 5u);
+    std::memcpy(&names[0x20008u], "gamma", 6u);
+    std::memcpy(&names[0x30001u], "Alpha", 6u);
+    std::memcpy(&names[0x00020u], "", 1u);
+    std::memcpy(&names[0x00030u], "dup", 4u);
+
+    ArchiveEntry entries[6]{};
+    entries[0] = {5u, 1u, kArchiveInvalidEntryIndex, 0x0001u};   // bank 0: "alpha"
+    entries[1] = {2u, 2u, kArchiveInvalidEntryIndex, 0x4002u};   // bank 1: "beta"
+    entries[2] = {8u, 3u, kArchiveInvalidEntryIndex, 0x8003u};   // bank 2: "gamma"
+    entries[3] = {1u, 4u, kArchiveInvalidEntryIndex, 0xc004u};   // bank 3: "Alpha"
+    entries[4] = {0x20u, 5u, kArchiveInvalidEntryIndex, 0x0005u}; // ""
+    entries[5] = {0x30u, kArchiveInvalidEntryIndex, kArchiveInvalidEntryIndex, 0x0006u}; // "dup"
+
+    ArchiveIndex index{};
+    index.entries = entries;
+    index.names = names.data();
+    root.first_child = 0u;
+
+    assert(archive_component_lookup(&index, "alpha", &root) == &entries[0]);
+    assert(archive_component_lookup(&index, "beta", &root) == &entries[1]);
+    assert(archive_component_lookup(&index, "gamma", &root) == &entries[2]);
+    assert(archive_component_lookup(&index, "Alpha", &root) == &entries[3]);
+    assert(archive_component_lookup(&index, "", &root) == &entries[4]);
+    assert(archive_component_lookup(&index, "dup", &root) == &entries[5]);
+    assert(archive_component_lookup(&index, "alp", &root) == nullptr);
+    assert(archive_component_lookup(&index, "alphas", &root) == nullptr);
+    assert(archive_component_lookup(&index, "BETA", &root) == nullptr);
+    assert(archive_component_lookup(&index, "missing", &root) == nullptr);
+}
+
+struct IndexHookEnv {
+    int calls = 0;
+};
+
+ArchiveEntry* hook_component_lookup(const ArchiveIndex* index,
+                                    const char* component,
+                                    const ArchiveEntry* parent,
+                                    void* user_data) {
+    auto* env = static_cast<IndexHookEnv*>(user_data);
+    ++env->calls;
+    return archive_component_lookup(index, component, parent);
+}
+
+void test_archive_index_lookup() {
+    assert(archive_index_lookup(nullptr, "dir") == nullptr);
+
+    std::vector<char> names(0x30020u, '\0');
+    const char text[] = "dir\0file\0\0leaf\0dup\0";
+    std::memcpy(&names[0], text, sizeof(text));
+    std::memcpy(&names[0x30000u], "dir", 4u);
+    std::memcpy(&names[0x20004u], "file", 5u);
+
+    ArchiveEntry entries[7]{};
+    // Root children: dir(0)->empty(2)->dup(5). dir children: file(1)->empty(4). empty(2) child: leaf(3).
+    entries[0] = {0u, 2u, 1u, 0xc001u};
+    entries[1] = {4u, 4u, kArchiveInvalidEntryIndex, 0x8002u};
+    entries[2] = {9u, 5u, 3u, 0x0003u};
+    entries[3] = {10u, kArchiveInvalidEntryIndex, kArchiveInvalidEntryIndex, 0x0004u};
+    entries[4] = {9u, kArchiveInvalidEntryIndex, kArchiveInvalidEntryIndex, 0x0005u};
+    entries[5] = {15u, 6u, kArchiveInvalidEntryIndex, 0x0006u};
+    entries[6] = {15u, kArchiveInvalidEntryIndex, kArchiveInvalidEntryIndex, 0x0007u};
+
+    std::uint8_t records[kArchiveRecordStride * 8u]{};
+    ArchiveIndex index{};
+    index.entries = entries;
+    index.records = records;
+    index.names = names.data();
+    index.root.first_child = 0u;
+
+    assert(archive_index_lookup(&index, nullptr) == nullptr);
+    assert(archive_index_lookup(&index, "dir") == records + 28u);
+    assert(archive_index_lookup(&index, "dir\\file") == records + 56u);
+    assert(archive_index_lookup(&index, "") == records + 84u);
+    assert(archive_index_lookup(&index, "\\leaf") == records + 112u);
+    assert(archive_index_lookup(&index, "dir\\") == records + 140u);
+    assert(archive_index_lookup(&index, "dup") == records + 168u);
+    assert(archive_index_lookup(&index, "missing") == nullptr);
+    assert(archive_index_lookup(&index, "dir\\missing") == nullptr);
+    assert(archive_index_lookup(&index, "Dir") == nullptr);
+    assert(archive_index_lookup(&index, "dir/file") == nullptr);
+    assert(archive_index_lookup(&index, "dir\\\\file") == nullptr);
+    assert(archive_index_lookup(&index, "\\") == nullptr);
+
+    std::string overlong(512u, 'a');
+    assert(archive_index_lookup(&index, overlong.c_str()) == nullptr);
+
+    IndexHookEnv hook_env{};
+    ArchiveIndexHooks hooks{&hook_component_lookup, &hook_env};
+    assert(archive_index_lookup(&index, "dir\\file", hooks) == records + 56u);
+    assert(hook_env.calls == 2);
+
+    index.root.first_child = kArchiveInvalidEntryIndex;
+    assert(archive_index_lookup(&index, "") == nullptr);
+    assert(archive_index_lookup(&index, "dir") == nullptr);
+}
+
+struct MountShrinkEnv {
+    MountedArchives* archives = nullptr;
+    MountRecord* shrunk_end = nullptr;
+    int calls = 0;
+};
+
+void* hook_mount_index_lookup(const ArchiveIndex* index, const char* path, void* user_data) {
+    auto* env = static_cast<MountShrinkEnv*>(user_data);
+    ++env->calls;
+    if (env->shrunk_end != nullptr) {
+        env->archives->end = env->shrunk_end;
+    }
+    return archive_index_lookup(index, path);
+}
+
+void test_mounted_archive_search() {
+    std::uint32_t mount_idx = 0xdeadbeefu;
+    assert(mounted_archive_search(nullptr, "first", &mount_idx) == nullptr);
+    assert(mount_idx == 0u);
+
+    ArchiveEntry nodes0[1] = {{0u, kArchiveInvalidEntryIndex, kArchiveInvalidEntryIndex, 1u}};
+    ArchiveEntry nodes1[3] = {
+        {0u, 2u, 1u, 0u},
+        {7u, kArchiveInvalidEntryIndex, kArchiveInvalidEntryIndex, 2u},
+        {12u, kArchiveInvalidEntryIndex, kArchiveInvalidEntryIndex, 0u},
+    };
+    std::uint8_t results0[84]{};
+    std::uint8_t results1[84]{};
+    const char names0[] = "first\0";
+    const char names1[] = "folder\0file\0first\0";
+
+    ArchiveIndex idx0{};
+    idx0.entries = nodes0;
+    idx0.records = results0;
+    idx0.names = names0;
+    idx0.root.first_child = 0u;
+
+    ArchiveIndex idx1{};
+    idx1.entries = nodes1;
+    idx1.records = results1;
+    idx1.names = names1;
+    idx1.root.first_child = 0u;
+
+    MountRecord mounts[2]{};
+    mounts[0].index = &idx0;
+    mounts[1].index = &idx1;
+
+    MountedArchives manager{};
+    manager.begin = mounts;
+    manager.end = mounts; // empty range
+
+    mount_idx = 99u;
+    assert(mounted_archive_search(&manager, "first", &mount_idx) == nullptr);
+    assert(mount_idx == 0u);
+
+    manager.end = mounts + 2;
+    assert(mounted_archive_search(&manager, "first", &mount_idx) == results0 + 28u);
+    assert(mount_idx == 0u);
+
+    assert(mounted_archive_search(&manager, "folder\\file", &mount_idx) == results1 + 56u);
+    assert(mount_idx == 1u);
+
+    assert(mounted_archive_search(&manager, "folder", &mount_idx) == results1);
+    assert(mount_idx == 1u);
+
+    mount_idx = 55u;
+    assert(mounted_archive_search(&manager, "missing", &mount_idx) == nullptr);
+    assert(mount_idx == 0u);
+
+    // Recalculates range length after each failed lookup.
+    MountShrinkEnv shrink_env{&manager, mounts + 1, 0};
+    MountedArchiveSearchHooks shrink_hooks{&hook_mount_index_lookup, nullptr, &shrink_env};
+    assert(mounted_archive_search(&manager, "folder\\file", &mount_idx, shrink_hooks) == nullptr);
+    assert(shrink_env.calls == 1);
+    assert(mount_idx == 0u);
+}
+
+struct ScriptedByteReader {
+    std::vector<std::uint8_t> bytes;
+    std::vector<std::int32_t> returns;
+    std::size_t cursor = 0u;
+    int bad_count = 0;
+};
+
+std::int32_t hook_scripted_read_bytes(ArchiveReader*,
+                                      std::uint8_t* destination,
+                                      std::int32_t count,
+                                      void* user_data) {
+    auto* env = static_cast<ScriptedByteReader*>(user_data);
+    if (count != 1 || env->cursor >= env->bytes.size()) {
+        ++env->bad_count;
+        return -1;
+    }
+    const std::size_t idx = env->cursor++;
+    *destination = env->bytes[idx];
+    return env->returns[idx];
+}
+
+void test_archive_read_le16_and_le32() {
+    ArchiveReaderHooks empty_hooks{};
+    ArchiveReader reader{};
+    std::uint32_t out = 0x12345678u;
+
+    assert(archive_read_le16(nullptr, &out, empty_hooks) == kVfsNullError);
+    assert(out == 0u);
+    out = 0x12345678u;
+    assert(archive_read_le32(nullptr, &out, empty_hooks) == kVfsNullError);
+    assert(out == 0u);
+
+    out = 0x12345678u;
+    assert(archive_read_le16(&reader, &out, empty_hooks) == kVfsOk);
+    assert(out == 0u);
+    out = 0x12345678u;
+    assert(archive_read_le32(&reader, &out, empty_hooks) == kVfsOk);
+    assert(out == 0u);
+
+    const std::int32_t codes[] = {-1, 0, 1, 2};
+    // All 16 return combinations for archive_read_le16.
+    for (int c0 = 0; c0 < 4; ++c0) {
+        for (int c1 = 0; c1 < 4; ++c1) {
+            ScriptedByteReader script{{0xab, 0xcd}, {codes[c0], codes[c1]}, 0u, 0};
+            ArchiveReaderHooks hooks{&hook_scripted_read_bytes, &script};
+            out = 0xffffffffu;
+            assert(archive_read_le16(&reader, &out, hooks) == kVfsOk);
+            assert(script.cursor == 2u && script.bad_count == 0);
+            const std::uint32_t expected =
+                (codes[c0] == 1 ? 0xabu : 0u) + ((codes[c1] == 1 ? 0xcdu : 0u) << 8u);
+            assert(out == expected);
+        }
+    }
+
+    // All 256 return combinations for archive_read_le32.
+    for (int c0 = 0; c0 < 4; ++c0) {
+        for (int c1 = 0; c1 < 4; ++c1) {
+            for (int c2 = 0; c2 < 4; ++c2) {
+                for (int c3 = 0; c3 < 4; ++c3) {
+                    ScriptedByteReader script{
+                        {0x12, 0x34, 0x56, 0x78},
+                        {codes[c0], codes[c1], codes[c2], codes[c3]},
+                        0u,
+                        0};
+                    ArchiveReaderHooks hooks{&hook_scripted_read_bytes, &script};
+                    out = 0xffffffffu;
+                    assert(archive_read_le32(&reader, &out, hooks) == kVfsOk);
+                    assert(script.cursor == 4u && script.bad_count == 0);
+                    const std::uint32_t expected =
+                        (codes[c0] == 1 ? 0x12u : 0u) +
+                        ((codes[c1] == 1 ? 0x34u : 0u) << 8u) +
+                        ((codes[c2] == 1 ? 0x56u : 0u) << 16u) +
+                        ((codes[c3] == 1 ? 0x78u : 0u) << 24u);
+                    assert(out == expected);
+                }
+            }
+        }
+    }
+}
+
+void put_le16(std::uint8_t* dst, std::uint32_t v) {
+    dst[0] = static_cast<std::uint8_t>(v & 0xffu);
+    dst[1] = static_cast<std::uint8_t>((v >> 8u) & 0xffu);
+}
+
+void put_le32(std::uint8_t* dst, std::uint32_t v) {
+    dst[0] = static_cast<std::uint8_t>(v & 0xffu);
+    dst[1] = static_cast<std::uint8_t>((v >> 8u) & 0xffu);
+    dst[2] = static_cast<std::uint8_t>((v >> 16u) & 0xffu);
+    dst[3] = static_cast<std::uint8_t>((v >> 24u) & 0xffu);
+}
+
+struct MemoryArchiveEnv {
+    std::vector<std::uint8_t> image;
+    std::uint64_t base_offset = 0u;
+    int read_calls = 0;
+};
+
+std::int32_t hook_memory_archive_read(ArchiveReader* reader,
+                                      std::uint8_t* destination,
+                                      std::int32_t count,
+                                      void* user_data) {
+    auto* env = static_cast<MemoryArchiveEnv*>(user_data);
+    ++env->read_calls;
+    if (count != 1 || reader == nullptr || reader->state == nullptr) {
+        return -1;
+    }
+    const std::uint64_t pos =
+        (static_cast<std::uint64_t>(reader->state->position_high) << 32u) |
+        static_cast<std::uint64_t>(reader->state->position_low);
+    if (pos < env->base_offset) {
+        return -1;
+    }
+    const std::uint64_t idx = pos - env->base_offset;
+    if (idx >= env->image.size()) {
+        return 0;
+    }
+    *destination = env->image[static_cast<std::size_t>(idx)];
+    const std::uint64_t next = pos + 1u;
+    reader->state->position_low = static_cast<std::uint32_t>(next);
+    reader->state->position_high = static_cast<std::uint32_t>(next >> 32u);
+    return 1;
+}
+
+void test_archive_central_record_read() {
+    ArchiveReaderHooks empty_hooks{};
+    ArchiveCentralRecord rec{};
+    std::uint32_t lho = 0u;
+    assert(archive_central_record_read(nullptr, &rec, &lho, empty_hooks) == kVfsNullError);
+
+    ArchiveReader null_state_reader{};
+    assert(archive_central_record_read(&null_state_reader, &rec, &lho, empty_hooks) ==
+           kVfsNullError);
+
+    // Build a 46-byte central directory record with 64-bit carry in base+record.
+    std::vector<std::uint8_t> header(46u, 0u);
+    put_le32(&header[0], kZipCentralHeaderSignature);
+    put_le16(&header[8], 0x0802u);       // flags
+    put_le16(&header[10], 8u);           // method
+    put_le32(&header[16], 0x11223344u);  // CRC (ignored by central_record_read)
+    put_le32(&header[20], 0x12345678u);  // compressed_size
+    put_le32(&header[24], 0x9abcdef0u);  // uncompressed_size
+    put_le16(&header[28], 65535u);       // name_length
+    put_le16(&header[30], 65535u);       // extra_length
+    put_le16(&header[32], 65535u);       // comment_length
+    put_le32(&header[42], 0x0badf00du);  // local_header_offset
+
+    ArchiveState state{};
+    ArchiveReader reader{};
+    reader.state = &state;
+    reader.base_low = 0xfffffff0u;
+    reader.base_high = 9u;
+    reader.record_low = 0x20u;
+    reader.record_high = 3u;
+
+    ScriptedByteReader script{header, std::vector<std::int32_t>(46u, 1), 0u, 0};
+    ArchiveReaderHooks hooks{&hook_scripted_read_bytes, &script};
+
+    assert(archive_central_record_read(&reader, &rec, &lho, hooks) == kVfsOk);
+    assert(script.cursor == 46u);
+    assert(state.position_low == 0x10u && state.position_high == 13u);
+    assert(rec.flags == 0x0802u);
+    assert(rec.method == 8u);
+    assert(rec.compressed_size == 0x12345678u);
+    assert(rec.uncompressed_size == 0x9abcdef0u);
+    assert(rec.variable_length_sum == 65535u * 3u);
+    assert(lho == 0x0badf00du);
+
+    // Null output pointers are tolerated independently.
+    script.cursor = 0u;
+    assert(archive_central_record_read(&reader, nullptr, nullptr, hooks) == kVfsOk);
+    assert(script.cursor == 46u);
+
+    // Bad signature consumes all 46 bytes, returns -103, and leaves outputs untouched.
+    std::vector<std::uint8_t> bad_header = header;
+    put_le32(&bad_header[0], 0x04034b50u);
+    ScriptedByteReader bad_script{bad_header, std::vector<std::int32_t>(46u, 1), 0u, 0};
+    ArchiveReaderHooks bad_hooks{&hook_scripted_read_bytes, &bad_script};
+    rec = ArchiveCentralRecord{1u, 2u, 3u, 4u, 5u};
+    lho = 0x77777777u;
+    assert(archive_central_record_read(&reader, &rec, &lho, bad_hooks) == kVfsBadSignatureError);
+    assert(bad_script.cursor == 46u);
+    assert(rec.flags == 1u && rec.variable_length_sum == 5u && lho == 0x77777777u);
+
+    // Per-byte read failure: bytes 0..3 fail signature, bytes 4..45 zero-substitute and succeed.
+    for (std::size_t fail_idx = 0u; fail_idx < 46u; ++fail_idx) {
+        std::vector<std::int32_t> returns(46u, 1);
+        returns[fail_idx] = -1;
+        ScriptedByteReader fail_script{header, returns, 0u, 0};
+        ArchiveReaderHooks fail_hooks{&hook_scripted_read_bytes, &fail_script};
+        rec = ArchiveCentralRecord{};
+        lho = 0u;
+        const std::int32_t status =
+            archive_central_record_read(&reader, &rec, &lho, fail_hooks);
+        assert(fail_script.cursor == 46u);
+        assert(status == (fail_idx < 4u ? kVfsBadSignatureError : kVfsOk));
+    }
+}
+
+void write_central_entry(std::uint8_t* dst,
+                         std::uint32_t crc,
+                         std::uint16_t name_len,
+                         std::uint16_t extra_len,
+                         std::uint16_t comment_len,
+                         bool valid_sig) {
+    put_le32(dst, valid_sig ? kZipCentralHeaderSignature : 0x04034b50u);
+    put_le32(dst + 16u, crc);
+    put_le16(dst + 28u, name_len);
+    put_le16(dst + 30u, extra_len);
+    put_le16(dst + 32u, comment_len);
+}
+
+struct VerifyOverrideEnv {
+    ArchiveMember* member = nullptr;
+    int central_calls = 0;
+    int le32_calls = 0;
+    bool return_eof_on_second = false;
+    bool clear_reader_on_le32 = false;
+};
+
+std::int32_t hook_verify_central_override(ArchiveReader*,
+                                          ArchiveCentralRecord* record,
+                                          std::uint32_t*,
+                                          void* user_data) {
+    auto* env = static_cast<VerifyOverrideEnv*>(user_data);
+    ++env->central_calls;
+    if (env->return_eof_on_second && env->central_calls == 2) {
+        return kVfsEndOfList;
+    }
+    record->variable_length_sum = 0u;
+    return kVfsOk;
+}
+
+std::int32_t hook_verify_le32_override(ArchiveReader*, std::uint32_t* result, void* user_data) {
+    auto* env = static_cast<VerifyOverrideEnv*>(user_data);
+    ++env->le32_calls;
+    *result = 0x11111111u;
+    if (env->clear_reader_on_le32) {
+        env->member->reader = nullptr;
+    }
+    return kVfsOk;
+}
+
+void test_archive_member_verify() {
+    ArchiveMemberVerifyHooks empty_hooks{};
+    assert(!archive_member_verify(nullptr, empty_hooks));
+
+    ArchiveMember member{};
+    assert(!archive_member_verify(&member, empty_hooks));
+
+    // Build 3 central records at offsets 8, 60 (8+46+6), 109 (60+46+3).
+    MemoryArchiveEnv mem{};
+    mem.image.assign(200u, 0u);
+    mem.base_offset = (2ull << 32u) | 0xfffffff0ull;
+    write_central_entry(&mem.image[8], 0xfffffff0u, 3u, 2u, 1u, true);
+    write_central_entry(&mem.image[60], 0x00000022u, 0u, 1u, 2u, true);
+    write_central_entry(&mem.image[109], 0x00000081u, 0u, 0u, 0u, true);
+
+    ArchiveState state{};
+    ArchiveReader reader{};
+    reader.state = &state;
+    reader.entry_count = 3u;
+    reader.base_low = 0xfffffff0u;
+    reader.base_high = 2u;
+    reader.central_offset = 8u;
+    member.reader = &reader;
+    // Sum mod 2^32: 0xfffffff0 + 0x22 + 0x81 = 0x00000093.
+    member.expected_sum = 0x00000093u;
+
+    ArchiveMemberVerifyHooks hooks{};
+    hooks.reader = ArchiveReaderHooks{&hook_memory_archive_read, &mem};
+
+    assert(archive_member_verify(&member, hooks));
+    assert(reader.current_index == 2u);
+    assert(reader.current_valid == 1u);
+
+    member.expected_sum = 0x00000092u;
+    assert(!archive_member_verify(&member, hooks));
+
+    // Invalid signature in second record fails even if sum matches prefix.
+    write_central_entry(&mem.image[60], 0x00000022u, 0u, 1u, 2u, false);
+    member.expected_sum = 0xfffffff0u;
+    assert(!archive_member_verify(&member, hooks));
+    assert(reader.current_index == 1u && reader.current_valid == 0u);
+
+    // Override hooks: -100 end-of-list with entry_count == 0 succeeds when sum matches.
+    VerifyOverrideEnv ov_env{};
+    ov_env.member = &member;
+    ov_env.return_eof_on_second = true;
+    reader.entry_count = 0u;
+    member.expected_sum = 0x11111111u;
+    ArchiveMemberVerifyHooks ov_hooks{};
+    ov_hooks.read_central_record_override = &hook_verify_central_override;
+    ov_hooks.read_le32_override = &hook_verify_le32_override;
+    ov_hooks.user_data = &ov_env;
+    assert(archive_member_verify(&member, ov_hooks));
+    assert(ov_env.central_calls == 2 && ov_env.le32_calls == 1);
+
+    // Callback clearing member->reader mid-iteration returns false safely.
+    ov_env = VerifyOverrideEnv{};
+    ov_env.member = &member;
+    ov_env.clear_reader_on_le32 = true;
+    assert(!archive_member_verify(&member, ov_hooks));
+}
+
+void test_archive_member_copy_range_48a350() {
+    // 1. Empty range (including unreadable bounds and null dst) returns dst untouched.
+    const auto* bad_ptr = reinterpret_cast<const WordPair8*>(static_cast<std::uintptr_t>(0x1000u));
+    assert(archive_member_copy_range_48a350(bad_ptr, bad_ptr, nullptr) == nullptr);
+
+    std::uint8_t src[128]{};
+    std::uint8_t dst[128]{};
+    for (std::size_t i = 0u; i < sizeof(src); ++i) {
+        src[i] = static_cast<std::uint8_t>(i * 29u + 3u);
+    }
+
+    // 2. Disjoint copies at aligned and unaligned byte offsets, preserving guards.
+    for (std::size_t count = 1u; count <= 8u; ++count) {
+        std::memset(dst, 0xa5, sizeof(dst));
+        const std::size_t bytes = count * 8u;
+        WordPair8* ret = archive_member_copy_range_48a350(
+            reinterpret_cast<const WordPair8*>(src + 3u),
+            reinterpret_cast<const WordPair8*>(src + 3u + bytes),
+            reinterpret_cast<WordPair8*>(dst + 19u));
+        assert(ret == reinterpret_cast<WordPair8*>(dst + 19u + bytes));
+        assert(std::memcmp(dst + 19u, src + 3u, bytes) == 0);
+        for (std::size_t g = 0u; g < 19u; ++g) {
+            assert(dst[g] == 0xa5u);
+        }
+        assert(dst[19u + bytes] == 0xa5u);
+    }
+
+    // 3. Partial overlap (destination == source + 4) observes 32-bit word copy order.
+    std::uint8_t overlap[32]{};
+    put_le32(&overlap[0], 0x11223344u);
+    put_le32(&overlap[4], 0x55667788u);
+    put_le32(&overlap[8], 0x99aabbcdu);
+    put_le32(&overlap[12], 0xdeadbeefu);
+    WordPair8* ov_ret = archive_member_copy_range_48a350(
+        reinterpret_cast<const WordPair8*>(overlap),
+        reinterpret_cast<const WordPair8*>(overlap + 8u),
+        reinterpret_cast<WordPair8*>(overlap + 4u));
+    assert(ov_ret == reinterpret_cast<WordPair8*>(overlap + 12u));
+    // Word 0 copied to +4, overwriting +4 before word 1 is loaded, so +4 and +8 both equal word 0.
+    std::uint32_t w0 = 0u, w1 = 0u, w2 = 0u, w3 = 0u;
+    std::memcpy(&w0, &overlap[0], 4u);
+    std::memcpy(&w1, &overlap[4], 4u);
+    std::memcpy(&w2, &overlap[8], 4u);
+    std::memcpy(&w3, &overlap[12], 4u);
+    assert(w0 == 0x11223344u);
+    assert(w1 == 0x11223344u);
+    assert(w2 == 0x11223344u);
+    assert(w3 == 0xdeadbeefu);
+
+    // 4. Null destination skips write on first element and advances by 8 bytes.
+    assert(archive_member_copy_range_48a350(bad_ptr,
+                                            reinterpret_cast<const WordPair8*>(
+                                                reinterpret_cast<std::uintptr_t>(bad_ptr) + 8u),
+                                            nullptr) ==
+           reinterpret_cast<WordPair8*>(static_cast<std::uintptr_t>(8u)));
+}
+
 } // namespace
 
 int main() {
@@ -539,6 +1350,16 @@ int main() {
     test_directory_record_construct();
     test_save_device_dispose();
     test_save_device_read_and_write();
+    test_save_device_construct();
+    test_save_device_close();
+    test_save_device_size();
+    test_archive_component_lookup();
+    test_archive_index_lookup();
+    test_mounted_archive_search();
+    test_archive_read_le16_and_le32();
+    test_archive_central_record_read();
+    test_archive_member_verify();
+    test_archive_member_copy_range_48a350();
     std::printf("PASS: test-vfs\n");
     return 0;
 }

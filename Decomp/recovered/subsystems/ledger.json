@@ -35,9 +35,25 @@
         "Decomp/recovered/validation.json",
         "Decomp/native/shader_base_destructor.S",
         "Decomp/native/shader_boolean_callback.S",
-        "Decomp/native/device_indexed_handle_select.S"
+        "Decomp/native/device_indexed_handle_select.S",
+        "Decomp/recovered/batches/source-56",
+        "Decomp/recovered/batches/source-60",
+        "Decomp/recovered/batches/source-197",
+        "Decomp/recovered/batches/source-200",
+        "Decomp/recovered/batches/source-203",
+        "Decomp/recovered/batches/source-218",
+        "Decomp/recovered/batches/source-249",
+        "Decomp/recovered/batches/source-251",
+        "Decomp/recovered/batches/source-252",
+        "Decomp/recovered/batches/source-253",
+        "Decomp/recovered/batches/source-383",
+        "Decomp/recovered/batches/source-458",
+        "Decomp/recovered/batches/source-570",
+        "Decomp/recovered/batches/source-586",
+        "Decomp/recovered/batches/source-588",
+        "Decomp/recovered/batches/source-589"
       ],
-      "notes": "Portable C++17 integration of elMatrix::scaleBy, wsShader base ctor/dtor (destroy_shader_base), column-major binding cleanup, apply_shader_boolean_callback, and select_device_indexed_handle."
+      "notes": "Consolidates elMatrix::scaleBy, wsShader ctors/dtor (base, glass, normalmapped, shadowdraw, carlights, carglass, sea), parameter lookup, slot selection, manager release, slot12 notify, shader boolean callback, device handle select, and device destroy/defaults/texture-cache/pending-targets."
     },
     "vfs": {
       "status": "integrated",
@@ -49,6 +65,17 @@
       "test_binary": "test-vfs",
       "oracle_verified": true,
       "provenance": [
+        "Decomp/recovered/batches/source-7",
+        "Decomp/recovered/batches/source-241",
+        "Decomp/recovered/batches/source-243",
+        "Decomp/recovered/batches/source-1611",
+        "Decomp/recovered/batches/source-1612",
+        "Decomp/recovered/batches/source-1616",
+        "Decomp/recovered/batches/source-2116",
+        "Decomp/recovered/batches/source-2117",
+        "Decomp/recovered/batches/source-2197",
+        "Decomp/recovered/batches/source-2198",
+        "Decomp/recovered/batches/source-2222",
         "Decomp/recovered/batches/source-2228",
         "Decomp/recovered/batches/source-2229",
         "Decomp/recovered/batches/source-2230",
@@ -56,7 +83,7 @@
         "Decomp/native/save_device_destruct.S",
         "Decomp/native/save_device_io.S"
       ],
-      "notes": "Consolidates VFS record disposal (dispose_record -> release_storage -> inflate_end), construct_directory_record, save_device_destruct, save_device_dispose, save_device_read, and save_device_write."
+      "notes": "Consolidates VFS record disposal (dispose_record -> release_storage -> inflate_end), construct_directory_record, archive index/mount/central-record/member helpers, and SaveDevice ctor/close/size/destruct/dispose/read/write."
     },
     "resource": {
       "status": "integrated",
@@ -135,7 +162,7 @@
         "ReRiff/NativeLinux/vehicle_behavior.hpp",
         "ReRiff/NativeLinux/PHYSICS-RECOVERY.md"
       ],
-      "notes": "Portable C++17 elPhysBody / btRigidBody integration and gaVehiclePhys dynamics (Spring, handling math, suspension, drive weight allocation, combined tire forces, steered wheel frames, and apply_four_wheel_forces)."
+      "notes": "Portable C++17 elPhysBody / btRigidBody integration and full PHYSICS-RECOVERY.md gaVehiclePhys/gaPlayerLocal/gaNodeTracker dynamics (Spring, pedals, pace, lane count, input state machine, drive, skid, yaw damping, suspension, combined tires, steered wheel frames, and apply_four_wheel_forces)."
     },
     "ui": {
       "status": "integrated",

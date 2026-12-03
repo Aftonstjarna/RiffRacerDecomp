@@ -67,6 +67,34 @@ inline Vec3 tire_perpendicular(const Vec3& value, const Vec3& normal) {
     return track_sub(value, track_scale(normal, original_dot(normal, value)));
 }
 
+inline float dead_zone(float value, float low, float high) {
+    const bool negative = value < 0.0f;
+    if (negative) {
+        value = -value;
+    }
+    const float result =
+        (value <= low) ? 0.0f
+                       : ((value >= high)
+                              ? 1.0f
+                              : static_cast<float>((static_cast<double>(value) - low) /
+                                                   (static_cast<double>(high) - low)));
+    return negative ? -result : result;
+}
+
+inline void move_towards(float& value, float target, float step) {
+    if (value > target) {
+        value = static_cast<float>(static_cast<double>(value) - step);
+        if (value <= target) {
+            value = target;
+        }
+    } else {
+        value = static_cast<float>(static_cast<double>(value) + step);
+        if (value >= target) {
+            value = target;
+        }
+    }
+}
+
 } // namespace
 
 RigidBodyView to_view(const RigidBodyState& body) {
@@ -642,6 +670,350 @@ FourWheelStepResult apply_four_wheel_forces(RigidBodyState& body,
     }
 
     return result;
+}
+
+Pedals auto_accel_brake(float target, float speed, bool race_active, bool on_ramp) {
+    const float delta = static_cast<float>(static_cast<double>(target) - speed);
+    const float range = (delta > 0.0f) ? 1.34112f : 4.4704f;
+    const float feed = (speed / 44.704f) * 0.01f;
+    float pedal = static_cast<float>(
+        static_cast<double>(static_cast<float>(static_cast<double>(delta) / range)) + feed);
+    if (race_active) {
+        pedal = std::clamp(pedal, -1.0f, 1.0f);
+    }
+    return Pedals{std::max(0.0f, pedal), on_ramp ? 0.0f : std::max(0.0f, -pedal)};
+}
+
+float manual_speed_offset(bool automatic, float accelerator, float brake, float pace_speed) {
+    if (automatic) {
+        return 0.0f;
+    }
+    accelerator = std::clamp(accelerator, 0.0f, 1.0f);
+    brake = std::clamp(brake, 0.0f, 1.0f);
+    const float offset = static_cast<float>(
+        static_cast<double>(accelerator) * 24.0 - static_cast<double>(brake) * 8.0 -
+        (1.0 - accelerator) * 0.1875 * pace_speed);
+    return (static_cast<double>(offset) + pace_speed < 0.0) ? -pace_speed : offset;
+}
+
+PaceResult tick_target_speed(PaceState& state, const PaceInput& input) {
+    if (!input.marker_active) {
+        return PaceResult{input.velocity, false};
+    }
+    const float delta = static_cast<float>(
+        (static_cast<double>(input.pace_speed) - input.speed) * 0.10000000149011612);
+    const float offset = input.vehicle_offset * 0.5f;
+    const float error = static_cast<float>(
+        static_cast<double>(delta) + input.distance_to_marker - input.desired_offset - offset - 1.0);
+    if (state.spring.position == 0.0f) {
+        state.spring.position = error;
+    }
+    const float filtered = state.spring.tick(error, input.dt);
+    float fraction = static_cast<float>(
+        static_cast<double>(filtered) / (filtered > 0.0f ? 100.0 : 10.0));
+    fraction = dead_zone(std::clamp(fraction, -1.0f, 1.0f), 0.001f, 1.0f);
+    const float range = (fraction > 0.0f) ? input.top_speed : 8.9408f;
+    state.target_speed = std::clamp(
+        static_cast<float>(static_cast<double>(range) * fraction + input.pace_speed),
+        0.0f,
+        input.top_speed);
+    const Vec3 horizontal = track_sub(
+        input.velocity,
+        track_scale(input.gravity_direction,
+                    original_dot(input.gravity_direction, input.velocity)));
+    const float horizontal_speed = original_length(horizontal);
+    if (input.speed_override) {
+        state.target_speed = horizontal_speed;
+    }
+    if (error != 0.0f && !input.on_ramp && horizontal_speed > state.target_speed &&
+        horizontal_speed > 0.001f) {
+        return PaceResult{
+            track_scale(input.velocity,
+                        static_cast<float>(static_cast<double>(state.target_speed) /
+                                           horizontal_speed)),
+            true,
+        };
+    }
+    return PaceResult{input.velocity, false};
+}
+
+float compute_lane_count(bool has_both_nodes,
+                         float left0,
+                         float right0,
+                         float left1,
+                         float right1,
+                         float t) {
+    if (!has_both_nodes) {
+        return 3.0f;
+    }
+    const float left = static_cast<float>((static_cast<double>(left1) - left0) * t + left0);
+    const float right = static_cast<float>((static_cast<double>(right1) - right0) * t + right0);
+    return static_cast<float>(
+        static_cast<double>(static_cast<float>(3.0 - (1.0 - left))) - (1.0 - right));
+}
+
+void tick_vehicle_inputs(VehicleInputState& state,
+                         VehicleInput& input,
+                         const InputTuning& tuning,
+                         float dt,
+                         const Vec3& tangent0,
+                         const Vec3& tangent1,
+                         const Vec3& tangent2) {
+    if (input.disabled) {
+        input.accelerator = 0.0f;
+        input.brake = 0.0f;
+        input.steer = 0.0f;
+    }
+    if ((static_cast<double>(input.steer) - state.steering) * state.steering < 0.0) {
+        state.steering = input.steer;
+    }
+    const float onset = std::max(tuning.steer_onset, 0.0001f);
+    move_towards(state.steering,
+                 input.steer,
+                 static_cast<float>(static_cast<double>(static_cast<float>(1.0 / onset)) * dt));
+    move_towards(state.auxiliary, input.auxiliary, dt * 10.0f);
+    float target = std::clamp(
+        static_cast<float>(static_cast<double>(input.accelerator) -
+                           static_cast<double>(input.brake) * 2.0),
+        -2.0f,
+        2.0f);
+    move_towards(state.pedal,
+                 target,
+                 static_cast<float>(static_cast<double>(dt) * 6.666666507720947));
+    state.track_angle = static_cast<float>(std::asin(static_cast<double>(std::clamp(
+        original_dot(original_cross(tangent1, tangent0), tangent2), -1.0f, 1.0f))));
+    const float button = input.drift_pressed ? 1.0f : 0.0f;
+    target = button;
+    float rate = static_cast<float>(
+        1.0 / std::max(state.button_blend < button ? tuning.drift_onset
+                                                   : std::abs(tuning.drift_release),
+                       0.001f));
+    move_towards(state.button_blend, button, static_cast<float>(static_cast<double>(dt) * rate));
+    const float timer_blend = std::clamp(
+        static_cast<float>((static_cast<double>(std::abs(state.drift_timer)) - tuning.drift_delay) /
+                           tuning.drift_onset),
+        0.0f,
+        1.0f);
+    state.button_blend = std::max(state.button_blend, timer_blend);
+    if (tuning.drift_release <= 0.0f) {
+        if (state.latch == 0.0f && (input.drift_pressed || state.button_blend > tuning.drift_hold)) {
+            state.latch = (input.steer > 0.0f) ? -1.0f : ((input.steer < 0.0f) ? 1.0f : 0.0f);
+            state.latch_timer = 0.0f;
+            state.exited = false;
+        }
+        if (static_cast<double>(state.latch) * input.steer > 0.0) {
+            if (state.latch != 0.0f) {
+                state.exited = true;
+            }
+            state.latch = 0.0f;
+        }
+        if (static_cast<double>(state.latch) * input.steer < 0.0) {
+            state.latch_timer = 0.0f;
+        }
+        if (state.latch != 0.0f &&
+            static_cast<double>(state.latch) * state.lateral_acceleration > -2.0) {
+            state.latch_timer = static_cast<float>(static_cast<double>(state.latch_timer) + dt);
+            if (state.latch_timer > 0.0f) {
+                state.latch = 0.0f;
+            }
+        } else {
+            state.latch_timer = 0.0f;
+        }
+        if (state.latch != 0.0f) {
+            target = 1.0f;
+        }
+        rate = static_cast<float>(
+            1.0 / std::max(state.held_blend < target ? tuning.drift_onset
+                                                     : std::abs(tuning.drift_release),
+                           0.001f));
+        move_towards(state.held_blend, target, static_cast<float>(static_cast<double>(dt) * rate));
+    }
+    state.drift = std::max(state.button_blend, state.held_blend);
+    move_towards(state.peak_drift, 0.0f, dt);
+    state.peak_drift = std::max(state.peak_drift, state.drift);
+}
+
+DriveImpulse tick_drive(float mass,
+                        float gear_torque,
+                        float speed,
+                        float player_offset,
+                        float player_boost,
+                        int contact_count,
+                        bool full_forward,
+                        const Vec3& forward,
+                        const Vec3& normal,
+                        float dt) {
+    const Vec3 direction =
+        full_forward ? forward
+                     : track_sub(forward, track_scale(normal, original_dot(normal, forward)));
+    DriveImpulse result{
+        static_cast<float>(static_cast<double>(mass) * gear_torque),
+        speed,
+        direction,
+        Vec3{},
+        false,
+    };
+    const float extra = static_cast<float>(static_cast<double>(player_offset) + player_boost);
+    if (extra == 0.0f || contact_count <= 0) {
+        return result;
+    }
+    const float along = original_dot(forward, direction);
+    float amount = static_cast<float>(static_cast<double>(dt) * extra);
+    if (extra < 0.0f && static_cast<float>(static_cast<double>(amount) * along + speed) < 0.0f &&
+        std::abs(along) > 0.001f) {
+        amount = std::min(0.0f, static_cast<float>(-static_cast<double>(speed) / along));
+    }
+    result.impulse = track_scale(track_scale(direction, amount), mass);
+    result.applied = true;
+    return result;
+}
+
+SkidState compute_skid_state(float lateral_total,
+                             float speed,
+                             float pedal,
+                             float drift,
+                             int contacts,
+                             int gear) {
+    SkidState out;
+    out.smoke = std::clamp(
+        static_cast<float>((static_cast<double>(lateral_total) - 1.0) / (12.5 - 1.0)),
+        0.0f,
+        1.0f);
+    if (contacts > 0) {
+        const bool forward = speed >= -0.25f;
+        if (forward ? (pedal > 0.9f) : (pedal < -0.9f)) {
+            const float ratio = std::clamp(speed / (forward ? 10.0f : -10.0f), 0.0f, 1.0f);
+            out.burnout =
+                static_cast<float>(1.0 - static_cast<float>(static_cast<double>(ratio) * ratio));
+        } else if (forward ? (pedal < -0.9f) : (pedal > 0.9f)) {
+            out.braking = 1.0f;
+        }
+        if (drift > 0.5f && std::abs(speed) > 13.411199569702148) {
+            out.braking = 1.0f;
+        }
+    }
+    if (gear == 0) {
+        out.burnout = 0.0f;
+    }
+    return out;
+}
+
+SkidForce compute_skid_speedup(float mass,
+                               float coefficient,
+                               float lateral_speed,
+                               int contacts,
+                               const Vec3& right,
+                               const Vec3& response,
+                               const Vec3& velocity,
+                               const Vec3& forward,
+                               const Vec3& boost_direction) {
+    if (contacts < 2) {
+        return SkidForce{};
+    }
+    float opposing = original_dot(response, right);
+    opposing = (static_cast<double>(lateral_speed) * opposing > 0.0) ? 0.0f : std::abs(opposing);
+    float acceleration = static_cast<float>(static_cast<double>(coefficient) * opposing);
+    const float squared = static_cast<float>(
+        static_cast<double>(velocity.x) * velocity.x +
+        static_cast<double>(velocity.y) * velocity.y +
+        static_cast<double>(velocity.z) * velocity.z);
+    const Vec3 heading = (squared < 1.0f) ? forward : track_normalize(velocity);
+    const float sideways = std::abs(original_dot(right, heading));
+    const float threshold = static_cast<float>(std::sin(0.1745329350233078));
+    const float blend = std::clamp(
+        static_cast<float>((static_cast<double>(sideways) - threshold) / threshold),
+        0.0f,
+        1.0f);
+    acceleration = std::min(static_cast<float>(static_cast<double>(blend) * acceleration), 60.0f);
+    return SkidForce{
+        track_scale(boost_direction, static_cast<float>(static_cast<double>(mass) * acceleration)),
+        true,
+    };
+}
+
+YawResult compute_yaw_damping(YawState& state, const YawInput& input) {
+    YawResult out{input.angular_velocity, Vec3{}, false, false};
+    const float blend = std::min(std::max(input.damping0, input.damping1), 1.0f);
+    if (blend != 0.0f) {
+        const float yaw_torque = original_dot(input.tire_torque, input.up);
+        out.torque = track_scale(
+            input.up, static_cast<float>(static_cast<double>(0.0f - yaw_torque) * blend));
+        out.apply_torque = true;
+    }
+    state.steering_bias = 0.0f;
+    if (static_cast<double>(input.lateral_acceleration) * state.response_latch < 0.0 &&
+        input.drift < 0.5f) {
+        state.response_latch = 0.0f;
+    }
+    move_towards(state.response_latch, 0.0f, input.dt);
+    if (input.contacts > 0 &&
+        static_cast<double>(input.lateral_speed) * input.lateral_acceleration < -1.0 &&
+        std::abs(input.lateral_speed) > 4.0f) {
+        state.response_latch = (input.lateral_acceleration < 0.0f ? -1.0f : 1.0f) * 0.3f;
+    }
+    if (input.travel < 0.001f) {
+        return out;
+    }
+    float damping = static_cast<float>(static_cast<double>(input.damping0) * 7.0 + 1.0);
+    const float yaw = original_dot(input.angular_velocity, input.up);
+    if (std::abs(yaw) > 6.0f) {
+        damping = 2.0f;
+    }
+    if (input.angle_limit2 != 0.0f && input.angle_limit3 != 0.0f) {
+        const float lane_blend = std::clamp(input.lanes - 2.0f, 0.0f, 1.0f);
+        const float limit = static_cast<float>(
+            static_cast<double>(static_cast<float>(
+                (static_cast<double>(input.angle_limit3) - input.angle_limit2) * lane_blend +
+                input.angle_limit2)) *
+            0.017453293005625408);
+        const float side = original_dot(input.right, input.track_right);
+        float angle =
+            0.0f - static_cast<float>(std::asin(static_cast<double>(std::clamp(side, -1.0f, 1.0f))));
+        angle = std::abs(static_cast<float>(static_cast<double>(yaw) * 0.10000000149011612 + angle));
+        const float excess = std::clamp(
+            static_cast<float>((static_cast<double>(angle) - limit) / 0.2617993950843811),
+            0.0f,
+            1.0f);
+        const float sign = (side < 0.0f) ? -1.0f : ((side > 0.0f) ? 1.0f : 0.0f);
+        state.steering_bias = static_cast<float>(static_cast<double>(sign) * excess);
+        damping = static_cast<float>(
+            static_cast<double>(std::abs(state.steering_bias)) * 2.0 + damping);
+    }
+    const Vec3 perpendicular = track_sub(
+        input.angular_velocity,
+        track_scale(input.up, original_dot(input.up, input.angular_velocity)));
+    out.angular_velocity = track_add(
+        input.angular_velocity,
+        track_scale(track_sub(perpendicular, input.angular_velocity),
+                    static_cast<float>(static_cast<double>(input.dt) * damping)));
+    out.apply_angular_velocity = true;
+    return out;
+}
+
+bool apply_pace_result(RigidBodyState& body, const PaceResult& result) {
+    if (!result.apply_velocity) {
+        return false;
+    }
+    set_linear_velocity(body, result.velocity);
+    return true;
+}
+
+bool apply_skid_force(RigidBodyState& body, const SkidForce& skid) {
+    if (!skid.applied) {
+        return false;
+    }
+    apply_force_at_position(body, skid.force, Vec3{});
+    return true;
+}
+
+bool apply_yaw_result(RigidBodyState& body, const YawResult& yaw) {
+    if (yaw.apply_torque) {
+        apply_torque(body, yaw.torque);
+    }
+    if (yaw.apply_angular_velocity) {
+        set_angular_velocity(body, yaw.angular_velocity);
+    }
+    return yaw.apply_torque || yaw.apply_angular_velocity;
 }
 
 } // namespace rr::recovered::vehicle

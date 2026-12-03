@@ -1,8 +1,9 @@
 #pragma once
 // Consolidated Tier-3 behavioral recovery for Riff Racer VFS record, zlib
-// stream disposal, directory record construction, and save-device I/O
-// (VAs 0x5b57f0, 0x598770, 0x598ba0, 0x561e30, 0x535770, 0x5357a0, 0x535d80, 0x535de0).
+// stream disposal, directory record construction, archive traversal/reading/
+// verification/range-copy, and save-device lifecycle/I/O.
 #include "../common/types.hpp"
+#include <cstddef>
 #include <cstdint>
 
 namespace rr::recovered::vfs {
@@ -10,7 +11,14 @@ namespace rr::recovered::vfs {
 inline constexpr int kZStreamOk = 0;
 inline constexpr int kZStreamError = -2;
 inline constexpr std::int32_t kVfsOk = 0;
+inline constexpr std::int32_t kVfsEndOfList = -100;
 inline constexpr std::int32_t kVfsNullError = -102;
+inline constexpr std::int32_t kVfsBadSignatureError = -103;
+inline constexpr std::uint32_t kZipCentralHeaderSignature = 0x02014b50u;
+inline constexpr std::uint16_t kArchiveInvalidEntryIndex = 0xffffu;
+inline constexpr std::size_t kArchiveRecordStride = 28u;
+inline constexpr std::uint32_t kArchiveCentralHeaderSize = 46u;
+inline constexpr std::uint32_t kWsSaveDeviceBaseSecondaryVtable = 0x009ffe24u;
 inline constexpr std::uint32_t kWsSaveDevicePrimaryVtable = 0x009ffe2cu;
 inline constexpr std::uint32_t kWsSaveDeviceSecondaryVtable = 0x009ffe6cu;
 inline constexpr std::uint32_t kElSaveDeviceVtable = 0x009f99d8u;
@@ -145,6 +153,159 @@ struct SaveDeviceIoHooks {
     void* user_data = nullptr;
 };
 
+using PublishSaveDeviceFn = void (*)(SaveDevice* device, void* user_data);
+
+struct SaveDeviceConstructHooks {
+    SaveDevice** active_slot = nullptr;
+    PublishSaveDeviceFn publish_active = nullptr;
+    void* user_data = nullptr;
+};
+
+using SaveCloseFn = std::int32_t (*)(void* stream, void* user_data);
+
+struct SaveDeviceCloseHooks {
+    SaveCloseFn close = nullptr;
+    void* user_data = nullptr;
+};
+
+using SaveTellFn = std::int32_t (*)(void* stream, void* user_data);
+
+struct SaveDeviceSizeHooks {
+    SaveSeekFn seek = nullptr;
+    SaveTellFn tell = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Archive directory tree node with packed 18-bit name offset and 14-bit record index.
+struct ArchiveEntry {
+    std::uint16_t name_offset_low = 0;
+    std::uint16_t next = 0;
+    std::uint16_t first_child = 0;
+    std::uint16_t flags_and_index = 0;
+};
+static_assert(sizeof(ArchiveEntry) == 8, "ArchiveEntry size mismatch");
+
+/// Archive path-traversal index containing entries, 28-byte records, and packed names.
+struct ArchiveIndex {
+    ArchiveEntry* entries = nullptr;
+    std::uint32_t reserved_04[2]{};
+    std::uint8_t* records = nullptr;
+    std::uint32_t reserved_10[2]{};
+    const char* names = nullptr;
+    std::uint32_t reserved_1c[2]{};
+    ArchiveEntry root{};
+};
+
+/// Mounted archive table entry.
+struct MountRecord {
+    std::uint32_t reserved_00 = 0;
+    std::uint32_t reserved_04 = 0;
+    ArchiveIndex* index = nullptr;
+    std::uint32_t reserved_0c = 0;
+    std::uint32_t reserved_10 = 0;
+};
+
+/// Mounted-archive container holding contiguous mount records [begin, end).
+struct MountedArchives {
+    std::uint8_t reserved_00[0x48]{};
+    MountRecord* begin = nullptr;
+    MountRecord* end = nullptr;
+};
+
+using ArchiveComponentLookupFn = ArchiveEntry* (*)(const ArchiveIndex* index,
+                                                   const char* component,
+                                                   const ArchiveEntry* parent,
+                                                   void* user_data);
+
+struct ArchiveIndexHooks {
+    ArchiveComponentLookupFn component_lookup = nullptr;
+    void* user_data = nullptr;
+};
+
+using ArchiveIndexLookupFn = void* (*)(const ArchiveIndex* index,
+                                       const char* path,
+                                       void* user_data);
+
+struct MountedArchiveSearchHooks {
+    ArchiveIndexLookupFn index_lookup = nullptr;
+    ArchiveComponentLookupFn component_lookup = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Underlying buffered-stream state tracking 64-bit read position.
+struct ArchiveState {
+    std::uint8_t reserved_00[0x30]{};
+    std::uint32_t position_low = 0;
+    std::uint32_t position_high = 0;
+};
+
+/// Selected fields parsed from a 46-byte ZIP central directory record.
+struct ArchiveCentralRecord {
+    std::uint32_t flags = 0;
+    std::uint32_t method = 0;
+    std::uint32_t compressed_size = 0;
+    std::uint32_t uncompressed_size = 0;
+    std::uint32_t variable_length_sum = 0;
+};
+
+/// Archive central-directory reader and cursor state.
+struct ArchiveReader {
+    ArchiveState* state = nullptr;
+    std::uint32_t reserved_04 = 0;
+    std::uint32_t entry_count = 0;
+    std::uint32_t reserved_0c = 0;
+    std::uint32_t base_low = 0;
+    std::uint32_t base_high = 0;
+    std::uint32_t current_index = 0;
+    std::uint32_t reserved_1c = 0;
+    std::uint32_t record_low = 0;
+    std::uint32_t record_high = 0;
+    std::uint32_t current_valid = 0;
+    std::uint8_t reserved_2c[0x10]{};
+    std::uint32_t central_offset = 0;
+    ArchiveCentralRecord record{};
+    std::uint32_t local_header_offset = 0;
+};
+
+/// Archive member descriptor verified against summed central-directory CRCs.
+struct ArchiveMember {
+    ArchiveReader* reader = nullptr;
+    std::uint8_t reserved_04[12]{};
+    std::uint32_t expected_sum = 0;
+};
+
+using ArchiveReadBytesFn = std::int32_t (*)(ArchiveReader* reader,
+                                            std::uint8_t* destination,
+                                            std::int32_t count,
+                                            void* user_data);
+
+struct ArchiveReaderHooks {
+    ArchiveReadBytesFn read_bytes = nullptr;
+    void* user_data = nullptr;
+};
+
+using ArchiveCentralRecordReadFn = std::int32_t (*)(ArchiveReader* reader,
+                                                    ArchiveCentralRecord* record,
+                                                    std::uint32_t* local_header_offset,
+                                                    void* user_data);
+using ArchiveReadLe32Fn = std::int32_t (*)(ArchiveReader* reader,
+                                           std::uint32_t* result,
+                                           void* user_data);
+
+struct ArchiveMemberVerifyHooks {
+    ArchiveReaderHooks reader{};
+    ArchiveCentralRecordReadFn read_central_record_override = nullptr;
+    ArchiveReadLe32Fn read_le32_override = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Eight-byte record copied word-by-word by archive_member_copy_range_48a350.
+struct WordPair8 {
+    std::uint32_t low = 0;
+    std::uint32_t high = 0;
+};
+static_assert(sizeof(WordPair8) == 8, "WordPair8 size mismatch");
+
 /// Move-constructs a UTF-16 small-string (original VA 0x44f6f0).
 WideStringStorage* wide_move_construct(WideStringStorage* dst, WideStringStorage* src);
 
@@ -155,6 +316,11 @@ VfsDirectoryRecord* construct_directory_record(VfsDirectoryRecord* record,
                                                WideStringStorage* source_path,
                                                const DirectoryRecordHooks& hooks = {});
 
+/// Initializes a SaveDevice and optionally publishes it to an active slot
+/// (original VA 0x535710).
+SaveDevice* save_device_construct(SaveDevice* device,
+                                  const SaveDeviceConstructHooks& hooks = {});
+
 /// Non-deleting SaveDevice destructor (original VA 0x5357a0).
 void save_device_destruct(SaveDevice* device, const SaveDeviceDisposeHooks& hooks);
 
@@ -162,6 +328,14 @@ void save_device_destruct(SaveDevice* device, const SaveDeviceDisposeHooks& hook
 SaveDevice* save_device_dispose(SaveDevice* device,
                                 std::uint32_t flags,
                                 const SaveDeviceDisposeHooks& hooks);
+
+/// Closes an open SaveDevice stream, clearing mode before close and stream after
+/// (original VA 0x535c20).
+bool save_device_close(SaveDevice* device, const SaveDeviceCloseHooks& hooks);
+
+/// Queries total stream byte size while preserving the original file position
+/// (original VA 0x535c50).
+std::int32_t save_device_size(SaveDevice* device, const SaveDeviceSizeHooks& hooks);
 
 /// Seeks to offset from start, reads byte_count bytes, stores *bytes_read,
 /// and returns whether stream error indicator is clear (original VA 0x535d80).
@@ -179,5 +353,53 @@ bool save_device_write(SaveDevice* device,
                        const void* buffer,
                        std::uint32_t byte_count,
                        const SaveDeviceIoHooks& hooks);
+
+/// Case-sensitively searches direct children of parent for component
+/// (original VA 0x5991e0).
+ArchiveEntry* archive_component_lookup(const ArchiveIndex* index,
+                                       const char* component,
+                                       const ArchiveEntry* parent);
+
+/// Traverses backslash-separated components from index->root and returns the
+/// matching 28-byte record pointer (original VA 0x598d50).
+void* archive_index_lookup(const ArchiveIndex* index,
+                           const char* path,
+                           const ArchiveIndexHooks& hooks = {});
+
+/// Searches mounted archives in order, storing the matching mount index
+/// (original VA 0x560230).
+void* mounted_archive_search(const MountedArchives* archives,
+                             const char* path,
+                             std::uint32_t* mount_index,
+                             const MountedArchiveSearchHooks& hooks = {});
+
+/// Reads a little-endian 16-bit value from reader, substituting 0 per failed byte
+/// (original VA 0x598150).
+std::int32_t archive_read_le16(ArchiveReader* reader,
+                               std::uint32_t* result,
+                               const ArchiveReaderHooks& hooks);
+
+/// Reads a little-endian 32-bit value from reader, substituting 0 per failed byte
+/// (original VA 0x5981c0).
+std::int32_t archive_read_le32(ArchiveReader* reader,
+                               std::uint32_t* result,
+                               const ArchiveReaderHooks& hooks);
+
+/// Seeks to base+record and parses a 46-byte ZIP central directory header
+/// (original VA 0x5987c0).
+std::int32_t archive_central_record_read(ArchiveReader* reader,
+                                         ArchiveCentralRecord* record,
+                                         std::uint32_t* local_header_offset,
+                                         const ArchiveReaderHooks& hooks);
+
+/// Iterates central directory records and checks summed 32-bit CRCs against
+/// member->expected_sum (original VA 0x560cb0).
+bool archive_member_verify(ArchiveMember* member, const ArchiveMemberVerifyHooks& hooks);
+
+/// Copies [first, last) of 8-byte records as interleaved 32-bit load/store pairs
+/// and returns the advanced destination pointer (original VA 0x48a350).
+WordPair8* archive_member_copy_range_48a350(const WordPair8* first,
+                                            const WordPair8* last,
+                                            WordPair8* destination);
 
 } // namespace rr::recovered::vfs

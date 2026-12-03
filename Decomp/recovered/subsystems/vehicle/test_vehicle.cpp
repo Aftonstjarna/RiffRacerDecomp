@@ -638,6 +638,347 @@ void test_apply_four_wheel_forces_pipeline() {
     assert(approx_equal(mixed_res.drive_denominator, 0.5f));
 }
 
+void test_pedals_and_manual_offset() {
+    // 1. auto_accel_brake: acceleration vs braking ranges, feed-forward, clamp, and ramp suppression
+    const Pedals accel_unclamped = auto_accel_brake(30.0f, 20.0f, false, false);
+    const float expected_feed = (20.0f / 44.704f) * 0.01f;
+    const float expected_raw = static_cast<float>((30.0 - 20.0) / 1.34112f) + expected_feed;
+    assert(approx_equal(accel_unclamped.accelerator, expected_raw, 1e-5f));
+    assert(accel_unclamped.brake == 0.0f);
+
+    const Pedals accel_clamped = auto_accel_brake(30.0f, 20.0f, true, false);
+    assert(approx_equal(accel_clamped.accelerator, 1.0f, 0.0f));
+    assert(accel_clamped.brake == 0.0f);
+
+    const Pedals braking_active = auto_accel_brake(10.0f, 20.0f, true, false);
+    assert(braking_active.accelerator == 0.0f);
+    assert(approx_equal(braking_active.brake, 1.0f, 0.0f));
+
+    const Pedals braking_partial = auto_accel_brake(18.0f, 20.0f, true, false);
+    const float expected_partial =
+        static_cast<float>(-2.0 / 4.4704f) + (20.0f / 44.704f) * 0.01f;
+    assert(braking_partial.accelerator == 0.0f);
+    assert(approx_equal(braking_partial.brake, -expected_partial, 1e-5f));
+
+    // On ramp suppresses brake output while keeping accelerator logic unchanged
+    const Pedals braking_on_ramp = auto_accel_brake(10.0f, 20.0f, true, true);
+    assert(braking_on_ramp.accelerator == 0.0f);
+    assert(braking_on_ramp.brake == 0.0f);
+
+    // 2. manual_speed_offset
+    assert(manual_speed_offset(true, 1.0f, 0.0f, 20.0f) == 0.0f);
+    assert(approx_equal(manual_speed_offset(false, 1.5f, -1.0f, 20.0f), 24.0f)); // clamped accel=1, brake=0
+    // Coasting (accel=0, brake=0): -0.1875 * 16 = -3.0
+    assert(approx_equal(manual_speed_offset(false, 0.0f, 0.0f, 16.0f), -3.0f));
+    // Lower limit prevents negative target speed: -8 - 0.1875*4 = -8.75, clamped to -pace_speed (-4.0)
+    assert(approx_equal(manual_speed_offset(false, 0.0f, 1.0f, 4.0f), -4.0f));
+}
+
+void test_pace_target_speed_and_body_integration() {
+    // 1. Inactive marker leaves velocity untouched
+    PaceState state;
+    state.spring.stiffness = 40.0f;
+    state.spring.friction = matching_friction(40.0f);
+
+    PaceInput in;
+    in.dt = 1.0f / 60.0f;
+    in.pace_speed = 25.0f;
+    in.speed = 25.0f;
+    in.distance_to_marker = 5.0f;
+    in.desired_offset = 0.0f;
+    in.vehicle_offset = 0.0f;
+    in.top_speed = 50.0f;
+    in.velocity = Vec3{0.0f, -2.0f, 30.0f};
+    in.gravity_direction = Vec3{0.0f, -1.0f, 0.0f};
+    in.marker_active = false;
+
+    const PaceResult inactive_res = tick_target_speed(state, in);
+    assert(!inactive_res.apply_velocity);
+    assert(vec_bit_equal(inactive_res.velocity, in.velocity));
+
+    // 2. Behind target (large negative error) lowers target_speed and scales 3D velocity
+    in.marker_active = true;
+    in.distance_to_marker = -4.0f; // error = 0 + (-4) - 0 - 0 - 1 = -5
+    const PaceResult slowed = tick_target_speed(state, in);
+    assert(approx_equal(state.spring.position, -5.0f, 0.05f));
+    assert(state.target_speed < in.pace_speed);
+    assert(slowed.apply_velocity);
+    const float expected_scale = state.target_speed / 30.0f;
+    assert(vec_approx_equal(slowed.velocity,
+                            Vec3{0.0f, -2.0f * expected_scale, 30.0f * expected_scale},
+                            1e-5f));
+
+    // RigidBodyState integration: apply_pace_result wakes sleeping body only when apply_velocity=true
+    RigidBodyState body;
+    body.activation_state = kActivationIslandSleeping;
+    body.deactivation_timer = 2.0f;
+    body.linear_velocity = in.velocity;
+
+    assert(!apply_pace_result(body, inactive_res));
+    assert(body.activation_state == kActivationIslandSleeping);
+    assert(body.deactivation_timer == 2.0f);
+    assert(vec_bit_equal(get_linear_velocity(body), in.velocity));
+
+    assert(apply_pace_result(body, slowed));
+    assert(body.activation_state == kActivationActive);
+    assert(body.deactivation_timer == 0.0f);
+    assert(vec_bit_equal(get_linear_velocity(body), slowed.velocity));
+
+    // 3. On ramp suppresses velocity clamping even when horizontal_speed > target_speed
+    PaceInput ramp_in = in;
+    ramp_in.on_ramp = true;
+    const PaceResult ramp_res = tick_target_speed(state, ramp_in);
+    assert(!ramp_res.apply_velocity);
+    assert(vec_bit_equal(ramp_res.velocity, ramp_in.velocity));
+
+    // 4. speed_override sets target_speed to horizontal_speed (gravity component subtracted)
+    PaceInput override_in = in;
+    override_in.speed_override = true;
+    const PaceResult override_res = tick_target_speed(state, override_in);
+    assert(!override_res.apply_velocity);
+    assert(approx_equal(state.target_speed, 30.0f, 1e-5f));
+}
+
+void test_lane_count() {
+    assert(approx_equal(compute_lane_count(false, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f), 3.0f, 0.0f));
+    assert(approx_equal(compute_lane_count(true, 1.0f, 1.0f, 1.0f, 1.0f, 0.4f), 3.0f, 0.0f));
+    // left = (1.0 - 0.5)*0.25 + 0.5 = 0.625; right = (0.5 - 1.0)*0.25 + 1.0 = 0.875
+    // 3 - (1 - 0.625) - (1 - 0.875) = 3 - 0.375 - 0.125 = 2.5
+    assert(approx_equal(compute_lane_count(true, 0.5f, 1.0f, 1.0f, 0.5f, 0.25f), 2.5f, 1e-6f));
+}
+
+void test_vehicle_inputs() {
+    InputTuning tuning;
+    tuning.steer_onset = 0.2f;
+    tuning.drift_delay = 0.1f;
+    tuning.drift_onset = 0.25f;
+    tuning.drift_release = -0.5f; // <= 0 enables latch behavior
+    tuning.drift_hold = 0.3f;
+
+    VehicleInputState s;
+    s.steering = 0.6f;
+    s.lateral_acceleration = 4.0f; // opposes latch=-1 (product = -4 <= -2, keeps latch alive)
+
+    VehicleInput in;
+    in.accelerator = 1.0f;
+    in.brake = 0.25f;
+    in.steer = 0.2f; // reversal/backoff relative to s.steering=0.6 -> snaps to 0.2
+    in.auxiliary = 0.5f;
+    in.drift_pressed = true;
+
+    const Vec3 t0{0.0f, 0.0f, 1.0f};
+    const Vec3 t1{1.0f, 0.0f, 0.0f};
+    const Vec3 t2{0.0f, 1.0f, 0.0f}; // (t1 x t0) . t2 = (0, -1, 0) . (0, 1, 0) = -1 -> asin(-1) = -pi/2
+
+    const float dt = 0.1f;
+    tick_vehicle_inputs(s, in, tuning, dt, t0, t1, t2);
+    assert(approx_equal(s.steering, 0.2f, 1e-6f));
+    assert(approx_equal(s.auxiliary, 0.5f, 1e-6f)); // dt * 10 = 1.0 reaches 0.5
+    // pedal target = 1.0 - 0.5 = 0.5; step = 0.1 * 6.6666665 = 0.6666666 -> reaches 0.5
+    assert(approx_equal(s.pedal, 0.5f, 1e-6f));
+    assert(approx_equal(s.track_angle, static_cast<float>(std::asin(-1.0)), 1e-6f));
+    // button_blend moves 0 -> 0.4 (rate = 1/0.25 = 4, step = 0.4)
+    assert(approx_equal(s.button_blend, 0.4f, 1e-6f));
+    // latch triggered by drift_pressed with steer > 0 -> -1.0; held_blend -> 0.4
+    assert(approx_equal(s.latch, -1.0f, 0.0f));
+    assert(!s.exited);
+    assert(approx_equal(s.held_blend, 0.4f, 1e-6f));
+    assert(approx_equal(s.drift, 0.4f, 1e-6f));
+    assert(approx_equal(s.peak_drift, 0.4f, 1e-6f));
+
+    // Countersteer (steer = -0.5 -> latch * steer > 0) exits latch
+    in.drift_pressed = false;
+    in.steer = -0.5f;
+    tick_vehicle_inputs(s, in, tuning, dt, t0, t1, t2);
+    assert(s.latch == 0.0f);
+    assert(s.exited);
+
+    // Disabled input zeroes accel/brake/steer but keeps auxiliary
+    in.disabled = true;
+    in.accelerator = 0.9f;
+    in.brake = 0.8f;
+    in.steer = 0.7f;
+    in.auxiliary = 0.6f;
+    tick_vehicle_inputs(s, in, tuning, dt, t0, t1, t2);
+    assert(in.accelerator == 0.0f);
+    assert(in.brake == 0.0f);
+    assert(in.steer == 0.0f);
+    assert(approx_equal(in.auxiliary, 0.6f, 0.0f));
+}
+
+void test_tick_drive() {
+    const Vec3 forward{0.0f, 0.0f, 1.0f};
+    const Vec3 normal{0.0f, 0.8f, 0.6f};
+
+    // 1. No extra offset or zero contacts -> no impulse applied, direction projected
+    const DriveImpulse no_extra =
+        tick_drive(1000.0f, 5.0f, 20.0f, 0.0f, 0.0f, 4, false, forward, normal, 1.0f / 60.0f);
+    assert(approx_equal(no_extra.drive_force, 5000.0f));
+    assert(approx_equal(no_extra.cached_speed, 20.0f));
+    assert(!no_extra.applied);
+    assert(vec_bit_equal(no_extra.impulse, Vec3{0.0f, 0.0f, 0.0f}));
+    // forward - normal * dot(normal, forward) = (0, -0.48, 0.64)
+    assert(vec_approx_equal(no_extra.direction, Vec3{0.0f, -0.48f, 0.64f}));
+
+    const DriveImpulse airborne =
+        tick_drive(1000.0f, 5.0f, 20.0f, 4.0f, 2.0f, 0, true, forward, normal, 1.0f / 60.0f);
+    assert(!airborne.applied);
+    assert(vec_bit_equal(airborne.direction, forward));
+
+    // 2. Positive offset + boost applied on ground
+    const DriveImpulse boost_drive =
+        tick_drive(1000.0f, 5.0f, 10.0f, 3.0f, 6.0f, 2, true, forward, normal, 0.5f);
+    assert(boost_drive.applied);
+    // amount = 0.5 * 9.0 = 4.5; impulse = forward * 4.5 * 1000
+    assert(vec_approx_equal(boost_drive.impulse, Vec3{0.0f, 0.0f, 4500.0f}));
+
+    // 3. Negative offset clamped so speed does not reverse past zero
+    const DriveImpulse clamped_brake =
+        tick_drive(1000.0f, 2.0f, 2.0f, -10.0f, 0.0f, 4, true, forward, normal, 1.0f);
+    assert(clamped_brake.applied);
+    // amount clamped to -speed / 1.0 = -2.0 -> impulse.z = -2000
+    assert(vec_approx_equal(clamped_brake.impulse, Vec3{0.0f, 0.0f, -2000.0f}));
+}
+
+void test_skid_state_and_speedup_integration() {
+    // 1. compute_skid_state
+    const SkidState burnout = compute_skid_state(12.5f, 5.0f, 0.95f, 0.0f, 4, 1);
+    assert(approx_equal(burnout.smoke, 1.0f, 0.0f));
+    assert(approx_equal(burnout.burnout, 0.75f, 1e-6f)); // 1 - 0.5^2
+    assert(burnout.braking == 0.0f);
+
+    // Neutral gear (gear == 0) suppresses burnout
+    const SkidState neutral = compute_skid_state(12.5f, 5.0f, 0.95f, 0.0f, 4, 0);
+    assert(neutral.burnout == 0.0f);
+
+    // Reverse gear burnout vs braking
+    const SkidState rev_burnout = compute_skid_state(1.0f, -5.0f, -0.95f, 0.0f, 2, -1);
+    assert(rev_burnout.smoke == 0.0f);
+    assert(approx_equal(rev_burnout.burnout, 0.75f, 1e-6f));
+    assert(rev_burnout.braking == 0.0f);
+
+    // High-speed drift sets braking skid
+    const SkidState drift_skid = compute_skid_state(6.75f, 20.0f, 0.0f, 0.75f, 2, 3);
+    assert(approx_equal(drift_skid.smoke, 0.5f, 1e-6f));
+    assert(drift_skid.braking == 1.0f);
+
+    // 2. compute_skid_speedup & apply_skid_force
+    const Vec3 right{1.0f, 0.0f, 0.0f};
+    const Vec3 forward{0.0f, 0.0f, 1.0f};
+    const Vec3 boost_dir{0.0f, 0.0f, 1.0f};
+
+    // Fewer than 2 contacts -> not applied
+    const SkidForce single_wheel = compute_skid_speedup(
+        1000.0f, 2.0f, 5.0f, 1, right, Vec3{-10.0f, 0.0f, 0.0f}, Vec3{10.0f, 0.0f, 10.0f},
+        forward, boost_dir);
+    assert(!single_wheel.applied);
+    assert(vec_bit_equal(single_wheel.force, Vec3{0.0f, 0.0f, 0.0f}));
+
+    // 2+ contacts with reinforcing response -> intentional zero-force call (applied = true)
+    const SkidForce zero_call = compute_skid_speedup(
+        1000.0f, 2.0f, 5.0f, 2, right, Vec3{10.0f, 0.0f, 0.0f}, Vec3{10.0f, 0.0f, 10.0f},
+        forward, boost_dir);
+    assert(zero_call.applied);
+    assert(vec_bit_equal(zero_call.force, Vec3{0.0f, 0.0f, 0.0f}));
+
+    // Opposing response and large sideways heading hits 60-unit acceleration cap
+    const SkidForce capped_skid = compute_skid_speedup(
+        1000.0f, 10.0f, 5.0f, 4, right, Vec3{-20.0f, 0.0f, 0.0f}, Vec3{10.0f, 0.0f, 10.0f},
+        forward, boost_dir);
+    assert(capped_skid.applied);
+    assert(vec_approx_equal(capped_skid.force, Vec3{0.0f, 0.0f, 60000.0f}));
+
+    // RigidBodyState integration: not applied leaves asleep; applied=true (even 0 force) wakes
+    RigidBodyState body;
+    body.activation_state = kActivationIslandSleeping;
+    body.deactivation_timer = 3.0f;
+    assert(!apply_skid_force(body, single_wheel));
+    assert(body.activation_state == kActivationIslandSleeping);
+    assert(body.deactivation_timer == 3.0f);
+
+    assert(apply_skid_force(body, zero_call));
+    assert(body.activation_state == kActivationActive);
+    assert(body.deactivation_timer == 0.0f);
+    assert(vec_bit_equal(get_total_force(body), Vec3{0.0f, 0.0f, 0.0f}));
+
+    assert(apply_skid_force(body, capped_skid));
+    assert(vec_approx_equal(get_total_force(body), capped_skid.force));
+    assert(vec_bit_equal(get_total_torque(body), Vec3{0.0f, 0.0f, 0.0f})); // applied at body center
+}
+
+void test_yaw_damping_and_body_integration() {
+    YawState state;
+    YawInput in;
+    in.dt = 1.0f / 60.0f;
+    in.travel = 0.0f; // below 0.001 threshold -> skips angular velocity damping
+    in.damping0 = 0.2f;
+    in.damping1 = 0.5f;
+    in.lateral_acceleration = -3.0f;
+    in.lateral_speed = 5.0f;
+    in.drift = 0.0f;
+    in.contacts = 4;
+    in.angle_limit2 = 15.0f;
+    in.angle_limit3 = 30.0f;
+    in.lanes = 2.5f;
+    in.up = Vec3{0.0f, 1.0f, 0.0f};
+    in.right = Vec3{1.0f, 0.0f, 0.0f};
+    in.track_right = Vec3{0.7f, 0.0f, 0.7141428f}; // side = 0.7 -> asin(0.7) ~ 0.7754 rad
+    in.angular_velocity = Vec3{0.2f, 2.0f, -0.1f};
+    in.tire_torque = Vec3{10.0f, 40.0f, -5.0f};
+
+    // 1. Low travel: cancels tire yaw torque (blend = 0.5 -> -20*up) without setting angular velocity
+    const YawResult torque_only = compute_yaw_damping(state, in);
+    assert(torque_only.apply_torque);
+    assert(!torque_only.apply_angular_velocity);
+    assert(vec_approx_equal(torque_only.torque, Vec3{0.0f, -20.0f, 0.0f}));
+    assert(approx_equal(state.response_latch, -0.3f, 0.0f));
+    assert(state.steering_bias == 0.0f);
+
+    // RigidBodyState integration: torque-only MUST NOT wake sleeping body
+    RigidBodyState body;
+    body.activation_state = kActivationIslandSleeping;
+    body.deactivation_timer = 4.0f;
+    body.angular_factor = Vec3{1.0f, 0.5f, 1.0f};
+    body.angular_velocity = in.angular_velocity;
+    assert(apply_yaw_result(body, torque_only));
+    assert(body.activation_state == kActivationIslandSleeping);
+    assert(body.deactivation_timer == 4.0f);
+    assert(vec_approx_equal(get_total_torque(body), Vec3{0.0f, -10.0f, 0.0f}));
+    assert(vec_bit_equal(get_angular_velocity(body), in.angular_velocity));
+
+    // 2. Active travel damps only the up-axis angular velocity and updates steering_bias
+    in.travel = 0.1f;
+    in.damping0 = 0.0f;
+    in.damping1 = 0.0f;
+    const YawResult ang_only = compute_yaw_damping(state, in);
+    assert(!ang_only.apply_torque);
+    assert(ang_only.apply_angular_velocity);
+    assert(state.steering_bias > 0.0f);
+    assert(vec_approx_equal(Vec3{ang_only.angular_velocity.x, 0.0f, ang_only.angular_velocity.z},
+                            Vec3{0.2f, 0.0f, -0.1f}));
+    assert(ang_only.angular_velocity.y < in.angular_velocity.y);
+
+    // RigidBodyState integration: angular-velocity setter wakes sleeping body
+    assert(apply_yaw_result(body, ang_only));
+    assert(body.activation_state == kActivationActive);
+    assert(body.deactivation_timer == 0.0f);
+    assert(vec_bit_equal(get_angular_velocity(body), ang_only.angular_velocity));
+
+    // 3. Even when angular_velocity is numerically unchanged (yaw == 0), apply_angular_velocity wakes
+    in.angular_velocity = Vec3{0.3f, 0.0f, -0.4f};
+    in.angle_limit2 = 0.0f;
+    const YawResult unchanged_ang = compute_yaw_damping(state, in);
+    assert(unchanged_ang.apply_angular_velocity);
+    assert(vec_bit_equal(unchanged_ang.angular_velocity, in.angular_velocity));
+
+    body.activation_state = kActivationIslandSleeping;
+    body.deactivation_timer = 1.5f;
+    body.angular_velocity = in.angular_velocity;
+    assert(apply_yaw_result(body, unchanged_ang));
+    assert(body.activation_state == kActivationActive);
+    assert(body.deactivation_timer == 0.0f);
+}
+
 } // namespace
 
 int main() {
@@ -650,6 +991,13 @@ int main() {
     test_suspension();
     test_drive_weights_and_tire_forces();
     test_apply_four_wheel_forces_pipeline();
+    test_pedals_and_manual_offset();
+    test_pace_target_speed_and_body_integration();
+    test_lane_count();
+    test_vehicle_inputs();
+    test_tick_drive();
+    test_skid_state_and_speedup_integration();
+    test_yaw_damping_and_body_integration();
     std::cout << "PASS: test-vehicle\n";
     return 0;
 }

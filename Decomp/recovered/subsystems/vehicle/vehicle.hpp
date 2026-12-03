@@ -368,4 +368,181 @@ FourWheelStepResult apply_four_wheel_forces(RigidBodyState& body,
                                             const FourWheelStepInput& input,
                                             std::array<float, 4>& previous_smoothed_loads);
 
+// Auto-pace pedal controller (gaPlayerLocal::calcAutoAccelBrake / gaPlayerLocal::tickInput).
+struct Pedals {
+    float accelerator = 0.0f;
+    float brake = 0.0f;
+};
+
+Pedals auto_accel_brake(float target, float speed, bool race_active, bool on_ramp);
+
+float manual_speed_offset(bool automatic, float accelerator, float brake, float pace_speed);
+
+// Target-speed pace spring controller (gaPlayerLocal::tickTargetSpeed).
+struct PaceState {
+    Spring spring{};
+    float target_speed = 0.0f;
+};
+
+struct PaceInput {
+    float dt = 0.0f;
+    float pace_speed = 0.0f;
+    float speed = 0.0f;
+    float distance_to_marker = 0.0f;
+    float desired_offset = 0.0f;
+    float vehicle_offset = 0.0f;
+    float top_speed = 0.0f;
+    Vec3 velocity{};
+    Vec3 gravity_direction{0.0f, -1.0f, 0.0f};
+    bool marker_active = false;
+    bool speed_override = false;
+    bool on_ramp = false;
+};
+
+struct PaceResult {
+    Vec3 velocity{};
+    bool apply_velocity = false;
+};
+
+PaceResult tick_target_speed(PaceState& state, const PaceInput& input);
+
+// Track lane width interpolation (gaNodeTracker::getNumLanes_DAT).
+float compute_lane_count(bool has_both_nodes,
+                         float left0,
+                         float right0,
+                         float left1,
+                         float right1,
+                         float t);
+
+// Vehicle input smoothing and drift latch state machine (gaVehiclePhys::phys_tickInputs).
+struct InputTuning {
+    float steer_onset = 0.0f;
+    float drift_delay = 0.0f;
+    float drift_onset = 0.0f;
+    float drift_release = 0.0f;
+    float drift_hold = 0.0f;
+};
+
+struct VehicleInput {
+    float accelerator = 0.0f;
+    float brake = 0.0f;
+    float steer = 0.0f;
+    float auxiliary = 0.0f;
+    bool drift_pressed = false;
+    bool disabled = false;
+};
+
+struct VehicleInputState {
+    float steering = 0.0f;
+    float auxiliary = 0.0f;
+    float pedal = 0.0f;
+    float button_blend = 0.0f;
+    float latch = 0.0f;
+    float drift_timer = 0.0f;
+    float held_blend = 0.0f;
+    float latch_timer = 0.0f;
+    float drift = 0.0f;
+    float peak_drift = 0.0f;
+    bool exited = false;
+    float lateral_acceleration = 0.0f;
+    float track_angle = 0.0f;
+};
+
+void tick_vehicle_inputs(VehicleInputState& state,
+                         VehicleInput& input,
+                         const InputTuning& tuning,
+                         float dt,
+                         const Vec3& tangent0,
+                         const Vec3& tangent1,
+                         const Vec3& tangent2);
+
+// Drive impulse and gearbox force (gaVehiclePhys::phys_tickDrive).
+struct DriveImpulse {
+    float drive_force = 0.0f;
+    float cached_speed = 0.0f;
+    Vec3 direction{};
+    Vec3 impulse{};
+    bool applied = false;
+};
+
+DriveImpulse tick_drive(float mass,
+                        float gear_torque,
+                        float speed,
+                        float player_offset,
+                        float player_boost,
+                        int contact_count,
+                        bool full_forward,
+                        const Vec3& forward,
+                        const Vec3& normal,
+                        float dt);
+
+// Skid smoke/burnout/braking outputs (gaVehiclePhys::phys_calcSkid).
+struct SkidState {
+    float smoke = 0.0f;
+    float burnout = 0.0f;
+    float braking = 0.0f;
+};
+
+SkidState compute_skid_state(float lateral_total,
+                             float speed,
+                             float pedal,
+                             float drift,
+                             int contacts,
+                             int gear);
+
+// Skid speedup center force (gaVehiclePhys::phys_applySkidSpeedup).
+struct SkidForce {
+    Vec3 force{};
+    bool applied = false;
+};
+
+SkidForce compute_skid_speedup(float mass,
+                               float coefficient,
+                               float lateral_speed,
+                               int contacts,
+                               const Vec3& right,
+                               const Vec3& response,
+                               const Vec3& velocity,
+                               const Vec3& forward,
+                               const Vec3& boost_direction);
+
+// Yaw damping, tire torque cancellation, and drift bias (gaVehiclePhys::phys_applyYawDamping).
+struct YawState {
+    float response_latch = 0.0f;
+    float steering_bias = 0.0f;
+};
+
+struct YawInput {
+    float dt = 0.0f;
+    float travel = 0.0f;
+    float damping0 = 0.0f;
+    float damping1 = 0.0f;
+    float lateral_acceleration = 0.0f;
+    float lateral_speed = 0.0f;
+    float drift = 0.0f;
+    int contacts = 0;
+    float angle_limit2 = 0.0f;
+    float angle_limit3 = 0.0f;
+    float lanes = 0.0f;
+    Vec3 up{0.0f, 1.0f, 0.0f};
+    Vec3 right{1.0f, 0.0f, 0.0f};
+    Vec3 track_right{1.0f, 0.0f, 0.0f};
+    Vec3 angular_velocity{};
+    Vec3 tire_torque{};
+};
+
+struct YawResult {
+    Vec3 angular_velocity{};
+    Vec3 torque{};
+    bool apply_angular_velocity = false;
+    bool apply_torque = false;
+};
+
+YawResult compute_yaw_damping(YawState& state, const YawInput& input);
+
+// Thin RigidBodyState integration helpers for pace, skid speedup, and yaw damping outputs.
+bool apply_pace_result(RigidBodyState& body, const PaceResult& result);
+bool apply_skid_force(RigidBodyState& body, const SkidForce& skid);
+bool apply_yaw_result(RigidBodyState& body, const YawResult& yaw);
+
 } // namespace rr::recovered::vehicle

@@ -20,13 +20,16 @@ and `test-input-font` with `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`.
    (`analysis_volume`, `feature_matrix`, `rhythm`, `sbic_sections`, and
    `volume_bars`) and deduplicates `snap_sections_to_bars` and
    `measure_section_loudness`.
-2. **`render/`** (`integrated`): portable C++17 integration of `elMatrix.scaleBy`,
-   `wsShader` base ctor/dtor (`destroy_shader_base`), column-major binding
-   cleanup, `apply_shader_boolean_callback`, and `select_device_indexed_handle`.
+2. **`render/`** (`integrated`): consolidates `elMatrix.scaleBy`, `wsShader`
+   ctors/dtor (`base`, `glass`, `normalmapped`, `shadowdraw`, `carlights`,
+   `carglass`, `sea`), parameter lookup, slot selection, manager release,
+   slot12 notify, shader boolean callback, device handle select, and device
+   lifecycle (`destroy`, `defaults`, texture cache, pending targets).
 3. **`vfs/`** (`integrated`): linked VFS record disposal chain
-   (`dispose_record -> release_storage -> inflate_end`, `source-2228`,
-   `source-2229`, `source-2230`), `construct_directory_record`, and
-   `save_device_{destruct,dispose,read,write}`.
+   (`dispose_record -> release_storage -> inflate_end`), directory record
+   construct, 8 archive index/mount/reader helpers (`source-1611`..`source-2222`),
+   and full `SaveDevice` lifecycle (`construct`, `close`, `size`, `destruct`,
+   `dispose`, `read`, `write`).
 4. **`resource/`** (`integrated`): `ResourceInstance` destructor and secondary
    deleting thunk, `PoolRecord` vector disposal, 32-bit SAR-by-3 vector reserve
    (`source-2220`, `source-2227`, `source-2231`, `source-2238`),
@@ -42,10 +45,10 @@ and `test-input-font` with `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`.
 6. **`network/`** (`integrated`): `WsNetworkCloudStorage` and `WsNetworkHTTP`
    constructors reusing `InlineNarrowText` and `VectorHeader32`
    (`source-2237`, `source-2241`).
-7. **`vehicle/`** (`integrated`): portable `elPhysBody` / `btRigidBody`
-   linear/angular velocity get/set with exact wake rules, force/torque
-   accumulation, 3x3 world inverse-inertia conversion, `Spring`, `gaVehiclePhys`
-   handling/suspension/tire math, steered wheel transforms, and
+7. **`vehicle/`** (`integrated`): complete `PHYSICS-RECOVERY.md` integration —
+   `elPhysBody` / `btRigidBody` velocity/force/torque/inertia accessors,
+   `Spring`, pedals, pace, lane count, input state machine, drive, skid, yaw
+   damping, suspension, combined tire forces, steered wheel frames, and
    `apply_four_wheel_forces`.
 8. **`ui/`** (`integrated`): consolidates 13 oracle-verified UI routines
    (`anchor_coordinates`, `update_layout`, `set_sprite_frame`, `set_focus_id`,
