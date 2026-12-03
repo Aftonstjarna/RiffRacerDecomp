@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource pointer-vector storage disposal",
+  "summary": "Recovered Game.exe VA 0x4178f0 (RVA 0x178f0, 67 bytes) as a thiscall member that disposes a 12-byte resource pointer vector. A null begin returns immediately without reading end/capacity, calling the deallocator, or clearing fields. Otherwise the routine caches end, calls the accepted pool-slot-release helper at 0x426be0 once for every eight-byte element in [begin,end), then reloads begin and passes it to the scalar operator-delete import at 0x92d4b0. Only after delete returns does it zero begin, end and capacity. An empty but nonnull range still reaches delete. Each element's first word is a resource-arena pool offset and the second word is an untouched reference count. The sole direct caller found is 0x41c45d in the resource-pointer-vector reallocation cleanup path.",
+  "targets": [
+    "resource-pointer-vector-storage-dispose"
+  ],
+  "references": [
+    "resource-pointer-vector-storage-dispose",
+    "pool-slot-release",
+    "pool-string-allocate",
+    "pool-block-commit"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 differential tests call original_resource_pointer_vector_storage_dispose and the recovered thiscall member on identical guarded fixtures and compare complete post-call fixture bytes. Twelve scenarios cover null begin with sentinel end/capacity, nonnull empty ranges, one through eight released elements, capacity after end and capacity before end, and mixed zero/nonzero pool offsets. The accepted pool-string-allocate and pool-block-commit helpers build valid 128 KiB arena blocks; the target and recovered source both call the accepted pool-slot-release helper, and scalar delete is an audited callback bound at the 4-byte 0x92d4b0 slot of the 4096-byte .shared_iat fixture. Assertions check delete argument, one delete for every nonnull begin including empty ranges, no delete for null begin, exact pool-release count, release-before-delete ordering, zeroed vector fields, unchanged end/capacity for null begin, zeroed in-range offsets, untouched reference counts and out-of-range/sentinel elements, cleared arena allocation bits, all guards, the shared arena global and shared-IAT delete slot, and idempotent second calls. The local executable returned zero for all cases, and impl.cpp compiled with pinned MSVC 18.00.40629 at O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "Pool-slot-release at 0x426be0 and the pool allocator used only to build fixtures are accepted integration dependencies; their arena-management behavior is not expanded or reimplemented in this bounded recovery.",
+    "Scalar operator delete is a controlled test callback bound at 0x92d4b0; actual MSVCR120 heap deallocation, allocator metadata, invalid or duplicate pointers, and double-free behavior are not modeled.",
+    "Only valid well-formed vectors are exercised. Begin greater than end, null end with nonnull begin, end differences that are not an element multiple, aliasing vector storage, concurrent mutation and throwing deallocation paths are untested.",
+    "The test arena and element offsets are owned fixtures using accepted pool helpers; full resource-manager construction, singleton state, pool exhaustion and allocation-failure handling are outside this target.",
+    "The layout and calling convention describe the original 32-bit target. A 64-bit port must adapt pointer widths, record strides and member ABI explicitly.",
+    "This is readable high-level unmatched source; no compiler-byte, whole-game, CRT or OS equivalence is claimed."
+  ]
+}
