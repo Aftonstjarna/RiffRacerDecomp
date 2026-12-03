@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Decode format state reset",
+  "summary": "Recovered the 92-byte thiscall routine at VA 0x55cff0 (RVA 0x15cff0) as AudioDecoder::reset_format_state. A null ECX returns -1 immediately. Otherwise the routine computes the embedded format-state block at this+0x6da8 with 32-bit wrap; if that address wraps to zero it stores status 0x19 at this+0x6ed8 and returns -1. On the normal arm it checks only bit 5 of the low flag byte at state+4 and a signed format id at state+0 against 3; when the quiet bit is clear and the id is at least 3 it calls __iob_func, adds 0x40 to select the stderr slot, and calls fprintf with the original literal at 0xa00700, 'Note: Disabling all formats.\\n'. It then zeroes exactly 0xf0 bytes at state+0x20 (the per-format table) through the memset import thunk at 0x8f8d7e and returns 0. Format id, flags, the status word and all bytes outside the 0xf0-byte table are left untouched on the normal arm. The surrounding class and most field names remain unresolved; callers identify this as the decoder object used by decode_worker_name_free.",
+  "targets": [
+    "decode-format-state-reset-55cff0"
+  ],
+  "references": [
+    "decode-format-state-reset-55cff0",
+    "memset-import"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 test installs test-owned FS backing (first word 0xffffffff), requires test_install_fs success and verifies the FS head after every original and recovered call. Using the accepted original at 0x55cff0, it compares 20 initial states: format ids -2147483648, -1, 0, 1, 2, 3, 4 and 2147483647; flag words 0x00000000, 0x00000020, 0x00000100, 0x00000120, 0xffffffff, 0x5a5a5a5a, 0xffffffdf, 0x20ffffff and 0x01000000; and one-, two- and three-call repetitions. A null-ECX call is checked separately. The test binds the audited 4096-byte .shared_iat at 0x92d000 to controlled __iob_func, fprintf and memset callbacks (memset reached by the original through thunk 0x8f8d7e), and verifies dispatch count/order, iob_func()+0x40 stream, original literal address 0xa00700, recovered literal text, and memset destination/value/count. The fprintf callback writes a marker into the table before the clear to prove the print occurs before memset. Whole guarded object copies are byte-compared, and the expected result is checked to be only the 0xf0 bytes at this+0x6dc8 zeroed, with format id, flags, +0x6eb8..+0x6ed7, status +0x6ed8 and both 4-byte guards unchanged. The recovered member is annotated as thiscall on GCC i386 and as a genuine member method under MSVC. Local linked oracle spans were compared with Game.exe (92 target bytes and 6 memset-thunk bytes); the implementation compiled with pinned MSVC under O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The wrapped-state-pointer failure arm (ECX=0xffff9258, state address zero) is implemented for 32-bit wrap fidelity but cannot be executed safely because the original then writes the absolute address 0x130; no valid object can reach that arm and it is untested.",
+    "The decoder class name, the format-state block name and the individual field names beyond offsets +0x6da8, +0x6dac, +0x6dc8 and +0x6ed8 are unresolved. The 0xf0-byte table is named from the neighbouring 12-entry selector at 0x55d0e0, not from symbols.",
+    "The Windows CRT behavior behind __iob_func, the +0x40 stderr slot selection and fprintf is represented by controlled callbacks; actual FILE layout, formatting and console output are not tested.",
+    "Only normal writable decoder objects are tested; invalid pointers, the wrapped arm, exceptional/nonlocal callback exits and concurrent mutation are outside the controlled test.",
+    "The recovered print uses a rebuilt string literal, so its address differs from original 0xa00700; the test verifies the original address for the oracle and the exact text for the recovered path.",
+    "This is behavior-validated readable source, not a matching-byte rebuild; no byte-match or whole-executable claim is made."
+  ]
+}
