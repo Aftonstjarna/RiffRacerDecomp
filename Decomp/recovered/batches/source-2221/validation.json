@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "oracle_verified": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "44ff0ef002ce85c3f61ed70901d44505258c7f6dc21bbc05a07b775819653656",
+    "impl.hpp": "13201e56e6ecca44fe4f312b57b0953fb89934691e6e56682f8b1459f95c6cd5",
+    "test.cpp": "fa9eed95be1f12f56a51ac11aad757fa3ab89d8222ad2e4b9b21aa16069d7b3c"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 34,
+      "candidate_size": 34,
+      "candidate_sha256": "12ca4a36051d878985ed6e72eb2a2aa094dc30ea4a9030d1480c9121f42e2378",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "12ca4a36051d878985ed6e72eb2a2aa094dc30ea4a9030d1480c9121f42e2378",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "decode-worker-deleting-destructor",
+      "rva": 579536,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 106,
+      "candidate_size": 106,
+      "candidate_sha256": "f5db8acd5dfe3c4d7ab120df1e6ca6464e2cf216cd785c1b7b7ac528a8e69c33",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "f5db8acd5dfe3c4d7ab120df1e6ca6464e2cf216cd785c1b7b7ac528a8e69c33",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "member-cleanup",
+      "rva": 579584,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "3d83676e8e9d7ff2486d2594b9ec9d48a690da24",
+  "test_output": "decode-worker deleting destructor differential comparisons passed\n"
+}

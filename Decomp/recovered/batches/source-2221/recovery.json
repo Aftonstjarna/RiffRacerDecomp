@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Decode worker scalar deleting destructor",
+  "summary": "Recovered VA 0x48d7d0 (34 bytes) as a thiscall member of a partially modelled DecodeWorker. It first calls the accepted non-deleting cleanup at 0x48d800, then calls the cdecl operator-delete import at 0x92d4b0 only when bit 0 of the stack flags byte is set, and returns the original this pointer whether or not storage was released. The original vtable at 0x9fbdf0 contains this routine in slot 0; no direct static call site was found, consistent with virtual dispatch. The cleanup body and deallocation binding remain explicit integration dependencies rather than expanded recovery scope.",
+  "targets": [
+    "decode-worker-deleting-destructor"
+  ],
+  "references": [
+    "decode-worker-deleting-destructor",
+    "member-cleanup"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "GCC freestanding i386 differential harness compares the recovered member directly with original_decode_worker_deleting_destructor at 0x48d7d0, using accepted original_member_cleanup at 0x48d800 for both sides and a 4096-byte .oracle_iat at 0x92d000 for the five imported cleanup operations. 11,520 cases cross all 256 low flag bytes with high-bit variants, capacities 0/1/14/15/16/17/0x7fffffff/0x80000000/0xffffffff, five handle/event patterns, six string sizes, and five callback-mutation modes. Tests assert the returned this pointer, exactly one cdecl delete(this) iff flag bit 0 is set, optional string release iff unsigned capacity >= 16 and still selected at that point, callback ordering/arguments/timeouts, final vtable 0x9fbe20, stop flag 1, string capacity 15, size 0 and first storage byte 0, untouched unrelated fields and guards, full-object byte equality including inline versus heap storage, identical callback snapshots between oracle and recovered runs, and FS head restoration after both calls. A mutating callback rewrites handles, capacity, vtable, priority and payload fields to verify reload and post-callback ordering rather than inferred constants.",
+  "known_limits": [
+    "High-level unmatched source recovery; no matching-byte or whole-game equivalence is claimed.",
+    "The ordinary cleanup at 0x48d800 and the operator-delete import slot are bound as accepted dependencies; actual Windows synchronization, thread, handle, heap and CRT behavior are not validated.",
+    "Callbacks are controlled test doubles on normal non-throwing paths; exception propagation, Windows FS/SEH unwinding, concurrency and invalid or null this pointers are not exercised.",
+    "Only the observed 32-bit prefix through +0x38 is named; class identity, vtable ownership and the exact object size are unresolved, and the opaque tail used by the fixture is not a proven class extent.",
+    "The routine returns the original pointer even after deletion; it performs no further access, so the test does not dereference freed storage and a port must preserve caller-side lifetime assumptions.",
+    "Original vtable and import addresses are PE32 identities; a Linux port must integrate its own vtables, cleanup implementation and allocator binding.",
+    "Readable behavior recovery only; no compiler-built matching-byte credit is claimed."
+  ]
+}
