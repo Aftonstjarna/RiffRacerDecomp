@@ -77,4 +77,20 @@ struct NarrowStringView {
     std::size_t length = 0;
 };
 
+// Native inline narrow-string buffer layout (buffer[16] + length + capacity = 0x18 bytes).
+struct InlineNarrowText {
+    std::uint8_t buffer[16]{};
+    std::uint32_t length = 0;
+    std::uint32_t capacity = 15;
+};
+static_assert(sizeof(InlineNarrowText) == 0x18, "InlineNarrowText size mismatch");
+
+// Native 3-word 32-bit vector header (begin / end / capacity_end = 0x0c bytes).
+struct VectorHeader32 {
+    std::uint32_t begin = 0;
+    std::uint32_t end = 0;
+    std::uint32_t capacity_end = 0;
+};
+static_assert(sizeof(VectorHeader32) == 0x0c, "VectorHeader32 size mismatch");
+
 } // namespace rr::recovered

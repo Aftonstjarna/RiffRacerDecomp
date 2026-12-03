@@ -36,6 +36,71 @@
       ],
       "notes": "Portable C++17 integration of elMatrix::scaleBy, wsShader base ctor, and column-major binding cleanup."
     },
+    "vfs": {
+      "status": "integrated",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/vfs/vfs.hpp",
+        "Decomp/recovered/subsystems/vfs/vfs.cpp"
+      ],
+      "test_binary": "test-vfs",
+      "oracle_verified": true,
+      "provenance": [
+        "Decomp/recovered/batches/source-2228",
+        "Decomp/recovered/batches/source-2229",
+        "Decomp/recovered/batches/source-2230"
+      ],
+      "notes": "Consolidates VFS record disposal, optional decompression storage release, and zlib 1.2.8 inflateEnd with late field reloads."
+    },
+    "resource": {
+      "status": "integrated",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/resource/resource.hpp",
+        "Decomp/recovered/subsystems/resource/resource.cpp"
+      ],
+      "test_binary": "test-resource",
+      "oracle_verified": true,
+      "provenance": [
+        "Decomp/recovered/batches/source-2220",
+        "Decomp/recovered/batches/source-2227",
+        "Decomp/recovered/batches/source-2231",
+        "Decomp/recovered/batches/source-2238"
+      ],
+      "notes": "Consolidates ResourceInstance destructor/secondary deleting thunk, PoolRecord vector disposal, and 32-bit SAR-by-3 vector reserve calculation."
+    },
+    "decode_worker": {
+      "status": "integrated",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/decode_worker/decode_worker.hpp",
+        "Decomp/recovered/subsystems/decode_worker/decode_worker.cpp"
+      ],
+      "test_binary": "test-decode-worker",
+      "oracle_verified": true,
+      "provenance": [
+        "Decomp/recovered/batches/source-2221",
+        "Decomp/recovered/batches/source-2232",
+        "Decomp/recovered/batches/source-2235",
+        "Decomp/recovered/batches/source-2240"
+      ],
+      "notes": "Consolidates DecodeWorkerThread deleting destructor and unified 0x6FC8-byte AudioDecoder factory, format-state reset, and metadata name buffer accessor."
+    },
+    "network": {
+      "status": "integrated",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/network/network.hpp",
+        "Decomp/recovered/subsystems/network/network.cpp"
+      ],
+      "test_binary": "test-network",
+      "oracle_verified": true,
+      "provenance": [
+        "Decomp/recovered/batches/source-2237",
+        "Decomp/recovered/batches/source-2241"
+      ],
+      "notes": "Consolidates WsNetworkCloudStorage and WsNetworkHTTP initializers preserving untouched padding and initial 0x20-element reservation."
+    },
     "vehicle": {
       "status": "scaffold",
       "sources": [
@@ -51,8 +116,8 @@
     }
   },
   "legacy_batches_audit": {
-    "total_batches": 390,
-    "oracle_verified": 375,
+    "total_batches": 408,
+    "oracle_verified": 393,
     "limit_or_no_oracle": 15,
     "limit_batch_ids": [
       "source-86",
