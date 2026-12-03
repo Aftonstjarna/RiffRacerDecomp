@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource instance destructor",
+  "summary": "Recovered VA 0x4533a0 (87 bytes, RVA 0x533a0) as a genuine thiscall member, ResourceInstance::destroy. The routine stores primary vtable 0x009fa558 at +0x00, stores 0x009fa50c at object+4 plus the vbtable's signed +4 displacement (0x10 in the original layout, i.e. the secondary base at +0x14), reads the int32 handle at +0x08, and for a nonnegative handle fetches the 0x58-byte singleton through 0x4171e0, decrements pool.records[handle_to_dense[handle]].references, calls the 0x41c090 removal helper with the reloaded handle when that count reaches zero, and clears the handle to -1. Negative handles skip all pool access and leave the handle word unchanged. The final store writes 0x00ba20bc to object+0x14. The test compares the recovered member directly with the accepted original across positive, zero, wrapping and negative counts, every removal position for one to eight live records, all handle values, and alternate vbtable displacements; it checks complete fixture bytes, guards, vtables, pool maps/records/free list/arena, getter and removal call counts, and FS head restoration.",
+  "targets": [
+    "resource-instance-destructor"
+  ],
+  "references": [
+    "resource-instance-destructor",
+    "worker-resource-singleton-58-get",
+    "resource-handle-remove",
+    "pool-string-allocate",
+    "pool-slot-release",
+    "u16-vector-append-one"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "GCC freestanding i386 differential harness calls original_resource_instance_destructor at its original VA and ResourceInstance::destroy on byte-identical fixture copies. Cases cover handles -1, -2, INT32_MIN, 0, 1 and 7; reference counts 0, 1, 2, 3, 0x80000000 and 0xffffffff; live record counts 1 through 8 with every removal position; and vbtable displacements 0x10, 0x18, 0x20, 0x40, 0x60, -0x08, -0x10 and -0x20. Each case compares the full fixture after both calls, checks primary and secondary vtables, the displacement-relative store, slot clearing only on the nonnegative path, exact wrapping decrement, live count, free-list append, the zeroed vacated record, guard words, singleton prefix and trailing bytes, and FS head restoration. The getter and removal hooks call the accepted original helpers; counters verify one getter call for a nonnegative handle and a second only when removal occurs.",
+  "known_limits": [
+    "The singleton getter at 0x4171e0 and handle removal at 0x41c090 are accepted engine dependencies, not recovered here. Tests use an already initialized singleton, empty record names, a preallocated free-handle vector and a preinitialized arena; lazy singleton allocation, pool growth, nonempty name release and real engine manager state are not exercised.",
+    "The zero-reference removal branch reaches the accepted transitive helpers at 0x426a30, 0x426be0 and 0x41c290; only their empty-string, zero-slot and non-growing normal paths are exercised, and their broader behavior is outside this target.",
+    "Original vtable identities 0x009fa558, 0x009fa50c and 0x00ba20bc and the +0x10 vbtable displacement are 32-bit image and layout details; a Linux port needs its own vtables and virtual-base integration.",
+    "Tests use valid nonnegative dense mappings only. Negative or out-of-range dense indices, malformed vbtables, null or invalid this pointers, out-of-range handles not present in the map, concurrent mutation, exceptions and real Windows unwind dispatch are not tested.",
+    "The meanings of unknown_0c, unknown_10, the singleton prefix and trailing singleton storage remain unresolved; those bytes are checked only as untouched in the tested normal paths.",
+    "No matching-byte or whole-game equivalence is claimed. Pinned MSVC 2013 /O1, /O2 and /O2 /Oy- compile the implementation cleanly; local /O2 output is 86 bytes versus the original 87 because of base-register setup and virtual-base addressing differences, which is optional evidence only."
+  ]
+}
