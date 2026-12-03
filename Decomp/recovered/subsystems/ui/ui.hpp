@@ -1,0 +1,358 @@
+#pragma once
+// Consolidated Tier-3 behavioral recovery for Riff Racer UI subsystem:
+// anchor coordinates, layout update, sprite frame/handle setters, item focus
+// lookup, item scale propagation, visual/text colour updates, handle assignment,
+// visual handle updates, owned 20-byte record append, and 20-byte record vector growth.
+//
+// Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
+#include "../common/types.hpp"
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+
+namespace rr::recovered::ui {
+
+// Verified 32-bit Game.exe field offsets (image base 0x400000).
+inline constexpr std::uint32_t kUiItemIdOffset = 0x08u;
+inline constexpr std::uint32_t kUiItemStateOrKindOffset = 0x10u;
+inline constexpr std::uint32_t kUiItemParentOffset = 0x18u;
+inline constexpr std::uint32_t kUiItemPosOffset = 0x20u;
+inline constexpr std::uint32_t kUiItemResultPosOffset = 0x28u;
+inline constexpr std::uint32_t kUiItemSizeOffset = 0x30u;
+inline constexpr std::uint32_t kUiItemAnchorOffset = 0x38u;
+inline constexpr std::uint32_t kUiItemColourOffset = 0x54u;
+inline constexpr std::uint32_t kUiItemScaleOffset = 0xacu;
+inline constexpr std::uint32_t kUiItemBaseScaleOffset = 0xc4u;
+inline constexpr std::uint32_t kUiItemFactorScaleOffset = 0xe4u;
+inline constexpr std::uint32_t kUiItemRotationOffset = 0xf4u;
+inline constexpr std::uint32_t kUiItemDirtyFlagsOffset = 0x170u;
+inline constexpr std::uint32_t kUiItemFlagsOffset = 0x174u;
+inline constexpr std::uint32_t kUiItemChildrenOffset = 0x178u;
+inline constexpr std::uint32_t kUiItemRecordsOffset = 0x184u;
+inline constexpr std::uint32_t kUiItemAlternateEligibleOffset = 0x190u;
+inline constexpr std::uint32_t kUiItemTextVisualOffset = 0x1c4u;
+
+inline constexpr std::uint32_t kUiVisualNextOffset = 0x0cu;
+inline constexpr std::uint32_t kUiVisualHandle18Offset = 0x18u;
+inline constexpr std::uint32_t kUiVisualHandle1cOffset = 0x1cu;
+inline constexpr std::uint32_t kUiVisualPosOffset = 0x68u;
+inline constexpr std::uint32_t kUiVisualScaleOffset = 0x70u;
+inline constexpr std::uint32_t kUiVisualColourOffset = 0x90u;
+inline constexpr std::uint32_t kUiVisualAnchorOffset = 0xb0u;
+inline constexpr std::uint32_t kUiVisualFlagsOffset = 0x170u;
+
+inline constexpr std::uint32_t kUiSpriteUvOffset = 0x80u;
+inline constexpr std::uint32_t kUiSpriteFrameSizeOffset = 0xfcu;
+inline constexpr std::uint32_t kUiSpriteColumnsOffset = 0x104u;
+inline constexpr std::uint32_t kUiSpriteFrameOffset = 0x10cu;
+inline constexpr std::uint32_t kUiSpriteHandle13cOffset = 0x13cu;
+inline constexpr std::uint32_t kUiSpriteOriginUvOffset = 0x160u;
+
+// Verified UI item / visual flags and constants.
+inline constexpr std::uint32_t kUiVisualFlagPositionDirty = 0x0001u;
+inline constexpr std::uint32_t kUiVisualFlagScaleDirty = 0x0008u;
+inline constexpr std::uint32_t kUiVisualFlagColourDirty = 0x0100u;
+inline constexpr std::uint32_t kUiVisualFlagHandle18Dirty = 0x0800u;
+inline constexpr std::uint32_t kUiVisualFlagHandle1cDirty = 0x1000u;
+inline constexpr std::uint32_t kUiVisualFlagLayoutUpdated = 0x2000u;
+inline constexpr std::uint32_t kUiVisualFlagFrameDirty = 0x8000u;
+
+inline constexpr std::uint32_t kUiItemFlagFocusMask = 0x06u;
+inline constexpr std::uint32_t kUiItemFlagUseGrandparentTransform = 0x400u;
+inline constexpr std::uint32_t kUiItemStateSkipFocusAndTextVisual = 3u;
+
+inline constexpr std::uint32_t kRecord20Size = 20u;
+inline constexpr std::uint32_t kMaxRecord20Count = 0x0cccccccu;
+inline constexpr const char* kVectorTooLongMessage = "vector<T> too long";
+
+struct AnchorCoordinates {
+    float x = 0.0f;
+    float y = 0.0f;
+};
+static_assert(sizeof(AnchorCoordinates) == 8, "AnchorCoordinates size mismatch");
+
+struct UiHandle {
+    std::int32_t value = -1;
+};
+static_assert(sizeof(UiHandle) == 4, "UiHandle size mismatch");
+
+struct UiPoolRecord {
+    std::uint32_t name_offset = 0;
+    std::uint32_t references = 0;
+};
+static_assert(sizeof(UiPoolRecord) == 8, "UiPoolRecord size mismatch");
+
+struct UiResourcePool {
+    std::int16_t* handle_to_dense = nullptr;
+    std::int16_t* handle_to_dense_end = nullptr;
+    std::int16_t* handle_to_dense_capacity = nullptr;
+    std::int16_t* dense_to_handle = nullptr;
+    std::int16_t* dense_to_handle_end = nullptr;
+    std::int16_t* dense_to_handle_capacity = nullptr;
+    std::int16_t* free_handles = nullptr;
+    std::int16_t* free_handles_end = nullptr;
+    std::int16_t* free_handles_capacity = nullptr;
+    UiPoolRecord* records = nullptr;
+    UiPoolRecord* records_end = nullptr;
+    UiPoolRecord* records_capacity = nullptr;
+    std::int16_t live_count = 0;
+};
+
+struct VirtualRefBase {
+    std::uint32_t vtable_address = 0; // +0x00
+    std::uint32_t ref_count = 0;      // +0x04
+};
+static_assert(offsetof(VirtualRefBase, ref_count) == 4, "VirtualRefBase ref_count offset mismatch");
+
+struct UiVisual {
+    const std::ptrdiff_t* vbtable = nullptr; // +0x00 (vbtable[1] offsets to VirtualRefBase)
+    UiVisual* next = nullptr;                // +0x0c (bitmap helper chain link)
+    UiHandle handle_18{};                    // +0x18
+    UiHandle handle_1c{};                    // +0x1c
+    float x = 0.0f;                          // +0x68
+    float y = 0.0f;                          // +0x6c
+    float scale_x = 0.0f;                    // +0x70
+    float scale_y = 0.0f;                    // +0x74
+    float colour[4]{};                       // +0x90..+0x9f
+    std::uint32_t anchor = 0;                // +0xb0
+    std::uint32_t flags = 0;                 // +0x170
+};
+
+struct UiSprite : UiVisual {
+    float u0 = 0.0f;                         // +0x80
+    float v0 = 0.0f;                         // +0x84
+    float u1 = 0.0f;                         // +0x88
+    float v1 = 0.0f;                         // +0x8c
+    float frame_width = 0.0f;                // +0xfc
+    float frame_height = 0.0f;               // +0x100
+    std::uint32_t columns = 0;               // +0x104
+    std::uint32_t frame = 0;                 // +0x10c
+    UiHandle handle_13c{};                   // +0x13c
+    float origin_u = 0.0f;                   // +0x160
+    float origin_v = 0.0f;                   // +0x164
+};
+
+// Portable representation of the 20-byte (0x14) UI record shared by layout
+// visuals, scale attachments, and owned record append.
+struct UiOwnedRecord {
+    void* object = nullptr;      // +0x00 (UiVisual* in layout/scale, or vbtable-headed object)
+    std::uint32_t word4 = 0;     // +0x04
+    std::uint32_t word8 = 0;     // +0x08 (bit pattern of float offset_x in layout)
+    std::uint32_t word12 = 0;    // +0x0c (bit pattern of float offset_y in layout)
+    std::uint8_t flag16 = 0;     // +0x10
+    std::uint8_t padding[3]{};   // +0x11..+0x13 (untouched by append)
+};
+
+inline float record_offset_x(const UiOwnedRecord& record) {
+    float value = 0.0f;
+    std::memcpy(&value, &record.word8, sizeof(value));
+    return value;
+}
+
+inline float record_offset_y(const UiOwnedRecord& record) {
+    float value = 0.0f;
+    std::memcpy(&value, &record.word12, sizeof(value));
+    return value;
+}
+
+inline void set_record_offsets(UiOwnedRecord& record, float offset_x, float offset_y) {
+    std::memcpy(&record.word8, &offset_x, sizeof(record.word8));
+    std::memcpy(&record.word12, &offset_y, sizeof(record.word12));
+}
+
+struct UiOwnedRecords {
+    UiOwnedRecord* begin = nullptr;
+    UiOwnedRecord* end = nullptr;
+    UiOwnedRecord* capacity_end = nullptr;
+};
+
+using UiRecord20Vector = VectorHeader32;
+
+struct UiItem {
+    std::uint32_t id = 0;                     // +0x08
+    std::uint32_t state = 0;                  // +0x10 (also kind in forward_text_colour)
+    UiItem* parent = nullptr;                 // +0x18
+    float x = 0.0f;                           // +0x20
+    float y = 0.0f;                           // +0x24
+    float result_x = 0.0f;                    // +0x28
+    float result_y = 0.0f;                    // +0x2c
+    float width = 0.0f;                       // +0x30
+    float height = 0.0f;                      // +0x34
+    std::uint32_t anchor = 0;                 // +0x38
+    float colour[4]{};                        // +0x54..+0x63
+    float scale_x = 0.0f;                     // +0xac
+    float scale_y = 0.0f;                     // +0xb0
+    float base_x = 0.0f;                      // +0xc4
+    float base_y = 0.0f;                      // +0xc8
+    float factor_x = 0.0f;                    // +0xe4
+    float factor_y = 0.0f;                    // +0xe8
+    float rotation = 0.0f;                    // +0xf4
+    std::uint32_t dirty_flags = 0;            // +0x170
+    std::uint32_t flags = 0;                  // +0x174 (bits 1..2: focus; bit 10: grandparent)
+    UiItem** children_begin = nullptr;        // +0x178
+    UiItem** children_end = nullptr;          // +0x17c
+    UiItem** children_capacity_end = nullptr; // +0x180
+    UiOwnedRecords records{};                 // +0x184..+0x18f (visuals / attachments)
+    std::uint8_t alternate_eligible = 0;      // +0x190
+    UiVisual* text_visual = nullptr;          // +0x1c4
+};
+
+using GetPoolFn = UiResourcePool* (*)(void* user_data);
+using RemoveHandleFn = void (*)(UiResourcePool& pool, std::int32_t handle, void* user_data);
+using GetArenaBaseFn = const char* (*)(void* user_data);
+using AssignHandleOverrideFn = void (*)(UiHandle& dst, const UiHandle& src, void* user_data);
+using MarkVisualChainFn = void (*)(UiVisual* visual, void* user_data);
+
+struct UiResourceHooks {
+    GetPoolFn get_pool = nullptr;
+    RemoveHandleFn remove_handle = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiVisualHandleHooks {
+    GetPoolFn get_pool = nullptr;
+    RemoveHandleFn remove_handle = nullptr;
+    MarkVisualChainFn mark_chain = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiSpriteHandleHooks {
+    GetPoolFn get_pool = nullptr;
+    RemoveHandleFn remove_handle = nullptr;
+    GetArenaBaseFn get_arena_base = nullptr;
+    AssignHandleOverrideFn assign_handle_override = nullptr;
+    void* user_data = nullptr;
+};
+
+using LayoutTrigFn = float (*)(float angle, void* user_data);
+using RetainVisualFn = void (*)(UiVisual* visual, void* user_data);
+using ReleaseVisualFn = void (*)(UiVisual* visual, void* user_data);
+using DestroyVirtualBaseFn = void (*)(VirtualRefBase* base,
+                                      std::uint32_t flags,
+                                      void* user_data);
+using UpdateChildLayoutFn = void (*)(UiItem* child, void* user_data);
+
+struct UiLayoutHooks {
+    LayoutTrigFn cos_fn = nullptr;
+    LayoutTrigFn sin_fn = nullptr;
+    RetainVisualFn retain_visual = nullptr;
+    ReleaseVisualFn release_visual = nullptr;
+    DestroyVirtualBaseFn destroy_base = nullptr;
+    UpdateChildLayoutFn update_child = nullptr;
+    void* user_data = nullptr;
+};
+
+using SetFocusFn = void (*)(UiItem* item,
+                            std::int32_t arg1,
+                            std::int32_t arg2,
+                            void* user_data);
+
+struct UiFocusHooks {
+    SetFocusFn set_focus = nullptr;
+    void* user_data = nullptr;
+};
+
+using NotifySlot74Fn = void (*)(UiItem* item, void* user_data);
+
+struct UiScaleHooks {
+    NotifySlot74Fn notify_slot_74 = nullptr;
+    void* user_data = nullptr;
+};
+
+using SetItemBaseColourFn = void (*)(UiItem& item, const float* colour, void* user_data);
+using SetVisualColourFn = void (*)(UiVisual* visual, const float* colour, void* user_data);
+
+struct UiTextColourHooks {
+    SetItemBaseColourFn set_base_colour = nullptr;
+    SetVisualColourFn set_visual_colour = nullptr;
+    void* user_data = nullptr;
+};
+
+using EnsureOwnedRecordSpareFn = void (*)(UiOwnedRecords& records,
+                                          UiOwnedRecord* old_end,
+                                          void* user_data);
+using RetainOwnedObjectFn = void (*)(void* object, void* user_data);
+
+struct UiOwnedRecordHooks {
+    EnsureOwnedRecordSpareFn ensure_spare = nullptr;
+    RetainOwnedObjectFn retain_object = nullptr;
+    void* user_data = nullptr;
+};
+
+using Record20LengthErrorFn = void (*)(const char* message, void* user_data);
+using Record20ReserveFn = void (*)(UiRecord20Vector& vec,
+                                   std::uint32_t capacity,
+                                   void* user_data);
+
+struct UiRecord20ReserveHooks {
+    Record20LengthErrorFn length_error = nullptr;
+    Record20ReserveFn reserve_records = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Computes normalized row-major 3x3 anchor coordinates (0, 0.5, 1) from
+/// item.anchor (+0x38); values > 8 produce (0, 0) (original VA 0x449040).
+AnchorCoordinates* anchor_coordinates(const UiItem& item, AnchorCoordinates* output);
+
+/// Computes scaled/rotated parent-relative position and anchor offsets, updates
+/// non-null visual records with temporary retain/release, and updates children
+/// (original VA 0x449130).
+void update_layout(UiItem& item, const UiLayoutHooks& hooks = {});
+
+/// Updates sprite UV rectangle from new_frame (or 0xffffffff full quad) unless
+/// frame matches and force == 0, setting kUiVisualFlagFrameDirty (VA 0x41f140).
+void set_sprite_frame(UiSprite& sprite, std::uint32_t new_frame, std::uint8_t force);
+
+/// Eligibility-gated depth-first focus lookup by item ID; invokes hooks.set_focus(this, 1, -1)
+/// when state != 3 and returns true on first match (original VA 0x448180).
+bool set_focus_id(UiItem& item, std::uint32_t target, const UiFocusHooks& hooks = {});
+
+/// Stores incoming (x, y) scale pair, propagates factor * (base * scale) to
+/// non-null attachments with kUiVisualFlagScaleDirty on change, and invokes
+/// slot 0x74 on self then children (original VA 0x448a10).
+void item_set_scale(UiItem& item, const float* values, const UiScaleHooks& hooks = {});
+
+/// Compares 4-component colour with unordered NaN inequality; on difference,
+/// copies colour and sets kUiVisualFlagColourDirty (original VA 0x442f50).
+void set_visual_colour(UiVisual& visual, const float* value);
+
+/// Invokes hooks.set_base_colour then forwards colour to item.text_visual
+/// unless item.state == 3 (original VA 0x450c40).
+void forward_text_colour(UiItem& item, const float* value, const UiTextColourHooks& hooks);
+
+/// Assigns a 32-bit resource handle with reference-count decrement/removal
+/// and reloads across removal (original VA 0x4183c0).
+UiHandle& assign_handle(UiHandle& dst, const UiHandle& src, const UiResourceHooks& hooks);
+
+/// Updates visual.handle_1c (+0x1c), sets kUiVisualFlagHandle1cDirty, and
+/// invokes hooks.mark_chain (original VA 0x455010).
+void update_visual_handle_1c(UiVisual& visual,
+                             const UiHandle& source,
+                             const UiVisualHandleHooks& hooks);
+
+/// Updates visual.handle_18 (+0x18), sets kUiVisualFlagHandle18Dirty, and
+/// invokes hooks.mark_chain (original VA 0x454f90).
+void update_visual_handle_18(UiVisual& visual,
+                             const UiHandle& source,
+                             const UiVisualHandleHooks& hooks);
+
+/// Resolves source handle name via arena_base + 4 + name_offset; nonempty
+/// assigns handle_13c, empty releases nonnegative handle_13c and sets -1
+/// (original VA 0x41f920).
+void set_sprite_handle_13c(UiSprite& sprite,
+                           const UiHandle& source,
+                           const UiSpriteHandleHooks& hooks);
+
+/// Appends a UiOwnedRecord to records with internal-source rebasing across
+/// ensure_spare, vbtable[1] retain, and padding preservation (original VA 0x44b9a0).
+void append_owned_record(UiOwnedRecords& records,
+                         const UiOwnedRecord* source,
+                         const UiOwnedRecordHooks& hooks = {});
+
+/// Count==1 spare-capacity reserve and 1.5x growth for 20-byte record vectors
+/// using exact 32-bit signed division by 20 and unsigned checks (original VA 0x44bd30).
+void ensure_record20_spare(UiRecord20Vector& vec,
+                           std::uint32_t unused_argument,
+                           const UiRecord20ReserveHooks& hooks);
+
+} // namespace rr::recovered::ui

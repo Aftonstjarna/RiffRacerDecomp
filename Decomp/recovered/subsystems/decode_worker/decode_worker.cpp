@@ -158,4 +158,12 @@ std::int32_t update_name_state(AudioDecoder* decoder,
     return 0;
 }
 
+std::int32_t audio_unavailable_callback(AudioDecoder* decoder) {
+    if (decoder == nullptr) {
+        return -1;
+    }
+    decoder->last_error = kAudioUnavailableStatus;
+    return -1;
+}
+
 } // namespace rr::recovered::decode_worker

@@ -5,10 +5,11 @@ AR ?= ar
 OUT ?= ../../../build/subsystems
 
 OBJS := $(OUT)/trackgen.o $(OUT)/render.o $(OUT)/vfs.o $(OUT)/resource.o \
-        $(OUT)/decode_worker.o $(OUT)/network.o $(OUT)/vehicle.o
+        $(OUT)/decode_worker.o $(OUT)/network.o $(OUT)/vehicle.o \
+        $(OUT)/ui.o $(OUT)/input_font.o
 TESTS := $(OUT)/test-trackgen $(OUT)/test-render $(OUT)/test-vfs \
          $(OUT)/test-resource $(OUT)/test-decode-worker $(OUT)/test-network \
-         $(OUT)/test-vehicle
+         $(OUT)/test-vehicle $(OUT)/test-ui $(OUT)/test-input-font
 
 .PHONY: all test clean
 all: $(OUT)/libsubsystems.a $(TESTS)
@@ -37,6 +38,12 @@ $(OUT)/network.o: network/network.cpp network/network.hpp common/types.hpp Makef
 $(OUT)/vehicle.o: vehicle/vehicle.cpp vehicle/vehicle.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(OUT)/ui.o: ui/ui.cpp ui/ui.hpp common/types.hpp Makefile | $(OUT)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(OUT)/input_font.o: input_font/input_font.cpp input_font/input_font.hpp common/types.hpp Makefile | $(OUT)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 $(OUT)/libsubsystems.a: $(OBJS)
 	rm -f "$@"
 	$(AR) rcs "$@" $^
@@ -62,6 +69,12 @@ $(OUT)/test-network: network/test_network.cpp $(OUT)/libsubsystems.a network/net
 $(OUT)/test-vehicle: vehicle/test_vehicle.cpp $(OUT)/libsubsystems.a vehicle/vehicle.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
+$(OUT)/test-ui: ui/test_ui.cpp $(OUT)/libsubsystems.a ui/ui.hpp common/types.hpp Makefile | $(OUT)
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
+
+$(OUT)/test-input-font: input_font/test_input_font.cpp $(OUT)/libsubsystems.a input_font/input_font.hpp common/types.hpp Makefile | $(OUT)
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
+
 test: all
 	$(OUT)/test-trackgen
 	$(OUT)/test-render
@@ -70,6 +83,8 @@ test: all
 	$(OUT)/test-decode-worker
 	$(OUT)/test-network
 	$(OUT)/test-vehicle
+	$(OUT)/test-ui
+	$(OUT)/test-input-font
 
 clean:
 	rm -rf "$(OUT)"

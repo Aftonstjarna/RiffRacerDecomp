@@ -45,6 +45,15 @@ void retain_slot_ref(SlotRefObject* obj, const SlotRefVectorHooks& hooks) {
     }
 }
 
+SlotRefObject** acquire_slot_ref(SlotRefObject* obj, SlotRefObject** out) {
+    if (out == nullptr) {
+        return nullptr;
+    }
+    *out = obj;
+    retain_slot_ref(obj, SlotRefVectorHooks{});
+    return out;
+}
+
 std::uint32_t slot_vector_size(const SlotRefVector& vec) {
     return static_cast<std::uint32_t>(vec.end - vec.begin);
 }
@@ -354,6 +363,14 @@ WorkerGlobalRecord* construct_worker_global_record(WorkerGlobalRecord& record,
                      hooks.user_data);
     }
     return &record;
+}
+
+SlotRefObject** acquire_owner_handle5c(const OwnerHandle5c& owner, SlotRefObject** out) {
+    return acquire_slot_ref(owner.handle_5c, out);
+}
+
+SlotRefObject** acquire_owner_slot58(const OwnerSlot58& owner, SlotRefObject** out) {
+    return acquire_slot_ref(owner.slot_58, out);
 }
 
 } // namespace rr::recovered::resource

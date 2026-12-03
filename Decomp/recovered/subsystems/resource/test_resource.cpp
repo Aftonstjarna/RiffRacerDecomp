@@ -532,6 +532,85 @@ void test_worker_global_record_construct() {
     assert(static_cast<unsigned char>(rec.name[0x1f]) == 0xa5u);
 }
 
+void test_acquire_owner_slots() {
+    struct NegativeOffsetTarget {
+        VirtualRefBase base{};
+        std::uint32_t padding = 0x12345678u;
+        SlotRefObject header{};
+    };
+
+    const std::ptrdiff_t pos_vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(TestSlotTarget, base)),
+    };
+    const std::ptrdiff_t neg_vbtable[2] = {
+        0,
+        -static_cast<std::ptrdiff_t>(offsetof(NegativeOffsetTarget, header)),
+    };
+
+    TestSlotTarget target_pos{};
+    init_slot_target(target_pos, 10u, 2u, pos_vbtable);
+
+    NegativeOffsetTarget target_neg{};
+    target_neg.base.vtable_address = 0xa000u;
+    target_neg.base.ref_count = 5u;
+    target_neg.header.vbtable = neg_vbtable;
+
+    // 1. owner_handle5c_acquire: null slot writes nullptr and returns out.
+    OwnerHandle5c owner5c{};
+    std::memset(owner5c.unknown_00, 0x5a, sizeof(owner5c.unknown_00));
+    owner5c.handle_5c = nullptr;
+    SlotRefObject* out = &target_pos.header;
+    assert(acquire_owner_handle5c(owner5c, &out) == &out);
+    assert(out == nullptr);
+    assert(target_pos.base.ref_count == 2u);
+    assert(owner5c.unknown_00[0] == 0x5au);
+
+    // 2. owner_handle5c_acquire: non-null slot stores *out, increments base->ref_count, returns out.
+    owner5c.handle_5c = &target_pos.header;
+    assert(acquire_owner_handle5c(owner5c, &out) == &out);
+    assert(out == &target_pos.header);
+    assert(target_pos.base.ref_count == 3u);
+    assert(target_pos.base.vtable_address == 0x900au);
+
+    // 3. owner_slot58_acquire: null slot writes nullptr and returns out.
+    OwnerSlot58 owner58{};
+    std::memset(owner58.unknown_00, 0x7c, sizeof(owner58.unknown_00));
+    owner58.slot_58 = nullptr;
+    out = &target_neg.header;
+    assert(acquire_owner_slot58(owner58, &out) == &out);
+    assert(out == nullptr);
+    assert(target_neg.base.ref_count == 5u);
+    assert(owner58.unknown_00[0] == 0x7cu);
+
+    // 4. owner_slot58_acquire: negative vbtable[1] offset increments base->ref_count.
+    owner58.slot_58 = &target_neg.header;
+    assert(acquire_owner_slot58(owner58, &out) == &out);
+    assert(out == &target_neg.header);
+    assert(target_neg.base.ref_count == 6u);
+    assert(target_neg.base.vtable_address == 0xa000u);
+
+    // 5. Aliased out == &owner.handle_5c / &owner.slot_58 and null out / null vbtable.
+    assert(acquire_owner_handle5c(owner5c, &owner5c.handle_5c) == &owner5c.handle_5c);
+    assert(owner5c.handle_5c == &target_pos.header);
+    assert(target_pos.base.ref_count == 4u);
+
+    assert(acquire_owner_slot58(owner58, &owner58.slot_58) == &owner58.slot_58);
+    assert(owner58.slot_58 == &target_neg.header);
+    assert(target_neg.base.ref_count == 7u);
+
+    assert(acquire_owner_handle5c(owner5c, nullptr) == nullptr);
+    assert(acquire_owner_slot58(owner58, nullptr) == nullptr);
+    assert(target_pos.base.ref_count == 4u);
+    assert(target_neg.base.ref_count == 7u);
+
+    SlotRefObject no_vbtable{};
+    owner5c.handle_5c = &no_vbtable;
+    out = nullptr;
+    assert(acquire_owner_handle5c(owner5c, &out) == &out);
+    assert(out == &no_vbtable);
+}
+
 } // namespace
 
 int main() {
@@ -543,6 +622,7 @@ int main() {
     test_resize_reference_vector();
     test_worker_slot_remove();
     test_worker_global_record_construct();
+    test_acquire_owner_slots();
     std::printf("PASS: test-resource\n");
     return 0;
 }

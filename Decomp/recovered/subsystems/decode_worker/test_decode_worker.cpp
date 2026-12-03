@@ -369,12 +369,29 @@ void test_update_name_state() {
     assert(env.events == (std::vector<std::string>{"prepare", "finalize"}));
 }
 
+void test_audio_unavailable_callback() {
+    assert(audio_unavailable_callback(nullptr) == -1);
+
+    AudioDecoder decoder{};
+    std::memset(static_cast<void*>(&decoder), 0xAA, sizeof(decoder));
+    decoder.last_error = kFormatUnavailableStatus;
+    decoder.created = 1u;
+
+    assert(audio_unavailable_callback(&decoder) == -1);
+    assert(decoder.last_error == kAudioUnavailableStatus);
+    assert(decoder.last_error == 0x18);
+    assert(decoder.created == 1u);
+    assert(decoder.unknown_6EB8[0] == 0xAA);
+    assert(decoder.unknown_6EE0[0] == 0xAA);
+}
+
 } // namespace
 
 int main() {
     test_worker_thread_deleting_destructor();
     test_decoder_lifecycle_and_methods();
     test_update_name_state();
+    test_audio_unavailable_callback();
     std::printf("PASS: test-decode-worker\n");
     return 0;
 }

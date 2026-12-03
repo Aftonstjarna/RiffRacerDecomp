@@ -7,6 +7,7 @@
 
 namespace rr::recovered::decode_worker {
 
+inline constexpr std::int32_t kAudioUnavailableStatus = 0x18;
 inline constexpr std::int32_t kFormatUnavailableStatus = 0x19;
 inline constexpr std::int32_t kNameStateInsufficientBufferStatus = 0x0e;
 inline constexpr std::int32_t kNameStateInterruptedStatus = -11;
@@ -158,5 +159,9 @@ std::int32_t update_name_state(AudioDecoder* decoder,
                                std::uint32_t* out_primary,
                                std::uint32_t* out_secondary,
                                const NameStateUpdateHooks& hooks);
+
+/// Shared fallback callback for audio dispatch slots (original VA 0x58e5b0,
+/// RVA 0x18e5b0): sets last_error = kAudioUnavailableStatus (0x18) and returns -1.
+std::int32_t audio_unavailable_callback(AudioDecoder* decoder);
 
 } // namespace rr::recovered::decode_worker

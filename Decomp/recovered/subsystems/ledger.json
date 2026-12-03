@@ -77,9 +77,11 @@
         "Decomp/native/worker_slot_remove.S",
         "Decomp/native/resource_table_acquire.S",
         "Decomp/native/resource_reference_release.S",
-        "Decomp/native/virtual_base_reference_slot_release.S"
+        "Decomp/native/virtual_base_reference_slot_release.S",
+        "Decomp/native/owner_handle5c_acquire.S",
+        "Decomp/native/owner_slot58_acquire.S"
       ],
-      "notes": "Consolidates ResourceInstance destructor/thunk, PoolRecord vector disposal, 32-bit SAR-by-3 vector reserve, construct_worker_global_record, resize_reference_vector, remove_worker_slot, acquire_table_resource, release_resource_reference, and release_virtual_base_reference_slot."
+      "notes": "Consolidates ResourceInstance destructor/thunk, PoolRecord vector disposal, 32-bit SAR-by-3 vector reserve, construct_worker_global_record, resize_reference_vector, remove_worker_slot, acquire_table_resource, release_resource_reference, release_virtual_base_reference_slot, acquire_owner_handle5c, and acquire_owner_slot58."
     },
     "decode_worker": {
       "status": "integrated",
@@ -95,9 +97,10 @@
         "Decomp/recovered/batches/source-2232",
         "Decomp/recovered/batches/source-2235",
         "Decomp/recovered/batches/source-2240",
-        "Decomp/native/decode_worker_name_state_update.S"
+        "Decomp/native/decode_worker_name_state_update.S",
+        "Decomp/native/audio_unavailable_callback.S"
       ],
-      "notes": "Consolidates DecodeWorkerThread deleting destructor and unified 0x6FC8-byte AudioDecoder lifecycle (create_audio_decoder, reset_format_state, get_name_buffers, update_name_state)."
+      "notes": "Consolidates DecodeWorkerThread deleting destructor and unified 0x6FC8-byte AudioDecoder lifecycle (create_audio_decoder, reset_format_state, get_name_buffers, update_name_state, audio_unavailable_callback)."
     },
     "network": {
       "status": "integrated",
@@ -127,9 +130,57 @@
         "ReRiff/NativeLinux/reference/vehicle-body-access.asm",
         "ReRiff/NativeLinux/reference/vehicle-angular-access.asm",
         "ReRiff/NativeLinux/reference/vehicle-force-access.asm",
+        "ReRiff/NativeLinux/vehicle_suspension.hpp",
+        "ReRiff/NativeLinux/vehicle_tires.hpp",
+        "ReRiff/NativeLinux/vehicle_behavior.hpp",
         "ReRiff/NativeLinux/PHYSICS-RECOVERY.md"
       ],
-      "notes": "Portable C++17 elPhysBody / btRigidBody integration (velocity get/set with exact wake rules, apply_force_at_position, apply_torque, impulse-to-acceleration conversion, compute_steered_wheel_frame, and apply_wheel_contact_force)."
+      "notes": "Portable C++17 elPhysBody / btRigidBody integration and gaVehiclePhys dynamics (Spring, handling math, suspension, drive weight allocation, combined tire forces, steered wheel frames, and apply_four_wheel_forces)."
+    },
+    "ui": {
+      "status": "integrated",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/ui/ui.hpp",
+        "Decomp/recovered/subsystems/ui/ui.cpp"
+      ],
+      "test_binary": "test-ui",
+      "oracle_verified": true,
+      "provenance": [
+        "Decomp/recovered/batches/source-1586",
+        "Decomp/recovered/batches/source-1591",
+        "Decomp/recovered/batches/source-1620",
+        "Decomp/recovered/batches/source-1716",
+        "Decomp/recovered/batches/source-1899",
+        "Decomp/recovered/batches/source-1914",
+        "Decomp/recovered/batches/source-1915",
+        "Decomp/recovered/batches/source-2042",
+        "Decomp/recovered/batches/source-2075",
+        "Decomp/recovered/batches/source-2172",
+        "Decomp/recovered/batches/source-2174",
+        "Decomp/recovered/batches/source-2189",
+        "Decomp/recovered/batches/source-2245"
+      ],
+      "notes": "Consolidates 13 oracle-verified UI routines: anchor_coordinates, update_layout, set_sprite_frame, set_focus_id, item_set_scale, set_visual_colour, forward_text_colour, assign_handle, update_visual_handle_{1c,18}, set_sprite_handle_13c, append_owned_record, and ensure_record20_spare."
+    },
+    "input_font": {
+      "status": "integrated",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/input_font/input_font.hpp",
+        "Decomp/recovered/subsystems/input_font/input_font.cpp"
+      ],
+      "test_binary": "test-input-font",
+      "oracle_verified": true,
+      "provenance": [
+        "Decomp/recovered/batches/source-1548",
+        "Decomp/recovered/batches/source-1857",
+        "Decomp/native/controller_indexed_float_get.S",
+        "Decomp/recovered/batches/source-1563",
+        "Decomp/recovered/batches/source-1570",
+        "Decomp/recovered/batches/source-1595"
+      ],
+      "notes": "Consolidates get_input_pointer, deactivate_input, get_controller_indexed_float, lookup_font_glyph, measure_utf16_advance, and unicode_scalar_cp1252_map."
     }
   },
   "legacy_batches_audit": {

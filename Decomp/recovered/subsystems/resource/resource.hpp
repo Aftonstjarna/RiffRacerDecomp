@@ -200,6 +200,19 @@ struct WorkerGlobalRecordHooks {
     void* user_data = nullptr;
 };
 
+struct OwnerHandle5c {
+    std::uint8_t unknown_00[0x5c]{}; // +0x00..+0x5b (32-bit original prefix)
+    SlotRefObject* handle_5c = nullptr;
+};
+
+struct OwnerSlot58 {
+    std::uint8_t unknown_00[0x58]{}; // +0x00..+0x57
+    SlotRefObject* slot_58 = nullptr;   // +0x58
+};
+
+static_assert(offsetof(OwnerSlot58, slot_58) == 0x58,
+              "OwnerSlot58 slot_58 offset mismatch");
+
 /// Non-deleting destructor body (original VA 0x4533a0): updates vtable
 /// identities, decrements pooled handle reference count on nonnegative slot,
 /// and invokes handle removal on zero count.
@@ -259,5 +272,13 @@ void remove_worker_slot(WorkerSlotOwner& owner,
 /// both 256-entry tables, and invokes format_helper (0x452ca0) when hooked.
 WorkerGlobalRecord* construct_worker_global_record(WorkerGlobalRecord& record,
                                                    const WorkerGlobalRecordHooks& hooks);
+
+/// Copies owner.handle_5c into *out before vbtable lookup and ref-count
+/// increment, returning out (original VA 0x43f250, RVA 0x3f250).
+SlotRefObject** acquire_owner_handle5c(const OwnerHandle5c& owner, SlotRefObject** out);
+
+/// Copies owner.slot_58 into *out before vbtable lookup and ref-count
+/// increment, returning out (original VA 0x48fc70, RVA 0x8fc70).
+SlotRefObject** acquire_owner_slot58(const OwnerSlot58& owner, SlotRefObject** out);
 
 } // namespace rr::recovered::resource

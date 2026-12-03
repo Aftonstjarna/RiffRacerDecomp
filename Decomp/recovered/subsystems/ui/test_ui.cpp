@@ -1,0 +1,866 @@
+#include "ui.hpp"
+
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace rr::recovered::ui;
+
+bool approx_equal(float a, float b, float eps = 1e-5f) {
+    return std::fabs(a - b) <= eps;
+}
+
+std::uint32_t float_bits(float v) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+float make_float(std::uint32_t bits) {
+    float v = 0.0f;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+struct VisualWithBase {
+    UiVisual visual{};
+    VirtualRefBase base{};
+};
+
+void init_visual_with_base(VisualWithBase& holder, std::ptrdiff_t* vbtable_storage) {
+    vbtable_storage[0] = 0;
+    vbtable_storage[1] = static_cast<std::ptrdiff_t>(
+        reinterpret_cast<std::uint8_t*>(&holder.base) -
+        reinterpret_cast<std::uint8_t*>(&holder.visual));
+    holder.visual.vbtable = vbtable_storage;
+}
+
+// 1. ui-anchor-coordinates (source-2174)
+void test_anchor_coordinates() {
+    const float expected[9][2] = {
+        {0.0f, 0.0f}, {0.5f, 0.0f}, {1.0f, 0.0f},
+        {0.0f, 0.5f}, {0.5f, 0.5f}, {1.0f, 0.5f},
+        {0.0f, 1.0f}, {0.5f, 1.0f}, {1.0f, 1.0f},
+    };
+    for (std::uint32_t i = 0; i < 9u; ++i) {
+        UiItem item{};
+        item.anchor = i;
+        AnchorCoordinates out{-99.0f, -99.0f};
+        AnchorCoordinates* ret = anchor_coordinates(item, &out);
+        assert(ret == &out);
+        assert(out.x == expected[i][0]);
+        assert(out.y == expected[i][1]);
+        assert(item.anchor == i);
+    }
+
+    const std::uint32_t out_of_range[] = {9u, 10u, 0x7fffffffu, 0x80000000u, 0xffffffffu};
+    for (std::uint32_t anchor : out_of_range) {
+        UiItem item{};
+        item.anchor = anchor;
+        AnchorCoordinates out{123.0f, 456.0f};
+        AnchorCoordinates* ret = anchor_coordinates(item, &out);
+        assert(ret == &out);
+        assert(out.x == 0.0f && out.y == 0.0f);
+    }
+}
+
+struct LayoutEnv {
+    std::vector<float> cos_angles;
+    std::vector<float> sin_angles;
+    std::vector<VirtualRefBase*> destroyed_bases;
+    std::vector<UiItem*> child_updates;
+    bool use_fixed_trig = false;
+    float fixed_cos = 1.0f;
+    float fixed_sin = 0.0f;
+    bool override_child_update = false;
+};
+
+float hook_cos(float angle, void* user_data) {
+    auto* env = static_cast<LayoutEnv*>(user_data);
+    env->cos_angles.push_back(angle);
+    return env->use_fixed_trig ? env->fixed_cos : std::cos(angle);
+}
+
+float hook_sin(float angle, void* user_data) {
+    auto* env = static_cast<LayoutEnv*>(user_data);
+    env->sin_angles.push_back(angle);
+    return env->use_fixed_trig ? env->fixed_sin : std::sin(angle);
+}
+
+void hook_destroy_base(VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+    auto* env = static_cast<LayoutEnv*>(user_data);
+    assert(flags == 1u);
+    env->destroyed_bases.push_back(base);
+}
+
+void hook_update_child(UiItem* child, void* user_data) {
+    auto* env = static_cast<LayoutEnv*>(user_data);
+    env->child_updates.push_back(child);
+}
+
+// 2. ui-update-layout (source-2189)
+void test_update_layout() {
+    // Case A: null parent, own anchor 4 (center) and visual records (null, unchanged, changed, zero refcount).
+    {
+        LayoutEnv env{};
+        UiLayoutHooks hooks{
+            &hook_cos, &hook_sin, nullptr, nullptr, &hook_destroy_base, nullptr, &env};
+
+        VisualWithBase vis_unchanged{};
+        std::ptrdiff_t vb_unchanged[2]{};
+        init_visual_with_base(vis_unchanged, vb_unchanged);
+        vis_unchanged.base.ref_count = 2u;
+        vis_unchanged.visual.x = 12.0f;
+        vis_unchanged.visual.y = 24.0f;
+        vis_unchanged.visual.flags = 0u;
+
+        VisualWithBase vis_changed{};
+        std::ptrdiff_t vb_changed[2]{};
+        init_visual_with_base(vis_changed, vb_changed);
+        vis_changed.base.ref_count = 0u; // ++ -> 1, -- -> 0 => triggers destroy_base
+        vis_changed.visual.x = 0.0f;
+        vis_changed.visual.y = 0.0f;
+
+        UiOwnedRecord records[3]{};
+        records[0].object = nullptr;
+        records[1].object = &vis_unchanged.visual;
+        set_record_offsets(records[1], 2.0f, 4.0f);
+        records[2].object = &vis_changed.visual;
+        set_record_offsets(records[2], -3.0f, 5.0f);
+
+        UiItem child{};
+        child.x = 1.0f;
+        child.y = 2.0f;
+        child.width = 4.0f;
+        child.height = 6.0f;
+        child.anchor = 8u; // (1, 1)
+
+        UiItem* children[1] = {&child};
+
+        UiItem item{};
+        item.x = 10.0f;
+        item.y = 20.0f;
+        item.width = 6.0f;
+        item.height = 8.0f;
+        item.anchor = 4u; // (0.5, 0.5) -> ax=3, ay=4 -> result=(7, 16), result+a=(10, 20)
+        item.records.begin = records;
+        item.records.end = records + 3;
+        item.records.capacity_end = records + 3;
+        item.children_begin = children;
+        item.children_end = children + 1;
+        item.children_capacity_end = children + 1;
+
+        update_layout(item, hooks);
+        assert(approx_equal(item.result_x, 7.0f));
+        assert(approx_equal(item.result_y, 16.0f));
+
+        // Unchanged visual: layout flag 0x2000 set, dirty bit 1 NOT set, ref_count restored to 2.
+        assert(vis_unchanged.visual.anchor == 4u);
+        assert(vis_unchanged.visual.flags == kUiVisualFlagLayoutUpdated);
+        assert(vis_unchanged.base.ref_count == 2u);
+
+        // Changed visual: layout flag 0x2000 | dirty bit 1 set, ref_count reached 0 -> destroy_base called.
+        assert(vis_changed.visual.anchor == 4u);
+        assert(approx_equal(vis_changed.visual.x, 7.0f));
+        assert(approx_equal(vis_changed.visual.y, 25.0f));
+        assert(vis_changed.visual.flags == (kUiVisualFlagLayoutUpdated | kUiVisualFlagPositionDirty));
+        assert(env.destroyed_bases.size() == 1 && env.destroyed_bases[0] == &vis_changed.base);
+
+        // Child was recursively updated using default recursion (since update_child == nullptr).
+        assert(approx_equal(child.result_x, -3.0f));
+        assert(approx_equal(child.result_y, -4.0f));
+    }
+
+    // Case B: parent & grandparent transform flag (0x400), signed zero & NaN sign-bit flip, hook update_child.
+    {
+        LayoutEnv env{};
+        env.use_fixed_trig = true;
+        env.fixed_cos = 0.0f;
+        env.fixed_sin = 1.0f; // 90 deg test
+        UiLayoutHooks hooks{
+            &hook_cos, &hook_sin, nullptr, nullptr, nullptr, &hook_update_child, &env};
+
+        UiItem gp{};
+        gp.scale_x = 2.0f;
+        gp.scale_y = 3.0f;
+        gp.rotation = make_float(0x80000000u); // -0.0f -> flipped to +0.0f
+
+        UiItem parent{};
+        parent.parent = &gp;
+        parent.result_x = 100.0f;
+        parent.result_y = 200.0f;
+        parent.width = 20.0f;
+        parent.height = 40.0f;
+        parent.anchor = 8u; // (1,1) -> px=120, py=240
+        parent.scale_x = 5.0f;
+        parent.scale_y = 5.0f;
+        parent.rotation = 99.0f;
+
+        UiItem child{};
+        child.parent = &parent;
+        child.x = 4.0f;
+        child.y = 5.0f;
+        child.width = 10.0f;
+        child.height = 10.0f;
+        child.anchor = 0u;
+        child.flags = kUiItemFlagUseGrandparentTransform;
+
+        UiItem grandchild{};
+        UiItem* children[1] = {&grandchild};
+        child.children_begin = children;
+        child.children_end = children + 1;
+
+        update_layout(child, hooks);
+        assert(env.cos_angles.size() == 1 && float_bits(env.cos_angles[0]) == 0x00000000u);
+        assert(env.sin_angles.size() == 1 && float_bits(env.sin_angles[0]) == 0x00000000u);
+        // tx = 2 * 4 = 8, ty = 3 * 5 = 15; c=0, s=1 => dx = 15 - 4 = 11, dy = -8 - 5 = -13
+        // origin_x = 4 + 120 = 124, origin_y = 5 + 240 = 245; result = (135, 232)
+        assert(approx_equal(child.result_x, 135.0f));
+        assert(approx_equal(child.result_y, 232.0f));
+        assert(env.child_updates.size() == 1 && env.child_updates[0] == &grandchild);
+
+        // Grandparent flag with null grandparent skips transform.
+        parent.parent = nullptr;
+        env.cos_angles.clear();
+        update_layout(child, hooks);
+        assert(env.cos_angles.empty());
+        assert(approx_equal(child.result_x, 124.0f));
+        assert(approx_equal(child.result_y, 245.0f));
+
+        // Quiet NaN sign bit is XORed when passing to cos/sin.
+        parent.parent = &gp;
+        gp.rotation = make_float(0x7fc01234u);
+        update_layout(child, hooks);
+        assert(env.cos_angles.size() == 1 && float_bits(env.cos_angles[0]) == 0xffc01234u);
+    }
+}
+
+// 3. ui-sprite-set-frame (source-2172)
+void test_set_sprite_frame() {
+    UiSprite sprite{};
+    sprite.frame = 3u;
+    sprite.columns = 4u;
+    sprite.frame_width = 0.25f;
+    sprite.frame_height = 0.5f;
+    sprite.origin_u = 0.125f;
+    sprite.origin_v = 0.25f;
+    sprite.u0 = 9.0f;
+
+    // Unchanged frame with force=0: complete no-op.
+    set_sprite_frame(sprite, 3u, 0u);
+    assert(sprite.u0 == 9.0f);
+    assert(sprite.flags == 0u);
+
+    // Unchanged frame with force=1: recomputes frame 3 (row 0, col 3).
+    set_sprite_frame(sprite, 3u, 1u);
+    assert(approx_equal(sprite.u0, 0.75f + 0.125f));
+    assert(approx_equal(sprite.v0, 0.0f + 0.25f));
+    assert(approx_equal(sprite.u1, 1.0f + 0.125f));
+    assert(approx_equal(sprite.v1, 0.5f + 0.25f));
+    assert((sprite.flags & kUiVisualFlagFrameDirty) != 0u);
+
+    // Sentinel 0xffffffff sets (0,0)-(1,1) even if columns == 0.
+    sprite.columns = 0u;
+    sprite.flags = 0x10u;
+    set_sprite_frame(sprite, 0xffffffffu, 0u);
+    assert(sprite.frame == 0xffffffffu);
+    assert(sprite.u0 == 0.0f && sprite.v0 == 0.0f && sprite.u1 == 1.0f && sprite.v1 == 1.0f);
+    assert(sprite.flags == (0x10u | kUiVisualFlagFrameDirty));
+
+    // Negative origin_u or NaN origin_u skips origin addition; -0.0f is >= 0.0f.
+    sprite.columns = 2u;
+    sprite.origin_u = make_float(0x80000000u); // -0.0f >= 0.0f
+    sprite.origin_v = 0.1f;
+    set_sprite_frame(sprite, 2u, 0u); // row 1, col 0
+    assert(approx_equal(sprite.v0, 0.6f));
+    assert(approx_equal(sprite.v1, 1.1f));
+
+    sprite.origin_u = -0.001f;
+    set_sprite_frame(sprite, 1u, 0u); // row 0, col 1
+    assert(approx_equal(sprite.u0, 0.25f));
+    assert(approx_equal(sprite.v0, 0.0f));
+
+    sprite.origin_u = std::numeric_limits<float>::quiet_NaN();
+    set_sprite_frame(sprite, 0u, 0u);
+    assert(approx_equal(sprite.u0, 0.0f));
+    assert(approx_equal(sprite.v0, 0.0f));
+
+    // High-bit signed conversion (0x80000000u as signed -> -2147483648.0f).
+    sprite.columns = 1u;
+    sprite.frame_width = 1.0f;
+    sprite.frame_height = 1.0f;
+    sprite.origin_u = -1.0f;
+    set_sprite_frame(sprite, 0x80000000u, 0u);
+    assert(sprite.v0 < 0.0f);
+}
+
+struct FocusEnv {
+    std::vector<UiItem*> calls;
+    std::int32_t last_a = 0;
+    std::int32_t last_b = 0;
+};
+
+void hook_set_focus(UiItem* item, std::int32_t arg1, std::int32_t arg2, void* user_data) {
+    auto* env = static_cast<FocusEnv*>(user_data);
+    env->calls.push_back(item);
+    env->last_a = arg1;
+    env->last_b = arg2;
+}
+
+// 4. ui-item-set-focus-id (source-1620)
+void test_set_focus_id() {
+    FocusEnv env{};
+    UiFocusHooks hooks{&hook_set_focus, &env};
+
+    UiItem grandchild{};
+    grandchild.id = 42u;
+    grandchild.flags = 6u;
+
+    UiItem pruned_child{};
+    pruned_child.id = 99u;
+    pruned_child.flags = 2u; // missing bit 2
+    pruned_child.alternate_eligible = 0u;
+    UiItem* pruned_children[1] = {&grandchild};
+    pruned_child.children_begin = pruned_children;
+    pruned_child.children_end = pruned_children + 1;
+
+    UiItem alt_child{};
+    alt_child.id = 42u;
+    alt_child.flags = 0u;
+    alt_child.alternate_eligible = 1u;
+
+    UiItem second_match{};
+    second_match.id = 42u;
+    second_match.flags = 6u;
+
+    UiItem* root_children[3] = {&pruned_child, &alt_child, &second_match};
+    UiItem root{};
+    root.id = 1u;
+    root.flags = 0x0eu; // (0x0e & 6) == 6
+    root.children_begin = root_children;
+    root.children_end = root_children + 3;
+
+    // Pruned subtree skipped, alt_child matches first, second_match not called.
+    assert(set_focus_id(root, 42u, hooks));
+    assert(env.calls.size() == 1 && env.calls[0] == &alt_child);
+    assert(env.last_a == 1 && env.last_b == -1);
+
+    // State == 3 returns true without calling set_focus.
+    env.calls.clear();
+    alt_child.state = 3u;
+    assert(set_focus_id(root, 42u, hooks));
+    assert(env.calls.empty());
+
+    // Absent ID returns false.
+    assert(!set_focus_id(root, 777u, hooks));
+}
+
+struct ScaleEnv {
+    std::vector<UiItem*> notified;
+    UiItem* dynamic_owner = nullptr;
+    UiItem* extra_child = nullptr;
+    UiItem* expanded_children[2]{};
+};
+
+void hook_slot_74(UiItem* item, void* user_data) {
+    auto* env = static_cast<ScaleEnv*>(user_data);
+    env->notified.push_back(item);
+    if (item == env->dynamic_owner && env->extra_child != nullptr) {
+        env->expanded_children[0] = env->dynamic_owner->children_begin[0];
+        env->expanded_children[1] = env->extra_child;
+        env->dynamic_owner->children_begin = env->expanded_children;
+        env->dynamic_owner->children_end = env->expanded_children + 2;
+        env->extra_child = nullptr;
+    }
+}
+
+// 5. item-set-scale (source-1716)
+void test_item_set_scale() {
+    ScaleEnv env{};
+    UiScaleHooks hooks{&hook_slot_74, &env};
+
+    UiVisual vis_same{};
+    vis_same.scale_x = 12.0f; // base 2 * scale 3 * factor 2 = 12
+    vis_same.scale_y = 30.0f; // base 5 * scale 2 * factor 3 = 30
+    vis_same.flags = 0x4u;
+
+    UiVisual vis_changed{};
+    vis_changed.scale_x = 0.0f;
+    vis_changed.scale_y = 0.0f;
+
+    UiOwnedRecord records[3]{};
+    records[0].object = nullptr;
+    records[1].object = &vis_same;
+    records[2].object = &vis_changed;
+
+    UiItem child1{};
+    UiItem child2{};
+    UiItem* initial_children[1] = {&child1};
+
+    UiItem item{};
+    item.base_x = 2.0f;
+    item.base_y = 5.0f;
+    item.factor_x = 2.0f;
+    item.factor_y = 3.0f;
+    item.records.begin = records;
+    item.records.end = records + 3;
+    item.children_begin = initial_children;
+    item.children_end = initial_children + 1;
+
+    // Self callback runs before children_begin is loaded; verify normal child + dynamic append.
+    const float incoming[2] = {3.0f, 2.0f};
+    item_set_scale(item, incoming, hooks);
+    assert(item.scale_x == 3.0f && item.scale_y == 2.0f);
+    assert(vis_same.flags == 0x4u);
+    assert(vis_changed.scale_x == 12.0f && vis_changed.scale_y == 30.0f);
+    assert(vis_changed.flags == kUiVisualFlagScaleDirty);
+    assert(env.notified.size() == 2 && env.notified[0] == &item && env.notified[1] == &child1);
+
+    // Aliasing: values == &item.scale_x, plus dynamic children_end growth during child1 callback.
+    env.notified.clear();
+    env.dynamic_owner = &item;
+    env.extra_child = &child2;
+    item.scale_x = 4.0f;
+    item.scale_y = 5.0f;
+    item_set_scale(item, &item.scale_x, hooks);
+    assert(item.scale_x == 4.0f && item.scale_y == 5.0f);
+    assert(vis_changed.scale_x == 16.0f && vis_changed.scale_y == 75.0f);
+    // child_begin was loaded before child1 ran; child1 rewrote children_begin/children_end,
+    // so only initial_children[0] was read while child_end moved past it? Wait: if child1 moved
+    // children_begin to a different buffer, child still points to initial_children! Test mutating
+    // children_end in-place on the same array as the original guarantees:
+    env.notified.clear();
+    env.dynamic_owner = nullptr;
+    env.extra_child = nullptr;
+    UiItem* shared_buf[2] = {&child1, &child2};
+    item.children_begin = shared_buf;
+    item.children_end = shared_buf + 1;
+    // Grow children_end in place during child1's callback:
+    struct InPlaceEnv {
+        UiItem* owner;
+        UiItem** end_after;
+        std::vector<UiItem*> order;
+    } inplace{&item, shared_buf + 2, {}};
+    UiScaleHooks inplace_hooks{
+        [](UiItem* target, void* ud) {
+            auto* st = static_cast<InPlaceEnv*>(ud);
+            st->order.push_back(target);
+            if (target == st->owner->children_begin[0]) {
+                st->owner->children_end = st->end_after;
+            }
+        },
+        &inplace};
+    item_set_scale(item, &item.scale_x, inplace_hooks);
+    assert(inplace.order.size() == 3);
+    assert(inplace.order[0] == &item);
+    assert(inplace.order[1] == &child1);
+    assert(inplace.order[2] == &child2);
+}
+
+// 6. visual-colour-set (source-1586)
+void test_set_visual_colour() {
+    UiVisual vis{};
+    vis.colour[0] = 0.0f;
+    vis.colour[1] = 0.25f;
+    vis.colour[2] = 0.5f;
+    vis.colour[3] = 1.0f;
+
+    // Equal (+0.0f == -0.0f) -> no write, flags untouched.
+    const float same[4] = {make_float(0x80000000u), 0.25f, 0.5f, 1.0f};
+    set_visual_colour(vis, same);
+    assert(float_bits(vis.colour[0]) == 0u);
+    assert(vis.flags == 0u);
+
+    // Component 3 difference copies all 4 and sets 0x100.
+    const float diff[4] = {0.1f, 0.25f, 0.5f, 0.75f};
+    set_visual_colour(vis, diff);
+    assert(vis.colour[0] == 0.1f && vis.colour[3] == 0.75f);
+    assert(vis.flags == kUiVisualFlagColourDirty);
+
+    // Quiet NaN triggers copy and flag.
+    vis.flags = 0u;
+    const float nan_col[4] = {0.1f, 0.25f, std::numeric_limits<float>::quiet_NaN(), 0.75f};
+    set_visual_colour(vis, nan_col);
+    assert(std::isnan(vis.colour[2]));
+    assert(vis.flags == kUiVisualFlagColourDirty);
+}
+
+struct TextColourEnv {
+    std::vector<std::string> order;
+    const float* last_colour = nullptr;
+};
+
+void hook_set_base_colour(UiItem& item, const float* colour, void* user_data) {
+    auto* env = static_cast<TextColourEnv*>(user_data);
+    env->order.push_back("base");
+    env->last_colour = colour;
+    for (int i = 0; i < 4; ++i) {
+        item.colour[i] = colour[i];
+    }
+}
+
+// 7. text-colour-forward (source-1591)
+void test_forward_text_colour() {
+    TextColourEnv env{};
+    UiTextColourHooks hooks{&hook_set_base_colour, nullptr, &env};
+
+    const float c1[4] = {0.2f, 0.4f, 0.6f, 0.8f};
+    UiItem skipped{};
+    skipped.state = 3u;
+    skipped.text_visual = nullptr; // must not be dereferenced when state == 3
+    forward_text_colour(skipped, c1, hooks);
+    assert(env.order.size() == 1 && env.order[0] == "base");
+    assert(skipped.colour[0] == 0.2f && skipped.colour[3] == 0.8f);
+
+    UiVisual vis{};
+    UiItem active{};
+    active.state = 1u;
+    active.text_visual = &vis;
+    forward_text_colour(active, c1, hooks);
+    assert(vis.colour[0] == 0.2f && vis.colour[3] == 0.8f);
+    assert(vis.flags == kUiVisualFlagColourDirty);
+}
+
+struct PoolEnv {
+    UiResourcePool pool{};
+    std::vector<std::int16_t> h2d;
+    std::vector<UiPoolRecord> records;
+    std::vector<char> arena;
+    int get_pool_calls = 0;
+    std::vector<std::int32_t> removed;
+    std::vector<UiVisual*> marked_chain;
+    UiHandle* mutate_dst_on_remove = nullptr;
+    UiHandle* mutate_src_on_remove = nullptr;
+    std::int32_t new_dst_on_remove = -1;
+    std::int32_t new_src_on_remove = -1;
+};
+
+UiResourcePool* hook_get_pool(void* user_data) {
+    auto* env = static_cast<PoolEnv*>(user_data);
+    ++env->get_pool_calls;
+    return &env->pool;
+}
+
+void hook_remove_handle(UiResourcePool&, std::int32_t handle, void* user_data) {
+    auto* env = static_cast<PoolEnv*>(user_data);
+    env->removed.push_back(handle);
+    if (env->mutate_dst_on_remove != nullptr) {
+        env->mutate_dst_on_remove->value = env->new_dst_on_remove;
+    }
+    if (env->mutate_src_on_remove != nullptr) {
+        env->mutate_src_on_remove->value = env->new_src_on_remove;
+    }
+}
+
+const char* hook_get_arena_base(void* user_data) {
+    auto* env = static_cast<PoolEnv*>(user_data);
+    return env->arena.data();
+}
+
+void hook_mark_chain(UiVisual* visual, void* user_data) {
+    auto* env = static_cast<PoolEnv*>(user_data);
+    env->marked_chain.push_back(visual);
+}
+
+void setup_pool_env(PoolEnv& env) {
+    env.h2d = {1, 0, 2};
+    env.records = {
+        {0u, 1u},          // handle 1 -> dense 0 (empty name at arena+4+0)
+        {1u, 2u},          // handle 0 -> dense 1 (nonempty name at arena+4+1)
+        {6u, 0u},          // handle 2 -> dense 2 (wraps 0 -> 0xffffffff on decrement)
+    };
+    // arena + 4: offset 0 = "", offset 1 = "tex\0", offset 6 = "ok\0"
+    const char raw[] = {'X', 'X', 'X', 'X', '\0', 't', 'e', 'x', '\0', '\0', 'o', 'k', '\0'};
+    env.arena.assign(raw, raw + sizeof(raw));
+    env.pool.handle_to_dense = env.h2d.data();
+    env.pool.records = env.records.data();
+}
+
+// 8. ui-handle-assign (source-1899)
+void test_assign_handle() {
+    PoolEnv env{};
+    setup_pool_env(env);
+    UiResourceHooks hooks{&hook_get_pool, &hook_remove_handle, &env};
+
+    // Equal handles -> no pool calls.
+    UiHandle h{-1};
+    UiHandle src{-1};
+    UiHandle& ret = assign_handle(h, src, hooks);
+    assert(&ret == &h && h.value == -1 && env.get_pool_calls == 0);
+
+    // Negative -> handle 0 (refs 2 -> 3).
+    src.value = 0;
+    assign_handle(h, src, hooks);
+    assert(h.value == 0 && env.records[1].references == 3u && env.get_pool_calls == 1);
+
+    // Handle 1 (refs 1 -> 0 -> remove) -> handle 0, with source mutated inside remove_handle!
+    h.value = 1;
+    src.value = 0;
+    env.get_pool_calls = 0;
+    env.mutate_src_on_remove = &src;
+    env.new_src_on_remove = 2; // reloaded after remove_handle
+    assign_handle(h, src, hooks);
+    assert(env.removed.size() == 1 && env.removed[0] == 1);
+    assert(env.get_pool_calls == 3); // decrement, reload for remove, increment new
+    assert(h.value == 2 && env.records[2].references == 1u);
+
+    // Wraparound: handle 2 with refs=0 decrements to 0xffffffff without remove.
+    env.mutate_src_on_remove = nullptr;
+    env.removed.clear();
+    env.records[2].references = 0u;
+    src.value = -5;
+    assign_handle(h, src, hooks);
+    assert(h.value == -5);
+    assert(env.records[2].references == 0xffffffffu);
+    assert(env.removed.empty());
+}
+
+// 9 & 10. ui-visual-handle-update-1c (source-1914) & ui-visual-handle-update (source-1915)
+void test_visual_handle_updates() {
+    PoolEnv env{};
+    setup_pool_env(env);
+    UiVisualHandleHooks hooks{&hook_get_pool, &hook_remove_handle, &hook_mark_chain, &env};
+
+    UiVisual vis{};
+    vis.handle_18.value = 1;
+    vis.handle_1c.value = 0;
+
+    // Equal handle still sets dirty bit 0x800 and calls mark_chain.
+    update_visual_handle_18(vis, UiHandle{1}, hooks);
+    assert(vis.flags == kUiVisualFlagHandle18Dirty);
+    assert(env.marked_chain.size() == 1 && env.marked_chain[0] == &vis);
+    assert(env.get_pool_calls == 0);
+
+    // Update handle_18 from 1 (refs 1->0 remove) to 0 (refs 2->3).
+    update_visual_handle_18(vis, UiHandle{0}, hooks);
+    assert(vis.handle_18.value == 0);
+    assert(vis.handle_1c.value == 0);
+    assert(env.removed.size() == 1 && env.removed[0] == 1);
+    assert(env.records[1].references == 3u);
+    assert(env.marked_chain.size() == 2);
+
+    // Update handle_1c from 0 (refs 3->2) to -1; sets bit 0x1000 without clearing 0x800.
+    update_visual_handle_1c(vis, UiHandle{-1}, hooks);
+    assert(vis.handle_1c.value == -1);
+    assert(vis.handle_18.value == 0);
+    assert(env.records[1].references == 2u);
+    assert(vis.flags == (kUiVisualFlagHandle18Dirty | kUiVisualFlagHandle1cDirty));
+    assert(env.marked_chain.size() == 3);
+}
+
+// 11. ui-sprite-set-handle-13c (source-2042)
+void test_set_sprite_handle_13c() {
+    PoolEnv env{};
+    setup_pool_env(env);
+    UiSpriteHandleHooks hooks{
+        &hook_get_pool, &hook_remove_handle, &hook_get_arena_base, nullptr, &env};
+
+    UiSprite sprite{};
+    sprite.handle_13c.value = -2;
+
+    // Negative source -> empty string, negative destination stays -2 (not overwritten with -1).
+    set_sprite_handle_13c(sprite, UiHandle{-1}, hooks);
+    assert(sprite.handle_13c.value == -2);
+
+    // Nonempty source handle 0 ("tex") -> assigns handle 0 (refs 2->3).
+    set_sprite_handle_13c(sprite, UiHandle{0}, hooks);
+    assert(sprite.handle_13c.value == 0 && env.records[1].references == 3u);
+
+    // Nonnegative source handle 1 resolving to "" -> decrements old 0 (refs 3->2) and sets -1.
+    set_sprite_handle_13c(sprite, UiHandle{1}, hooks);
+    assert(sprite.handle_13c.value == -1 && env.records[1].references == 2u);
+
+    // Same handle 1 (empty name) -> releases 1 (refs 1->0 -> remove) and sets -1.
+    sprite.handle_13c.value = 1;
+    set_sprite_handle_13c(sprite, UiHandle{1}, hooks);
+    assert(sprite.handle_13c.value == -1);
+    assert(env.removed.size() == 1 && env.removed[0] == 1);
+}
+
+struct OwnedAppendEnv {
+    std::vector<UiOwnedRecord> backing;
+    UiOwnedRecord* expected_old_end = nullptr;
+    int ensure_calls = 0;
+};
+
+void hook_ensure_owned_spare(UiOwnedRecords& records, UiOwnedRecord* old_end, void* user_data) {
+    auto* env = static_cast<OwnedAppendEnv*>(user_data);
+    ++env->ensure_calls;
+    assert(old_end == env->expected_old_end);
+    const std::size_t count = static_cast<std::size_t>(records.end - records.begin);
+    std::vector<UiOwnedRecord> grown(count + 2u);
+    for (std::size_t i = 0; i < count; ++i) {
+        grown[i] = records.begin[i];
+    }
+    env->backing = std::move(grown);
+    records.begin = env->backing.data();
+    records.end = env->backing.data() + count;
+    records.capacity_end = env->backing.data() + env->backing.size();
+}
+
+// 12. ui-owned-record-append (source-2075)
+void test_append_owned_record() {
+    struct TestObj {
+        const std::ptrdiff_t* vbtable = nullptr;
+        VirtualRefBase base{};
+    } obj{};
+    std::ptrdiff_t vb[2]{
+        0,
+        static_cast<std::ptrdiff_t>(reinterpret_cast<std::uint8_t*>(&obj.base) -
+                                    reinterpret_cast<std::uint8_t*>(&obj))};
+    obj.vbtable = vb;
+    obj.base.ref_count = 0xffffffffu; // wraps to 0 on retain!
+
+    OwnedAppendEnv env{};
+    env.backing.resize(1);
+    env.backing[0].object = &obj;
+    env.backing[0].word4 = 0x11111111u;
+    env.backing[0].word8 = 0x22222222u;
+    env.backing[0].word12 = 0x33333333u;
+    env.backing[0].flag16 = 0x7au;
+
+    UiOwnedRecords records{
+        env.backing.data(), env.backing.data() + 1, env.backing.data() + 1};
+    env.expected_old_end = records.end;
+
+    UiOwnedRecordHooks hooks{&hook_ensure_owned_spare, nullptr, &env};
+
+    // Internal misaligned source pointing inside backing[0] -> snaps to index 0 across relocation.
+    const auto* misaligned_internal = reinterpret_cast<const UiOwnedRecord*>(
+        reinterpret_cast<const std::uint8_t*>(records.begin) + 3);
+    append_owned_record(records, misaligned_internal, hooks);
+    assert(env.ensure_calls == 1);
+    assert(records.end - records.begin == 2);
+    assert(records.begin[1].object == &obj);
+    assert(records.begin[1].word4 == 0x11111111u);
+    assert(records.begin[1].word8 == 0x22222222u);
+    assert(records.begin[1].word12 == 0x33333333u);
+    assert(records.begin[1].flag16 == 0x7au);
+    assert(obj.base.ref_count == 0u);
+
+    // External source into pre-tagged destination padding -> padding must remain untouched.
+    records.end->padding[0] = 0xa5u;
+    records.end->padding[1] = 0x5au;
+    records.end->padding[2] = 0xc3u;
+    UiOwnedRecord ext{};
+    ext.object = nullptr;
+    ext.word4 = 4u;
+    ext.word8 = 8u;
+    ext.word12 = 12u;
+    ext.flag16 = 0x99u;
+    ext.padding[0] = 0x11u;
+    append_owned_record(records, &ext, hooks);
+    assert(env.ensure_calls == 1);
+    assert(records.begin[2].word4 == 4u && records.begin[2].flag16 == 0x99u);
+    assert(records.begin[2].padding[0] == 0xa5u);
+    assert(records.begin[2].padding[1] == 0x5au);
+    assert(records.begin[2].padding[2] == 0xc3u);
+
+    // Null end edge case: advances end by sizeof(UiOwnedRecord) without dereferencing null.
+    UiOwnedRecords null_vec{nullptr, nullptr, nullptr};
+    append_owned_record(null_vec, &ext, UiOwnedRecordHooks{});
+    assert(reinterpret_cast<std::uintptr_t>(null_vec.end) == sizeof(UiOwnedRecord));
+}
+
+struct Record20Env {
+    std::vector<std::uint32_t> reserved_capacities;
+    std::vector<std::string> length_errors;
+    bool advance_vector = false;
+};
+
+void hook_record20_length_error(const char* message, void* user_data) {
+    auto* env = static_cast<Record20Env*>(user_data);
+    env->length_errors.push_back(message);
+}
+
+void hook_record20_reserve(UiRecord20Vector& vec, std::uint32_t capacity, void* user_data) {
+    auto* env = static_cast<Record20Env*>(user_data);
+    env->reserved_capacities.push_back(capacity);
+    if (env->advance_vector) {
+        const std::uint32_t size =
+            static_cast<std::uint32_t>(static_cast<std::int32_t>(vec.end - vec.begin) / 20);
+        vec.begin = 0x10000000u;
+        vec.end = vec.begin + size * 20u;
+        vec.capacity_end = vec.begin + capacity * 20u;
+    }
+}
+
+// 13. ui-record20-growth-44bd30 (source-2245)
+void test_ensure_record20_spare() {
+    Record20Env env{};
+    UiRecord20ReserveHooks hooks{&hook_record20_length_error, &hook_record20_reserve, &env};
+
+    // No-growth: positive spare >= 20, negative spare <= -20 (unsigned >= 1).
+    UiRecord20Vector v_pos{0x1000u, 0x1000u, 0x1014u}; // +20 -> spare=1
+    ensure_record20_spare(v_pos, 0x12345678u, hooks);
+    UiRecord20Vector v_neg{0x1000u, 0x1028u, 0x1014u}; // -20 -> spare=-1 (0xffffffffu >= 1)
+    ensure_record20_spare(v_neg, 0u, hooks);
+    UiRecord20Vector v_min{0x1000u, 0x80001000u, 0x1000u}; // -0x80000000 -> negative spare
+    ensure_record20_spare(v_min, 0u, hooks);
+    assert(env.reserved_capacities.empty());
+
+    // Sub-element delta [-19, +19] -> spare == 0 -> grows!
+    for (std::int32_t delta = -19; delta <= 19; ++delta) {
+        env.reserved_capacities.clear();
+        UiRecord20Vector v{0x1000u, 0x1000u, static_cast<std::uint32_t>(0x1000 + delta)};
+        ensure_record20_spare(v, 0u, hooks);
+        assert(env.reserved_capacities.size() == 1 && env.reserved_capacities[0] == 1u);
+    }
+
+    // 1.5x growth progression: 0 -> 1 -> 2 -> 3 -> 4 -> 6 -> 9 -> 13 -> 19 -> 28.
+    env.reserved_capacities.clear();
+    env.advance_vector = true;
+    UiRecord20Vector prog{};
+    const std::uint32_t expected_caps[] = {1u, 2u, 3u, 4u, 6u, 9u, 13u, 19u, 28u};
+    for (int step = 0; step < 20; ++step) {
+        ensure_record20_spare(prog, static_cast<std::uint32_t>(step), hooks);
+        prog.end += 20u;
+    }
+    assert(env.reserved_capacities.size() == 9);
+    for (std::size_t i = 0; i < 9; ++i) {
+        assert(env.reserved_capacities[i] == expected_caps[i]);
+    }
+
+    // Overflow clamp: negative signed capacity (capacity >= 0x80000000u) with spare == 0
+    // triggers (kMaxRecord20Count - half < capacity) -> grown = 0 -> clamped to required.
+    env.advance_vector = false;
+    env.reserved_capacities.clear();
+    UiRecord20Vector v_clamp{0x90000000u, 0x90000000u, 0x10000000u};
+    // capacity_end - begin = 0x80000000u -> signed / 20 = -107374182 (unsigned 0xf999999au)
+    // spare = capacity_end - end = 0x80000000u (Wait: that's spare != 0!).
+    // Set end == capacity_end so spare == 0, while end - begin = 0x80000000u:
+    v_clamp.end = 0x10000000u;
+    v_clamp.capacity_end = 0x10000000u;
+    // size = (0x80000000u)/20 = 0xf999999au, required = 0xf999999bu,
+    // half = 0xf999999au >> 1 = 0x7ccccccdu, kMax - half < capacity => grown = 0 < required => required!
+    ensure_record20_spare(v_clamp, 0u, hooks);
+    assert(env.reserved_capacities.size() == 1);
+    assert(env.reserved_capacities[0] == 0xf999999bu);
+    assert(env.length_errors.empty());
+}
+
+} // namespace
+
+int main() {
+    test_anchor_coordinates();
+    test_update_layout();
+    test_set_sprite_frame();
+    test_set_focus_id();
+    test_item_set_scale();
+    test_set_visual_colour();
+    test_forward_text_colour();
+    test_assign_handle();
+    test_visual_handle_updates();
+    test_set_sprite_handle_13c();
+    test_append_owned_record();
+    test_ensure_record20_spare();
+    std::printf("PASS: test-ui\n");
+    return 0;
+}

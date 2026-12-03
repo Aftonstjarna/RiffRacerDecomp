@@ -1,7 +1,10 @@
 #pragma once
-// Integrated Tier-3 behavioral recovery for Riff Racer vehicle rigid-body and wheel helpers.
+// Integrated Tier-3 behavioral recovery for Riff Racer vehicle rigid-body, suspension,
+// tire force, and handling calculations.
 // Offset, RVA, and arithmetic evidence recorded from Game.exe (SHA-256 2d1af8a0...a58e2),
-// ReRiff/NativeLinux/reference/vehicle-{body,angular,force}-access.asm, and
+// ReRiff/NativeLinux/reference/vehicle-{body,angular,force}-access.asm,
+// ReRiff/NativeLinux/reference/vehicle-behavior-methods.json,
+// ReRiff/NativeLinux/vehicle_{suspension,tires,behavior}.hpp,
 // gaVehiclePhys.phys_applySuspAndTyreForces_HI / elMatrix.{setToYRotMatrix,operator*=}.
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -51,6 +54,18 @@ inline constexpr int kActivationWantsDeactivation = 3;
 inline constexpr int kActivationDisableDeactivation = 4;
 inline constexpr int kActivationDisableSimulation = 5;
 
+// Track node flags tested by gaVehiclePhys::shouldStickToTrack.
+inline constexpr std::uint32_t kNodeFlagForceStick = 0x8000u;
+inline constexpr std::uint32_t kNodeFlagReleaseStick = 0x20000u;
+
+// Surface type dispatch values in gaVehiclePhys::phys_calcLatFriction.
+inline constexpr int kSurfaceTarmac = 0;
+inline constexpr int kSurfaceDirt = 1;
+inline constexpr int kSurfaceIce = 6;
+inline constexpr int kSurfaceWet = 7;
+inline constexpr int kSurfaceSand = 9;
+inline constexpr int kSurfaceGrass = 13;
+
 struct RigidBodyView {
     Vec3 linear_velocity;
     Vec3 angular_velocity;
@@ -84,6 +99,155 @@ struct WheelFrame {
     Vec3 right{1.0f, 0.0f, 0.0f};
     Vec3 up{0.0f, 1.0f, 0.0f};
     Vec3 forward{0.0f, 0.0f, 1.0f};
+};
+
+// gaSpring (tick / getMatchingFriction).
+struct Spring {
+    float stiffness = 0.0f;
+    float friction = 0.0f;
+    float velocity = 0.0f;
+    float position = 0.0f;
+
+    float tick(float target, float dt);
+};
+
+// gaSpring::getMatchingFriction (RVA 0x2FD99C, MethodDef 0x06001280):
+// 30-row friction table with linear extrapolation at both ends.
+float matching_friction(float stiffness);
+
+// Steering parameters from gaVehicleParams / gaVehiclePhys::phys_calcSteerAngle.
+struct SteeringParams {
+    float steer20 = 30.0f;
+    float steer100 = 6.0f;
+    float drift_extra = 0.0f;
+};
+
+// Surface and handling friction coefficients from gaVehicleParams.
+struct FrictionParams {
+    float grip = 0.0f;
+    float slip_cone = 0.0f;
+    float dirt = 0.0f;
+    float sand = 0.0f;
+    float grass = 0.0f;
+    float tarmac = 0.0f;
+    float ice = 0.0f;
+    float wet = 0.0f;
+    float drift2 = 0.0f;
+    float drift3 = 0.0f;
+    float braking = 0.0f;
+    float lift_off = 0.0f;
+    float drift_slow = 0.0f;
+    float brake_slow = 0.0f;
+    float sand_slow = 0.0f;
+};
+
+// Suspension parameters and runtime state for phys_applySuspAndTyreForces_HI.
+struct SuspensionInput {
+    float dt = 0.0f;
+    float mass = 0.0f;
+    float stiffness = 0.0f;
+    float damping = 0.0f;
+    float smoothing = 0.0f;
+    float compression = 0.0f;
+    float wheel_extent = 0.0f;
+    bool stick = false;
+    Vec3 body_up{0.0f, 1.0f, 0.0f};
+    Vec3 road_up{0.0f, 1.0f, 0.0f};
+    Vec3 contact_normal{0.0f, 1.0f, 0.0f};
+    Vec3 world_point{};
+    Vec3 velocity{};
+    Vec3 angular_velocity{};
+};
+
+struct SuspensionResult {
+    float travel = 0.0f;
+    float positive_load = 0.0f;
+    float smoothed_load = 0.0f;
+    Vec3 normal{0.0f, 1.0f, 0.0f};
+    Vec3 point_velocity{};
+    Vec3 force{};
+};
+
+struct WheelDriveWeights {
+    std::array<float, 4> weights{};
+    float denominator = 0.5f;
+};
+
+struct TireInput {
+    float base_lateral_friction = 0.0f;
+    float slip_cone = 0.0f;
+    float throttle = 0.0f;
+    float equalisation = 0.0f;
+    float grip_reduction = 0.0f;
+    int contacts = 0;
+    float override_load = 0.0f;
+    float traction_timer = 0.0f;
+    float traction_blend = 1.0f;
+    float drive_force = 0.0f;
+    float drive_weight = 0.0f;
+    float drive_denominator = 0.5f;
+    float slope_aid = 0.0f;
+    Vec3 right{1.0f, 0.0f, 0.0f};
+    Vec3 forward{0.0f, 0.0f, 1.0f};
+    Vec3 gravity{0.0f, -1.0f, 0.0f};
+};
+
+struct TireResult {
+    Vec3 force{};
+    Vec3 forward{0.0f, 0.0f, 1.0f};
+    // Caller accumulates double(absolute_lateral_speed) * travel + total, then
+    // stores to float, as the original does; do not round that product first.
+    float absolute_lateral_speed = 0.0f;
+};
+
+struct WheelStepInput {
+    WheelContact contact{};
+    float compression = 0.0f;
+    float wheel_extent = 0.0f;
+    float base_lateral_friction = 0.0f;
+    Vec3 world_point{};
+};
+
+struct FourWheelStepInput {
+    float dt = 0.0f;
+    float mass = 0.0f;
+    float stiffness = 0.0f;
+    float damping = 0.0f;
+    float smoothing = 0.0f;
+    bool stick = false;
+    Vec3 body_position{};
+    WheelFrame body_frame{};
+    Vec3 road_up{0.0f, 1.0f, 0.0f};
+    Vec3 gravity{0.0f, -1.0f, 0.0f};
+    float steer_angle = 0.0f;
+    float rear_drive_bias = 0.5f;
+    float drive_force = 0.0f;
+    float slip_cone = 0.0f;
+    float throttle = 0.0f;
+    float equalisation = 0.0f;
+    float grip_reduction = 0.0f;
+    float override_load = 0.0f;
+    float traction_timer = 0.0f;
+    float traction_blend = 1.0f;
+    float slope_aid = 0.0f;
+    std::array<WheelStepInput, 4> wheels{};
+};
+
+struct WheelStepResult {
+    WheelFrame frame{};
+    SuspensionResult suspension{};
+    TireResult tire{};
+    float drive_weight = 0.0f;
+    bool applied = false;
+};
+
+struct FourWheelStepResult {
+    std::array<WheelStepResult, 4> wheels{};
+    float drive_denominator = 0.5f;
+    int contact_count = 0;
+    float positive_load_total = 0.0f;
+    float smoothed_load_total = 0.0f;
+    float lateral_speed_travel_total = 0.0f;
 };
 
 // Projects a RigidBodyState into the lightweight RigidBodyView snapshot.
@@ -131,5 +295,77 @@ bool apply_wheel_contact_force(RigidBodyState& body,
                                const WheelContact& contact,
                                const Vec3& force,
                                const Vec3& body_position = Vec3{});
+
+// Core handling helpers (gaVehiclePhys::phys_calcSteerAngle, phys_calcGrip,
+// phys_calcLatFriction, phys_calcForwardFriction, shouldStickToTrack).
+float compute_steer_limit(const SteeringParams& params,
+                          float speed,
+                          float drift = 0.0f,
+                          float input = 0.0f,
+                          float drift_bias = 0.0f);
+
+float compute_steering_angle(const SteeringParams& params,
+                             float exit_angle_degrees,
+                             float speed,
+                             float drift,
+                             float bias,
+                             float input,
+                             float self_steer,
+                             const Vec3& velocity,
+                             const Vec3& forward);
+
+float compute_grip(float angle_degrees, float slip_cone);
+
+float compute_lateral_friction(const FrictionParams& params,
+                               int surface,
+                               float throttle,
+                               float steering,
+                               float drift,
+                               float brake,
+                               float lanes);
+
+float compute_forward_friction(const FrictionParams& params,
+                               bool parked,
+                               float speed,
+                               float drift,
+                               float brake,
+                               int sand_contacts,
+                               const Vec3& velocity);
+
+bool should_stick_to_track(std::uint32_t node_flags,
+                           bool on_ramp,
+                           bool release_for_track_angle);
+
+// Per-wheel suspension (suspension portion of gaVehiclePhys::phys_applySuspAndTyreForces_HI).
+float suspension_gradient_cosine();
+
+SuspensionResult compute_wheel_suspension(const SuspensionInput& input,
+                                          float previous_load);
+
+// Drive weight allocation and combined tire forces (force assembly in phys_applySuspAndTyreForces_HI).
+float compute_wheel_drive_weight(int wheel_index,
+                                 float rear_bias,
+                                 float compression,
+                                 float wheel_extent,
+                                 bool stick,
+                                 const Vec3& body_up,
+                                 const Vec3& contact_normal);
+
+WheelDriveWeights compute_wheel_drive_weights(float rear_bias,
+                                              const std::array<float, 4>& compressions,
+                                              const std::array<float, 4>& wheel_extents,
+                                              bool stick,
+                                              const Vec3& body_up,
+                                              const std::array<Vec3, 4>& contact_normals);
+
+TireResult compute_wheel_tire_forces(const SuspensionInput& suspension_input,
+                                     const SuspensionResult& suspension_result,
+                                     const TireInput& tire_input);
+
+// Integrated 4-wheel step wiring compute_steered_wheel_frame -> compute_wheel_suspension ->
+// compute_wheel_tire_forces -> apply_wheel_contact_force onto RigidBodyState.
+FourWheelStepResult apply_four_wheel_forces(RigidBodyState& body,
+                                            const FourWheelStepInput& input,
+                                            std::array<float, 4>& previous_smoothed_loads);
 
 } // namespace rr::recovered::vehicle
