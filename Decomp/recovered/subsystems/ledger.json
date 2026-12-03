@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "matching_bytes_credit": 0,
+  "subsystems": {
+    "trackgen": {
+      "status": "integrated",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/trackgen/trackgen.hpp",
+        "Decomp/recovered/subsystems/trackgen/trackgen.cpp"
+      ],
+      "test_binary": "test-trackgen",
+      "oracle_verified": true,
+      "provenance": [
+        "Decomp/recovered/degara/PROVENANCE.md",
+        "Decomp/recovered/feature-matrix/PROVENANCE.md",
+        "Decomp/recovered/rhythm/PROVENANCE.md",
+        "Decomp/recovered/sbic/PROVENANCE.md",
+        "Decomp/recovered/volume-bars/PROVENANCE.md"
+      ],
+      "notes": "Consolidates 5 managed audio-analysis modules and deduplicates snap_sections_to_bars / measure_section_loudness."
+    },
+    "render": {
+      "status": "integrated",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/render/render.hpp",
+        "Decomp/recovered/subsystems/render/render.cpp"
+      ],
+      "test_binary": "test-render",
+      "oracle_verified": true,
+      "provenance": [
+        "Decomp/recovered/README.md",
+        "Decomp/recovered/validation.json"
+      ],
+      "notes": "Portable C++17 integration of elMatrix::scaleBy, wsShader base ctor, and column-major binding cleanup."
+    },
+    "vehicle": {
+      "status": "scaffold",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/vehicle/vehicle.hpp"
+      ],
+      "test_binary": null,
+      "oracle_verified": false,
+      "provenance": [
+        "ReRiff/NativeLinux/PHYSICS-RECOVERY.md"
+      ],
+      "notes": "Verified elPhysBody offsets and velocity accessor RVAs; awaits steered wheel transforms and rigid-body contact integration."
+    }
+  },
+  "legacy_batches_audit": {
+    "total_batches": 390,
+    "oracle_verified": 375,
+    "limit_or_no_oracle": 15,
+    "limit_batch_ids": [
+      "source-86",
+      "source-93",
+      "source-98",
+      "source-106",
+      "source-112",
+      "source-132",
+      "source-157",
+      "source-162",
+      "source-210",
+      "source-217",
+      "source-1669",
+      "source-1674",
+      "source-1678",
+      "source-1694",
+      "source-1721"
+    ]
+  }
+}

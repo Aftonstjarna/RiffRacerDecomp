@@ -45,3 +45,10 @@ $(OUT)/test-fs.elf: $(OUT)/test_runtime.o $(OUT)/test_fs_runtime.o $(OUT)/test_f
 test-fs: $(OUT)/test-fs.elf
 	$(OUT)/test-fs.elf
 .PHONY: test-fs
+
+subsystems:
+	$(MAKE) -C subsystems all
+
+test-subsystems:
+	$(MAKE) -C subsystems test
+.PHONY: subsystems test-subsystems
