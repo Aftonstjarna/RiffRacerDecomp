@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "SSE 40-byte record range copy",
+  "summary": "Recovered the 60-byte routine at VA 0x52c9b0 (extent 0x52c9b0..0x52c9ec). It receives the source begin in ECX, the source end in EDX and the destination pointer from [ESP+4], returns the advanced destination in EAX, and ends with a plain RET, so the caller removes the stack argument. For each 40-byte record it tests the destination once, then copies 16 bytes with movdqu, another 16 bytes with movdqu, and the final 8 bytes with movq, always loading a group before storing it. A null destination skips the record's stores but still advances both addresses by 40, and the source address is compared with EDX after every record. An empty range returns the destination unchanged. The routine reads no globals, imports, allocation or floating-point state; XMM0 is the only non-general register written and EBX is left unchanged by the alignment NOP lea ebx,[ebx+0]. The sole direct caller in Game.exe is 0x52c8c1 inside the 0x52c880 request-resource vector reallocator, which supplies its freshly allocated block as the destination; its additional stack words are outside this routine's read set. The accepted 60-byte assembly reference was reassembled from Decomp/native/record40_range_copy_52c9b0.S and its bytes match the original extent exactly.",
+  "targets": [
+    "record40-range-copy-52c9b0"
+  ],
+  "references": [
+    "record40-range-copy-52c9b0"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 differential harness. The accepted original assembly is linked as original_record40_range_copy_52c9b0 and declared with GCC i386 fastcall register placement plus a non-inlined frame-restoring adapter for the original's caller-cleaned RET. Test-owned FS backing is installed with test_install_fs, setup failure is fatal, the initialized FS:[0] head is verified, and the head is rechecked after every original and recovered call. Comparisons use two 1024-byte buffers: empty ranges, one to five records, disjoint copies, identity, unaligned sources and destinations, every destination displacement from one to thirty-nine bytes around the source, whole-record and multi-record overlaps in both directions, and 96 deterministic pseudo-random src/dst/count triples. Each case compares the returned destination address and all 1024 bytes, so copied bytes, propagated overlap effects, and untouched surrounding bytes are all checked. A one-record null destination must return address 40 and leave both buffers untouched; an empty null-source range must return the unchanged nonzero destination without dereferencing it.",
+  "known_limits": [
+    "The meanings and individual types of the ten 40-byte record words remain unresolved; the routine is modeled as opaque bit-preserving storage.",
+    "The original uses ECX/EDX plus a caller-cleaned stack argument; the portable recovered function has an ordinary C++ ABI and does not preserve the original's register or stack-cleanup side effects for native callers.",
+    "The original compares and advances raw addresses and assumes the end address is reachable by repeated 40-byte increments. Invalid ranges, address wraparound, inaccessible memory and the resulting faults are not tested.",
+    "A null destination with more than one record advances to address 40 and normally faults; only the single-record null case is executed.",
+    "Tests use byte-misaligned and partially overlapping record views, which model the original's machine storage but fall outside the ordinary C++ object-lifetime model for Record40 objects.",
+    "Grouped 16/16/8 live-copy ordering is preserved with volatile staging; hardware-level store atomicity, concurrent observation and cache behavior are not modeled.",
+    "No byte-matching or whole-executable claim is made. Native MSVC 2013 O1, O2 and O2 /Oy- compilation of impl.cpp is checked separately and no real CRT, OS or rendering path is involved."
+  ]
+}
