@@ -10388,3 +10388,29 @@ test-cycle-wide-string-swap: $(OUT)/reriff-match $(OUT)/wide_string_swap.bin
 
 test-recovered: test-cycle-wide-string-swap
 .PHONY: test-cycle-wide-string-swap
+
+# Reviewed cycle reference: swap-16-bytes-two-buffers (assembly evidence only).
+$(OUT)/swap_16_bytes_two_buffers.bin: native/swap_16_bytes_two_buffers.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/swap_16_bytes_two_buffers.o
+	ld -m elf_i386 -Ttext=0x562390 -e original_swap_16_bytes_two_buffers $(OUT)/swap_16_bytes_two_buffers.o -o $(OUT)/swap_16_bytes_two_buffers.elf
+	objcopy -O binary --only-section=.text $(OUT)/swap_16_bytes_two_buffers.elf $@
+
+test-cycle-swap-16-bytes-two-buffers: $(OUT)/reriff-match $(OUT)/swap_16_bytes_two_buffers.bin
+	$(OUT)/reriff-match native-check "$(GAME)" swap-16-bytes-two-buffers $(OUT)/swap_16_bytes_two_buffers.bin $(OUT)/swap-16-bytes-two-buffers-comparison.json
+
+test-recovered: test-cycle-swap-16-bytes-two-buffers
+.PHONY: test-cycle-swap-16-bytes-two-buffers
+
+# Reviewed cycle reference: decode-worker-constant-init (assembly evidence only).
+$(OUT)/decode_worker_constant_init.bin: native/decode_worker_constant_init.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/decode_worker_constant_init.o
+	ld -m elf_i386 -Ttext=0x58ea20 -e original_decode_worker_constant_init $(OUT)/decode_worker_constant_init.o -o $(OUT)/decode_worker_constant_init.elf
+	objcopy -O binary --only-section=.text $(OUT)/decode_worker_constant_init.elf $@
+
+test-cycle-decode-worker-constant-init: $(OUT)/reriff-match $(OUT)/decode_worker_constant_init.bin
+	$(OUT)/reriff-match native-check "$(GAME)" decode-worker-constant-init $(OUT)/decode_worker_constant_init.bin $(OUT)/decode-worker-constant-init-comparison.json
+
+test-recovered: test-cycle-decode-worker-constant-init
+.PHONY: test-cycle-decode-worker-constant-init

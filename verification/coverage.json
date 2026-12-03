@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 183564,
-  "remaining_bytes": 8451828,
-  "verified_percent": 2.1257170490928496,
-  "registered_blocks": 842,
-  "exact_blocks": 842,
+  "verified_bytes": 183768,
+  "remaining_bytes": 8451624,
+  "verified_percent": 2.128079420135183,
+  "registered_blocks": 844,
+  "exact_blocks": 844,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -5998,6 +5998,15 @@
       "candidate_sha256": "5533c98e7ed81b9b114df13a85086a620961d6a0b626b86727541ffe77feb2f4"
     },
     {
+      "name": "swap-16-bytes-two-buffers",
+      "file_offset": 1447824,
+      "size": 63,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "354d2e8cc0fb35388e0bce5ff914a6ec8be5f7a2cf23c7fe2307b9501de9b972",
+      "candidate_sha256": "354d2e8cc0fb35388e0bce5ff914a6ec8be5f7a2cf23c7fe2307b9501de9b972"
+    },
+    {
       "name": "shader-drawprim-ctor",
       "file_offset": 1468832,
       "size": 327,
@@ -6500,6 +6509,15 @@
       "byte_equal": true,
       "reference_sha256": "20b8073962d25314b6f86a621f12d25d70f73452503d0358223f4dd9a4c5844f",
       "candidate_sha256": "20b8073962d25314b6f86a621f12d25d70f73452503d0358223f4dd9a4c5844f"
+    },
+    {
+      "name": "decode-worker-constant-init",
+      "file_offset": 1629728,
+      "size": 141,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "ee253a593aaebe12b643cd176e65e1aabca710dcb67529e694bd3b34f34d12df",
+      "candidate_sha256": "ee253a593aaebe12b643cd176e65e1aabca710dcb67529e694bd3b34f34d12df"
     },
     {
       "name": "audio-bitstream-read16",

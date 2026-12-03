@@ -3,7 +3,9 @@
 namespace rr::matching {
 struct NativeBlock { const char *name; uint32_t rva; size_t size; };
 inline std::vector<NativeBlock> nativeBlocks() {
-  return {NativeBlock{"wide-string-swap",0x162310,120},
+  return {NativeBlock{"decode-worker-constant-init",0x18ea20,141},
+                     NativeBlock{"swap-16-bytes-two-buffers",0x162390,63},
+                     NativeBlock{"wide-string-swap",0x162310,120},
                      NativeBlock{"decode-worker-create",0x15be40,95},
                      NativeBlock{"shared-return-ecx",0x167e0,3},
                      NativeBlock{"shared-noop-ret",0x13f10,1},
