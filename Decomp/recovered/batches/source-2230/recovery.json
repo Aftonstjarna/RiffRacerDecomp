@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "VFS record storage release",
+  "summary": "Recovered Game.exe VA 0x598BA0 (86 bytes, RVA 0x198BA0) as rr::vfs::VfsRecord::release_storage, a thiscall method whose ECX is the 0x60-byte outer VFS record. A null record returns ECX-0x66 (0xFFFFFF9A, -102). A null record+0x58 storage returns storage-0x66 (-102) and leaves the record intact. Otherwise the routine frees storage+0x00 through the MSVCR120 free import at IAT 0x92D3A4, clears that pointer, re-reads storage+0x48, calls the accepted zlib 1.2.8 inflateEnd helper at 0x5B57F0 with ECX=storage+4 when the flag is non-zero, clears +0x48, frees the storage, clears record+0x58, and returns 0. The 0x78-byte storage layout is corroborated by the constructor at 0x598A80 (malloc(0x78), malloc(0x20000) stored at +0x00, z_stream at +0x04, and +0x48 set to 1 only after successful inflate initialization at 0x598B56) and by the accepted inflateEnd recovery. Eleven direct callers 0x55EAC9..0x598782 and the constructor/attacher path at 0x598AA4 pass ECX=record after checking +0x58. The helper is an external accepted reference and is not reimplemented here. Tests call the accepted original assembly at its original VAs and compare 12 fixture cases plus the null-record case: return values, ordered free/zfree callbacks, complete fixture bytes and guards, only the documented words changing, shared-IAT slot usage, FS-head restoration, and both the portable free-function and genuine member entries. Local GCC -O0/-O2 and pinned MSVC2013 O1/O2/O2 /Oy- builds pass; at MSVC /O2 the member form is 87 bytes and differs from the 86-byte original only in the portable indirect dependency call. That is optional local evidence, not matching credit.",
+  "targets": [
+    "vfs-record-storage-release"
+  ],
+  "references": [
+    "vfs-record-storage-release",
+    "vfs-callback-release-5b57f0"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "13 differential scenarios: one null-record call plus 12 fixtures. Each fixture runs original_vfs_record_storage_release, rr::vfs::vfs_record_storage_release, and VfsRecord::release_storage on byte-identical fresh record/storage/stream/window fixtures. Cases cover storage absent; flag 0 with non-null and null buffer; flag 1 with/without window, state and zfree; the helper's inert paths (null state or null zfree); high-bit and all-ones flags; and a free(buffer) callback that sets storage+0x48 to prove the flag is re-read after the first free, plus a null-buffer negative control. Controlled callbacks log ordered free(storage+0x00), optional zfree(opaque,window), zfree(opaque,state), free(storage), and snapshot storage+0x00, storage+0x48 and record+0x58 at each call to check store ordering. Assertions check -102 for null record and null storage, 0 otherwise, helper call count/argument for the recovered paths, complete fixture bytes including guards, only record+0x58, storage+0x00 and storage+0x48 (plus stream.state only when inflateEnd actually frees) changing, all other storage/record/stream/state bytes untouched, the 4096-byte .shared_iat fixture with only slot 0x92D3A4 bound, and FS-head restoration after every original and helper call. The accepted original helper is bound through a thiscall test adapter; the accepted original target and helper are linked at 0x598BA0 and 0x5B57F0.",
+  "known_limits": [
+    "The accepted inflateEnd helper at 0x5B57F0 is an external dependency and is not reimplemented here; the recovered path invokes the same accepted assembly through a test adapter, so this does not independently validate zlib.",
+    "The free import 0x92D3A4 is MSVCR120 free; tests use a logging callback, so real heap deallocation, allocator metadata and double-free detection are not validated.",
+    "When storage+0x48 is non-zero but stream.state or stream.zfree is null, the helper is inert and its invocation is not observable in the original; the recovered adapter call count follows the disassembly, but the original cannot be distinguished from a skipped call in those cases.",
+    "The exact original source type/member names and the meaning of the -102 result (computed as pointer minus 0x66) remain unresolved; only observed roles are named.",
+    "Fields outside storage+0x00, the +0x04 z_stream and +0x48 are opaque. The constructor writes +0x40/+0x60/+0x64/+0x68/+0x6c/+0x70/+0x74, but this routine never observes them.",
+    "Invalid or dangling pointers, double release, concurrent release and callback faults are outside the tested contract; after the documented null checks the original dereferences and frees without further validation.",
+    "The recovered source is 32-bit x86-only (static_assert sizeof(void*)==4); a 64-bit port must adapt pointer widths, the z_stream layout and the calling convention.",
+    "The helper dependency is a thiscall function pointer; at MSVC /O2 the member form is 87 bytes versus the original 86 because the original calls VA 0x5B57F0 directly. No matching-byte or source-certification credit is claimed.",
+    "Tests are representative rather than exhaustive; no real archive decompression, filesystem access or engine integration is exercised.",
+    "The controlled callbacks, shared-IAT slot and FS backing are test scaffolding and do not claim OS, CRT or full-engine equivalence."
+  ]
+}
