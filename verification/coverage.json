@@ -2,11 +2,11 @@
   "schema": 1,
   "original_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
   "original_size": 8635392,
-  "verified_bytes": 183768,
-  "remaining_bytes": 8451624,
-  "verified_percent": 2.128079420135183,
-  "registered_blocks": 844,
-  "exact_blocks": 844,
+  "verified_bytes": 184089,
+  "remaining_bytes": 8451303,
+  "verified_percent": 2.1317966804517967,
+  "registered_blocks": 846,
+  "exact_blocks": 846,
   "all_registered_blocks_match": true,
   "whole_executable_compared": false,
   "source_rebuild_verified": false,
@@ -5771,6 +5771,24 @@
       "byte_equal": true,
       "reference_sha256": "743b35e34d3ed587f007383bf2dd41ca0b812586d915285d4647b45acf172106",
       "candidate_sha256": "743b35e34d3ed587f007383bf2dd41ca0b812586d915285d4647b45acf172106"
+    },
+    {
+      "name": "decode-worker-name-state-update",
+      "file_offset": 1423200,
+      "size": 204,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "a2643559c84eac199ad71f3f18d49712da13bbc75f9eec1121b0c2be0c645eb8",
+      "candidate_sha256": "a2643559c84eac199ad71f3f18d49712da13bbc75f9eec1121b0c2be0c645eb8"
+    },
+    {
+      "name": "decode-worker-name-buffers",
+      "file_offset": 1424656,
+      "size": 117,
+      "available": true,
+      "byte_equal": true,
+      "reference_sha256": "75b3378c2f9286152ced7485158525bb70845ed14ca85359e8d3de5040933d6b",
+      "candidate_sha256": "75b3378c2f9286152ced7485158525bb70845ed14ca85359e8d3de5040933d6b"
     },
     {
       "name": "audio-decoder-close-reset",

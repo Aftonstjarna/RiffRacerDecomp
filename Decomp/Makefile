@@ -10414,3 +10414,29 @@ test-cycle-decode-worker-constant-init: $(OUT)/reriff-match $(OUT)/decode_worker
 
 test-recovered: test-cycle-decode-worker-constant-init
 .PHONY: test-cycle-decode-worker-constant-init
+
+# Reviewed cycle reference: decode-worker-name-buffers (assembly evidence only).
+$(OUT)/decode_worker_name_buffers.bin: native/decode_worker_name_buffers.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/decode_worker_name_buffers.o
+	ld -m elf_i386 -Ttext=0x55c910 -e original_decode_worker_name_buffers $(OUT)/decode_worker_name_buffers.o -o $(OUT)/decode_worker_name_buffers.elf
+	objcopy -O binary --only-section=.text $(OUT)/decode_worker_name_buffers.elf $@
+
+test-cycle-decode-worker-name-buffers: $(OUT)/reriff-match $(OUT)/decode_worker_name_buffers.bin
+	$(OUT)/reriff-match native-check "$(GAME)" decode-worker-name-buffers $(OUT)/decode_worker_name_buffers.bin $(OUT)/decode-worker-name-buffers-comparison.json
+
+test-recovered: test-cycle-decode-worker-name-buffers
+.PHONY: test-cycle-decode-worker-name-buffers
+
+# Reviewed cycle reference: decode-worker-name-state-update (assembly evidence only).
+$(OUT)/decode_worker_name_state_update.bin: native/decode_worker_name_state_update.S
+	mkdir -p $(OUT)
+	as --32 $< -o $(OUT)/decode_worker_name_state_update.o
+	ld -m elf_i386 -Ttext=0x55c360 -e original_decode_worker_name_state_update $(OUT)/decode_worker_name_state_update.o -o $(OUT)/decode_worker_name_state_update.elf
+	objcopy -O binary --only-section=.text $(OUT)/decode_worker_name_state_update.elf $@
+
+test-cycle-decode-worker-name-state-update: $(OUT)/reriff-match $(OUT)/decode_worker_name_state_update.bin
+	$(OUT)/reriff-match native-check "$(GAME)" decode-worker-name-state-update $(OUT)/decode_worker_name_state_update.bin $(OUT)/decode-worker-name-state-update-comparison.json
+
+test-recovered: test-cycle-decode-worker-name-state-update
+.PHONY: test-cycle-decode-worker-name-state-update
