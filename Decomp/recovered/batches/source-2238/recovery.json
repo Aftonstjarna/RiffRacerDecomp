@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource pair vector spare capacity",
+  "summary": "Recover VA 0x41c4e0 (RVA 0x1c4e0, 115 bytes) as a genuine thiscall member of a three-word vector header. The routine is the Dinkumware std::vector<T>::_Reserve body for an 8-byte T, with _Grow_to inlined: it computes spare = SAR(capacity_end - end, 3) and returns when the unsigned spare count is at least the requested count; otherwise it computes size = SAR(end - begin, 3), raises the fixed 'vector<T> too long' text through IAT slot 0x92d168 when max_size - size < count for max_size 0x1fffffff, computes required = size + count, computes capacity = SAR(capacity_end - begin, 3), forms _Grow_to(required) as max(required, capacity + capacity/2) with the geometric candidate zeroed when 0x1fffffff - capacity/2 underflows, and tail-jumps to the reallocator at 0x41c5e0 with the new capacity. The adjacent resize routine at 0x41c3a0 calls it with requested_size - current_size; resource_manager_insert at 0x41bf95 reaches it through that resize. The 8-byte element is the resource record pair { pool_offset, reference_count } identified by accepted resource-manager recovery.",
+  "targets": [
+    "resource-pair-vector-ensure-spare"
+  ],
+  "references": [
+    "resource-pair-vector-ensure-spare"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Install test-owned FS backing and require a zero return, then compare the recovered member directly with original_resource_pair_vector_ensure_spare on every returning no-growth path: valid vectors with sizes and spare capacities from 0 through 16 and every count up to the spare count, wrapped and malformed 32-bit address triples, and 5000 deterministic random headers. Each direct comparison checks the three header words, guard words before and after the object, the FS head after the original call, and that neither dependency hook fired. Growth, maximum-size and length-error boundaries use controlled reallocate and length-error hooks, checking the exact capacity argument, receiver identity, message bytes including the terminator, error count, untouched header and guard words. Hand-recorded cases cover the 0x1fffffff maximum, unsigned address wrap, negative-capacity headers and required-capacity clamping. Zero means all assertions passed.",
+  "known_limits": [
+    "The original growth path tail-jumps to the external reallocator at 0x41c5e0; its operator-new/delete, pair-copy and pair-destroy dependencies are outside the assigned extent and were not bound in this test. Growth and length-error behavior are therefore checked through controlled hooks against an independently computed expected capacity rather than by executing the original growth path.",
+    "Direct original-oracle comparison therefore covers the returning no-growth path only; allocation, element copying, destruction and exception unwinding remain outside scope.",
+    "The original length-error import at 0x92d168 does not return; the controlled test hook returns only to observe the message and following arithmetic, which the shipped import never does.",
+    "The 8-byte element payload is documented from adjacent accepted resource-manager recovery; this routine never dereferences an element and does not establish full element ownership semantics.",
+    "The FS fixture validates normal-path head restoration for these calls; the original routine itself has no FS:[0] registration.",
+    "No matching-byte claim."
+  ]
+}
