@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "oracle_verified": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "22f1f09870c65fa227129edace35b6616fba8d5c4ff19292590ff741392ebf9c",
+    "impl.hpp": "f3ed1f8445b46cb387e56984252b8b10fd3f7c07db845e34d2098736dd54585c",
+    "test.cpp": "51deb7ed9ace33e94930f0a506b64d654e5cecdb280cd2c3d78fb27ae85189e2"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 73,
+      "candidate_size": 73,
+      "candidate_sha256": "5a358085a426d8665a369ee8033a430810849fdbe16a86ad46e7d4af2b4e9c0e",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "5a358085a426d8665a369ee8033a430810849fdbe16a86ad46e7d4af2b4e9c0e",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "vfs-record-dispose",
+      "rva": 1673072,
+      "whole_executable_compared": false
+    },
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 86,
+      "candidate_size": 86,
+      "candidate_sha256": "852c1afa8ac31cd1bf8e27d10fe8490a631c461203a7b217364d870e53764142",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "852c1afa8ac31cd1bf8e27d10fe8490a631c461203a7b217364d870e53764142",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "vfs-record-storage-release",
+      "rva": 1674144,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "daf2c38af714c9abd4c9d066b3b68a70fe9d7124",
+  "test_output": "vfs-record-dispose: 7 comparisons passed\n"
+}

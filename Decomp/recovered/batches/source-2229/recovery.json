@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "VFS record dispose",
+  "summary": "Recovered Game.exe VA 0x598770 (73 bytes, RVA 0x198770) as rr::vfs::VfsRecord::dispose, a thiscall routine whose ECX is the 0x60-byte outer record. A zero record returns ECX-0x66 (0xFFFFFF9A, -102). Otherwise the optional storage object at +0x58 is released through the accepted VA 0x598BA0 helper, then inner=[record+0x00] is read and the routine calls CloseHandle(inner+0x3C), CloseHandle(inner+0x00), free(inner+0x6C), free(inner+0x70), free(inner), free(record) and returns 0. The imports are 0x92D0D4 (CloseHandle, one-argument stdcall) and 0x92D3A4 (CRT free, one-argument cdecl). Four direct calls in the secondary loader at 0x55EA17, 0x55EA1E, 0x55F073 and 0x55F07E, plus an inlined copy at 0x55F1D5..0x55F21F, independently confirm the offsets, branch and side-effect order. The inner object is allocated as 0x78 bytes at 0x598439; the outer record is copied as 0x60 bytes at 0x598720.",
+  "targets": [
+    "vfs-record-dispose"
+  ],
+  "references": [
+    "vfs-record-dispose",
+    "vfs-record-storage-release"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Seven original-versus-recovered comparisons: one null-this call and six live records with storage present/absent, zero/-1/high-bit handles, and null/non-null buffers. The original accepted assembly reference and the recovered member run against identically initialized fixtures; the accepted storage-release reference supplies VA 0x598BA0. Controlled CloseHandle and CRT free callbacks installed in the 4096-byte .shared_iat fixture record one unified event sequence. Assertions cover return values (-102 for null, 0 otherwise), storage release before the two closes, close-then-free ordering and arguments, complete fixture bytes with before/after canaries, only record+0x58 and storage+0 clearing, all other IAT bytes staying zero, FS head restoration after every original call, and agreement of the portable null adapter. A local GCC i386 oracle link at the original VAs passed; pinned MSVC2013 compiled impl.cpp under O1, O2 and O2 /Oy-.",
+  "known_limits": [
+    "The optional-storage release at VA 0x598BA0 is an accepted external helper and is not reimplemented here. Its own callback-release branch at 0x5B57F0 is not reached because the tested storage keeps +0x48 equal to zero; that callback target and ownership remain unresolved.",
+    "CloseHandle and CRT free are controlled test callbacks. Real Windows handle closing, allocator internals and actual deallocation are not validated; the port must bind rr::vfs::close_handle and rr::vfs::free_storage.",
+    "Only fields observed by this routine are named: +0x00 and +0x3C handles, +0x6C and +0x70 buffers, and +0x58 storage. The purpose of the secondary handle and the buffer contents is not established here; intervening bytes stay opaque.",
+    "Non-null invalid or dangling pointers, double disposal, concurrent disposal and faults are outside the original contract. After the zero-record guard the original dereferences and frees unconditionally with no per-field null checks.",
+    "The test cases are representative rather than exhaustive, and no matching-byte credit is claimed."
+  ]
+}
