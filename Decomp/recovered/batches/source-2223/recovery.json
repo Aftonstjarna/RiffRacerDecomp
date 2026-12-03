@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Worker reference vector storage release",
+  "summary": "Recovered original VA 0x43ed80 (RVA 0x3ed80), 51 bytes, as a thiscall member of a three-pointer reference vector. The function returns immediately when begin is null, without reading end or capacity. Otherwise it calls the accepted range-destroy helper at 0x43ee20 with the current begin and end, reloads begin from the object after that call, passes the reloaded pointer to the scalar operator-delete import at 0x92d4b0, and then writes zero to begin, end, and capacity. The capacity word is never used as a walk bound. Direct immutable Game.exe disassembly, the accepted assembly reference, and the linked oracle all agree byte-for-byte for the 51-byte span; the sole direct caller is the resize cleanup path at 0x458083. This is readable unmatched C++ with a genuine member method for the original thiscall ABI; the range helper and delete are port-supplied dependencies.",
+  "targets": [
+    "worker-reference-vector-storage-release"
+  ],
+  "references": [
+    "worker-reference-vector-storage-release",
+    "worker-view-pointer-range-destroy"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 differential harness calls original_worker_reference_vector_storage_release and riff::WorkerReferenceVectorStorage::release on identical fixtures, reinitialized at the same address, then compares the complete fixture bytes and callback logs. Ten scenarios cover ordinary, empty, full, null-begin, capacity-before-end, and mixed null/repeated ranges. They verify helper argument order and count, virtual destroy callback identity/order/flag 1, deletion exactly once and only after the range walk, reload of begin after a callback changes it, deletion with a null reloaded begin, fields observed inside operator delete, and clearing all three words after delete even when the delete callback mutates them. Null-begin cases verify end and capacity remain untouched. Both sides bind the accepted original range helper at 0x43ee20; delete is an audited cdecl callback stored in the 0x92d4b0 slot of the exact 4096-byte .shared_iat fixture. Surrounding guard words and all entity/reference state are included in the byte comparison. The local fixed-flag executable returned zero, and the unchanged implementation compiled with pinned MSVC 18.00.40629 at /O1, /O2, and /O2 /Oy-.",
+  "known_limits": [
+    "The range-destroy helper at 0x43ee20 is not recovered here; the differential test binds the accepted original helper, and a standalone port must supply its own implementation.",
+    "operator delete is a controlled cdecl callback through the original IAT slot; real CRT heap deallocation, freed-memory reuse, and allocator internals are not modeled.",
+    "The tests require valid writable vector storage and valid forward begin/end ranges; invalid pointers, reversed ranges, malformed view tables, exceptions, unwinding, and concurrent mutation are outside the exercised normal paths.",
+    "Only begin/end/capacity and the 51-byte control flow are established. Original class names and the wider vector ownership model remain unresolved.",
+    "The observed layout is 32-bit; a 64-bit port needs explicit layout and ABI adaptation.",
+    "No compiler-built matching claim is made for the C++ implementation. The accepted assembly oracle matches all 51 original bytes, but that equality does not certify reconstructed source."
+  ]
+}
