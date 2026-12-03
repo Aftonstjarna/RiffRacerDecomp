@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Three-pointer record disposal",
+  "summary": "Recovered Game.exe VA 0x55ed40..0x55ed7c (RVA 0x15ed40, 61 bytes; the next byte is INT3 padding) as a genuine thiscall member of a record with owned pointers at +0x00, +0x0c and +0x18. The original loads the MSVCR120 operator delete[] IAT slot 0x92d4a0 once into ESI, then releases +0x18, +0x0c and +0x00 in that order, storing zero to each field immediately after its own call. It does not test for null, so all three import calls occur even for null fields. It then pushes this, clears +0x00 (already zero) and calls scalar operator delete through IAT slot 0x92d4b0. EAX is loaded from the original this pointer after that call and the routine returns it; RET 4 removes one stack argument that the body never reads. Three direct callers were found at 0x55ea2e, 0x55f092 and 0x560c61; no aligned pointer to the routine was found in .rdata. The submitted C++ models the CRT imports as two port-supplied function-pointer bindings, caches delete[] locally to preserve the original one-time slot load, and keeps the ignored argument so the member has the original thiscall argument count and stack cleanup. The accepted assembly oracle was independently assembled and compared equal to all 61 original bytes before the differential tests ran.",
+  "targets": [
+    "three-pointer-record-dispose-55ed40"
+  ],
+  "references": [
+    "three-pointer-record-dispose-55ed40"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 differential harness calls original_three_pointer_record_dispose_55ed40 and riff::ThreePointerRecord::dispose on identical fixtures, reinitialized at the same static address, then compares the returned pointer, the complete fixture bytes (including guard words, the eight-byte gaps and the trailing word), the ordered callback log, the mutation counter and the final 0x92d4a0/0x92d4b0 slot bytes. Both sides use the same audited cdecl callbacks; the original reaches them through the exact 4096-byte .shared_iat section at 0x92d000, while the recovered source uses the equivalent port bindings. Thirteen fixed scenarios cover three distinct blocks, all-null blocks, mixed nulls, duplicate pointers, owned_00 aliasing the record itself, arbitrary non-mapped pointer values, and six callback behaviours: rewriting all fields during the first release, changing the delete[] slot during the first call to prove the original cached it, changing the scalar-delete slot before the final call, mutating already-cleared fields during scalar delete, changing not-yet-released fields between calls, and changing +0x0c plus the delete[] slot together. A callback-identity scenario starts with the alternate callbacks. Four hundred deterministic random scenarios combine nulls, duplicates, aliases, ignored argument values and mutation modes. Assertions also verify the +0x18, +0x0c, +0x00 release order, the argument value observed at each call, zeroing after each individual callback, the final all-zero state, scalar delete receiving this with all fields cleared, and no write to the gaps or guards. The fixed-flag local executable returned zero for all 413 cases. The unchanged implementation also compiled with native MSVC 18.00.40629 at /O1, /O2 and /O2 /Oy-.",
+  "known_limits": [
+    "The element types of the three owned allocations, the record's complete size, the meaning of bytes +0x04..+0x0b and +0x10..+0x17, and the purpose of the ignored stack argument are unresolved. Only the 0x1c-byte accessed prefix is modeled.",
+    "operator delete[] and operator delete are controlled test callbacks; real MSVCR120 heap deallocation, allocator metadata, freed-memory reuse and double-free behaviour are not modeled. In real code duplicate fields or owned_00 aliasing the record would free the same allocation more than once.",
+    "The original returns its stale this pointer after deleting the record; the recovered member reproduces that value, but callers must not dereference the returned pointer after real deallocation.",
+    "Invalid or unmapped owned pointers are passed through but never dereferenced by the target or the callbacks. Exceptions, unwinding, concurrent mutation and actual CRT failure paths are outside the exercised normal paths.",
+    "The recovered implementation models the imported deallocators as port-supplied function pointers; a Linux port must bind them to its own array and scalar deallocation functions. It is not a drop-in replacement for Windows CRT ownership semantics.",
+    "Native MSVC2013 O2 compiles the function to the same 61-byte extent but schedules the zero stores before later delete[] calls instead of immediately after each call. The differential order checks run under the fixed GCC -O0 flags; no compiler-built matching-source or byte-equality claim is made.",
+    "The layout and calling convention describe the original 32-bit target. A 64-bit port must explicitly adapt the record layout, pointer widths and calling convention."
+  ]
+}
