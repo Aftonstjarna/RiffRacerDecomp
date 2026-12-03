@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "16-byte two-buffer word swap",
+  "summary": "VA 0x562390..0x5623ce (RVA 0x162390, 63 bytes) exchanges 16 bytes between two buffers as eight little-endian 16-bit words in ascending address order. It uses the Microsoft __fastcall convention: first pointer in ECX, second in EDX, plain RET. Equal pointers are a complete no-op; otherwise exactly eight word exchanges run, loading both words before either store, which preserves the original forward-sequential result for adjacent and partially overlapping buffers. wide_string_swap (0x562310) calls it at 0x562360 when both wide strings use their 16-byte inline SSO buffer. Recovered as readable C++ and validated against the accepted original assembly oracle.",
+  "targets": [
+    "swap-16-bytes-two-buffers"
+  ],
+  "references": [
+    "swap-16-bytes-two-buffers"
+  ],
+  "sources": [
+    "impl.cpp",
+    "impl.hpp",
+    "test.cpp"
+  ],
+  "test_description": "Freestanding GCC i386 differential test: 2501 direct calls of the accepted original oracle using the ECX/EDX fastcall ABI. Covers offsets 0..24 for both operands in distinct 96-byte buffers and in one shared buffer (identical, adjacent, byte-offset and overlapping ranges), two asymmetric byte patterns, and a null identical-pointer no-op. After every original call it verifies FS:[0] is restored, compares all 96 bytes of the recovered implementation, the oracle and an independent byte-addressed eight-word model, checks that bytes outside each 16-byte writable range are unchanged, and confirms distinct operands really exchanged the expected words. Local GCC O0 and O2 executions returned 0. The implementation also compiled with pinned MSVC 18.00.40629 at /O1, /O2 and /O2 /Oy-; the /O2 /Oy- fragment was 63 bytes equal to the immutable original, recorded only as optional compiler evidence.",
+  "known_limits": [
+    "The recovered function intentionally keeps the original register ABI (first in ECX, second in EDX, plain RET) through the GCC fastcall attribute; callers outside the validated harness must use that ABI.",
+    "Partially overlapping operands rely on the original's sequential two-load/two-store order. C++ does not define swapping overlapping objects, and the validated GCC O0/O2 builds do not reorder the accesses; other compilers or vectorizing builds could change that behavior.",
+    "The MSVC code generation of this loop contains the original trip-count guard that suppresses all access when first+16 wraps the 32-bit address space. The portable GCC loop has no explicit wrap check, so pointers in the final 16 bytes of the address space are not preserved; they are unmappable in the test process and were not exercised.",
+    "Only readable and writable 16-byte ranges are modeled. Null is exercised only when both pointers are equal; null-but-unequal or otherwise invalid pointers fault in both versions and are not tested.",
+    "No atomicity, thread-safety, exception, page-fault or memory-mapping behavior is implied.",
+    "The 16-byte inline SSO buffer and the +0x10 length / +0x14 capacity layout come from the accepted wide_string_swap evidence; only this 63-byte helper is recovered here.",
+    "The optional MSVC /O2 /Oy- byte equality is compiler compatibility evidence only and earns no matching credit; GCC does not emit identical code."
+  ]
+}

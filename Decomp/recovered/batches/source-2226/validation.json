@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "compiler_built_matching_bytes": 0,
+  "source_rebuild_verified": false,
+  "whole_executable_compared": false,
+  "behavior_test_process_passed": true,
+  "oracle_verified": true,
+  "compiler_flags": "-std=c++17 -m32 -O0 -Wall -Wextra -Werror -ffreestanding -fno-exceptions -fno-rtti -fno-pie -fno-stack-protector -fno-fast-math -ffp-contract=off -msse2 -mfpmath=sse -ffunction-sections -fno-tree-vectorize -fno-tree-loop-distribute-patterns",
+  "source_sha256": {
+    "impl.cpp": "7e6228f48abab9e906abb8509d5b10cbed89fe5ebd458335098cdcf559744af7",
+    "impl.hpp": "617b46d9e5dac498a0b580983f1b290880a0a8dee6f5cdf45da1a4c5ac80690e",
+    "test.cpp": "a4c07e1d3d18361d75f1febf75d33867819bf830b5fceb6cc2b628710a95c893"
+  },
+  "reference_checks": [
+    {
+      "schema": 1,
+      "byte_equal": true,
+      "different_bytes": 0,
+      "original_size": 63,
+      "candidate_size": 63,
+      "candidate_sha256": "354d2e8cc0fb35388e0bce5ff914a6ec8be5f7a2cf23c7fe2307b9501de9b972",
+      "masked_bytes": 0,
+      "source_rebuild_verified": false,
+      "note": "Binary equality alone does not prove reconstruction from source.",
+      "difference_ranges": [],
+      "reference_fragment_sha256": "354d2e8cc0fb35388e0bce5ff914a6ec8be5f7a2cf23c7fe2307b9501de9b972",
+      "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+      "scope": "swap-16-bytes-two-buffers",
+      "rva": 1450896,
+      "whole_executable_compared": false
+    }
+  ],
+  "original_exe_sha256": "2d1af8a01ec6b1e3477ff6dbe4a44895828e2ac71449344fec9d7d99e87a58e2",
+  "base_commit": "c2c61e4682d587b4d75ef93ffc3b865f6c6bca68",
+  "test_output": "PASS: 2501 oracle comparisons, 16-byte swaps and guards\n"
+}
