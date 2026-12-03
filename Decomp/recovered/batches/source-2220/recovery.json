@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "classification": "high_level_unmatched",
+  "title": "Resource instance scalar deleting destructor thunk",
+  "summary": "Recover VA 0x453310 as a thiscall member on the secondary-base subobject at full-object +0x14. The thunk subtracts 0x14, destroys the full ResourceInstance through the accepted 0x4533a0 helper, optionally calls the cdecl operator-delete import at 0x92d4b0 when bit 0 of the stack flags byte is set, and returns the full-object pointer even after deletion. Original disassembly and the .rdata vtable at 0x9fa50c (slot 0 = 0x453310) confirm the secondary-base slot. The separate destructor and singleton getter remain bound integration dependencies rather than expanded recovery scope.",
+  "targets": ["resource-instance-deleting-destructor-thunk"],
+  "references": ["resource-instance-deleting-destructor-thunk", "resource-instance-destructor", "worker-resource-singleton-58-get"],
+  "sources": ["impl.cpp", "impl.hpp", "test.cpp"],
+  "test_description": "GCC freestanding i386 differential harness compares the recovered member directly with original_resource_instance_deleting_destructor_thunk. 30,720 cases cover slots -32768, -2, -1, 0, 1, 7; record counts 0, 2, 3, 0x80000000, 0xffffffff; all 256 low flag bytes plus high-bit variants; and delete callbacks that do nothing or mutate primary vtable/slot, secondary vtable/unknown field, or the vbtable pointer. It checks the returned full-object pointer, exactly one cdecl delete only when bit 0 is set, callback identity/state, destructor-installed vtables, slot clearing only on the nonnegative path, record decrement, untouched guards/unknown fields, the singleton global, and FS head restoration after every original and recovered call. Uses exact-size .shared_iat (4096), .shared_cookie (4) and .shared_globals (0x1f000) fixtures; mutation tests confirm the harness is sensitive to base adjustment and flag selection.",
+  "known_limits": [
+    "The separate resource-instance destructor at 0x4533a0 is not recovered; it is bound as an accepted dependency. Its vtable stores, vbtable indirection and slot handling are observed only through the thunk test.",
+    "The destructor's resource-handle removal path (a mapped record reaching reference count zero) is not exercised because it requires the external 0x41c090 pool removal and its pool helpers; counts are chosen to decrement to nonzero.",
+    "operator delete is a controlled test callback through the 0x92d4b0 IAT slot; real CRT/OS deallocation, heap state and freed-memory access are not validated.",
+    "Original vtable addresses 0x9fa50c/0x9fa558/0xba20bc and the +0x10 vbtable displacement are 32-bit binary identity/layout details; a Linux port needs its own vtables and integration.",
+    "Invalid or null this pointers, malformed vbtables, exceptions/SEH, concurrent mutation, and actual resource manager construction are outside the tested normal path.",
+    "No matching-byte or whole-game equivalence is claimed."
+  ]
+}
