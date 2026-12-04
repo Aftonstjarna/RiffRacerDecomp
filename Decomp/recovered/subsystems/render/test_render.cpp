@@ -194,14 +194,33 @@ struct MockGraphicsDevice {
     std::int32_t set_depth_hr = 0;
     std::int32_t set_vp_hr = 0;
     std::int32_t set_tex_hr = 0;
+    std::int32_t create_vb_hr = 0;
+    std::int32_t create_ib_hr = 0;
+    std::int32_t create_query_hr[6]{};
     int tex_create_count = 0;
+    int query_create_count = 0;
+    int add_ref_calls = 0;
+    int release_calls = 0;
+    bool write_vb_out = true;
+    bool write_ib_out = true;
     ComResource* tex0 = nullptr;
     ComResource* tex1 = nullptr;
     ComResource* depth = nullptr;
     ComResource* readback = nullptr;
+    ComResource* vb_out = nullptr;
+    ComResource* ib_out = nullptr;
+    ComResource* query_outs[6]{};
+    bool write_query_out[6]{true, true, true, true, true, true};
     ComResource* bound_rt = nullptr;
     ComResource* bound_depth = nullptr;
     DeviceViewport bound_vp{};
+    std::uint32_t last_vb_bytes = 0;
+    std::uint32_t last_vb_usage = 0;
+    std::uint32_t last_ib_bytes = 0;
+    std::uint32_t last_ib_usage = 0;
+    std::uint32_t last_ib_format = 0;
+    std::vector<std::uint32_t> query_types;
+    std::vector<ComResource**> query_dests;
     void (*on_step)(MockGraphicsDevice* dev, const char* op, std::uint32_t arg) = nullptr;
     void* hook_ctx = nullptr;
 };
@@ -305,6 +324,86 @@ std::int32_t mock_set_tex(GraphicsDevice* self,
     return g->set_tex_hr;
 }
 
+std::uint32_t mock_dev_add_ref(GraphicsDevice* self) {
+    auto* g = static_cast<MockGraphicsDevice*>(self->user_data);
+    ++g->add_ref_calls;
+    g->ops.push_back("dev_add_ref");
+    if (g->on_step != nullptr) {
+        g->on_step(g, "dev_add_ref", 0u);
+    }
+    return static_cast<std::uint32_t>(g->add_ref_calls);
+}
+
+std::uint32_t mock_dev_release(GraphicsDevice* self) {
+    auto* g = static_cast<MockGraphicsDevice*>(self->user_data);
+    ++g->release_calls;
+    g->ops.push_back("dev_release:" + std::to_string(g->id));
+    if (g->on_step != nullptr) {
+        g->on_step(g, "dev_release", static_cast<std::uint32_t>(g->id));
+    }
+    return 0u;
+}
+
+std::int32_t mock_create_vb(GraphicsDevice* self,
+                            std::uint32_t length,
+                            std::uint32_t usage,
+                            std::uint32_t fvf,
+                            std::uint32_t pool,
+                            ComResource** out_buffer,
+                            void* shared_handle) {
+    auto* g = static_cast<MockGraphicsDevice*>(self->user_data);
+    assert(fvf == 0u && pool == 0u && shared_handle == nullptr);
+    g->last_vb_bytes = length;
+    g->last_vb_usage = usage;
+    g->ops.push_back("create_vb");
+    if (g->on_step != nullptr) {
+        g->on_step(g, "create_vb", length);
+    }
+    if (g->write_vb_out) {
+        *out_buffer = g->vb_out;
+    }
+    return g->create_vb_hr;
+}
+
+std::int32_t mock_create_ib(GraphicsDevice* self,
+                            std::uint32_t length,
+                            std::uint32_t usage,
+                            std::uint32_t format,
+                            std::uint32_t pool,
+                            ComResource** out_buffer,
+                            void* shared_handle) {
+    auto* g = static_cast<MockGraphicsDevice*>(self->user_data);
+    assert(pool == 0u && shared_handle == nullptr);
+    g->last_ib_bytes = length;
+    g->last_ib_usage = usage;
+    g->last_ib_format = format;
+    g->ops.push_back("create_ib");
+    if (g->on_step != nullptr) {
+        g->on_step(g, "create_ib", length);
+    }
+    if (g->write_ib_out) {
+        *out_buffer = g->ib_out;
+    }
+    return g->create_ib_hr;
+}
+
+std::int32_t mock_create_query(GraphicsDevice* self,
+                               std::uint32_t query_type,
+                               ComResource** out_query) {
+    auto* g = static_cast<MockGraphicsDevice*>(self->user_data);
+    const int idx = g->query_create_count++;
+    g->query_types.push_back(query_type);
+    g->query_dests.push_back(out_query);
+    g->ops.push_back("create_query:" + std::to_string(g->id) + ":" + std::to_string(query_type));
+    if (idx < 6 && g->write_query_out[idx]) {
+        *out_query = g->query_outs[idx];
+    }
+    if (g->on_step != nullptr) {
+        g->on_step(g, "create_query", static_cast<std::uint32_t>(idx));
+    }
+    return (idx < 6) ? g->create_query_hr[idx] : 0;
+}
+
 const GraphicsDeviceVtable kMockGraphicsVtable{
     mock_create_texture,
     mock_create_depth,
@@ -313,6 +412,11 @@ const GraphicsDeviceVtable kMockGraphicsVtable{
     mock_set_depth,
     mock_set_vp,
     mock_set_tex,
+    mock_dev_add_ref,
+    mock_dev_release,
+    mock_create_vb,
+    mock_create_ib,
+    mock_create_query,
 };
 
 void init_mock_graphics(MockGraphicsDevice& g, int id) {
@@ -321,7 +425,12 @@ void init_mock_graphics(MockGraphicsDevice& g, int id) {
     g.id = id;
     g.ops.clear();
     g.set_texture_calls.clear();
+    g.query_types.clear();
+    g.query_dests.clear();
     g.tex_create_count = 0;
+    g.query_create_count = 0;
+    g.add_ref_calls = 0;
+    g.release_calls = 0;
 }
 
 void assert_identity_4x4(const float (&m)[16]) {
@@ -1340,6 +1449,840 @@ int main() {
         for (int i = 0; i < 6; ++i) assert(p_fail.resources[i] == nullptr);
     }
 
-    std::cout << "PASS: subsystems/render all 22 shader and device behavioral suites\n";
+    // 23. source-31: release_query_slots / release_device_queries (all 64 masks, aliasing, mutations)
+    {
+        // All 64 null/non-null masks with distinct resources.
+        for (std::uint32_t mask = 0; mask < 64u; ++mask) {
+            DeviceResources dev{};
+            std::vector<int> log;
+            MockResource q[2][3];
+            std::vector<int> expected;
+            for (int g = 0; g < 2; ++g) {
+                for (int k = 0; k < 3; ++k) {
+                    init_mock_resource(q[g][k], g * 10 + k, &log);
+                    if ((mask & (1u << (g * 3 + k))) != 0u) {
+                        dev.queries_470[g][k] = &q[g][k].base;
+                    }
+                }
+                for (int k = 2; k >= 0; --k) {
+                    if ((mask & (1u << (g * 3 + k))) != 0u) {
+                        expected.push_back(g * 10 + k);
+                    }
+                }
+            }
+            release_device_queries(dev);
+            assert(log == expected);
+            for (int g = 0; g < 2; ++g) {
+                for (int k = 0; k < 3; ++k) {
+                    assert(dev.queries_470[g][k] == nullptr);
+                }
+            }
+            // Repeated teardown is a no-op.
+            log.clear();
+            release_device_queries(dev);
+            assert(log.empty());
+        }
+
+        // Load-before-clear visibility, next-slot mutation, and past-slot repopulation.
+        DeviceResources dev{};
+        std::vector<int> log;
+        MockResource q2, q1_old, q1_new, q0, q_repop;
+        init_mock_resource(q2, 2, &log);
+        init_mock_resource(q1_old, 10, &log);
+        init_mock_resource(q1_new, 11, &log);
+        init_mock_resource(q0, 0, &log);
+        init_mock_resource(q_repop, 99, &log);
+        struct QueryMutCtx {
+            DeviceResources* dev;
+            ComResource* q1_new;
+            ComResource* q_repop;
+            bool saw_q2_present = false;
+            bool saw_q2_cleared = false;
+        } mctx{&dev, &q1_new.base, &q_repop.base};
+        q2.hook_ctx = &mctx;
+        q2.on_release = [](MockResource* self) {
+            auto* c = static_cast<QueryMutCtx*>(self->hook_ctx);
+            c->saw_q2_present = (c->dev->queries_470[0][2] == &self->base);
+            c->dev->queries_470[0][1] = c->q1_new; // Must be picked up by next step!
+        };
+        q1_new.hook_ctx = &mctx;
+        q1_new.on_release = [](MockResource* self) {
+            auto* c = static_cast<QueryMutCtx*>(self->hook_ctx);
+            c->saw_q2_cleared = (c->dev->queries_470[0][2] == nullptr);
+            c->dev->queries_470[0][2] = c->q_repop; // Repopulate past slot: preserved!
+        };
+        dev.queries_470[0][2] = &q2.base;
+        dev.queries_470[0][1] = &q1_old.base;
+        dev.queries_470[0][0] = &q0.base;
+        // Aliased pointer in group 1 must be invoked 3 times.
+        dev.queries_470[1][2] = &q0.base;
+        dev.queries_470[1][1] = &q0.base;
+        dev.queries_470[1][0] = &q0.base;
+        release_device_queries(dev);
+        assert(mctx.saw_q2_present && mctx.saw_q2_cleared);
+        assert((log == std::vector<int>{2, 11, 0, 0, 0, 0}));
+        assert(q1_old.release_calls == 0);
+        assert(dev.queries_470[0][2] == &q_repop.base);
+        assert(dev.queries_470[0][1] == nullptr && dev.queries_470[0][0] == nullptr);
+        assert(dev.queries_470[1][2] == nullptr && dev.queries_470[1][1] == nullptr &&
+               dev.queries_470[1][0] == nullptr);
+    }
+
+    // 24. source-94: create_device_queries (success, S_FALSE, all 6 failure positions, device swap)
+    {
+        // Full success including S_FALSE (1) and INT32_MAX, verifying exact types 10,10,12,10,10,12.
+        MockGraphicsDevice g1{}, g2{};
+        init_mock_graphics(g1, 1);
+        init_mock_graphics(g2, 2);
+        std::vector<int> rel_log;
+        MockResource qr[6];
+        for (int i = 0; i < 6; ++i) {
+            init_mock_resource(qr[i], 100 + i, &rel_log);
+            g1.query_outs[i] = &qr[i].base;
+            g2.query_outs[i] = &qr[i].base;
+        }
+        g1.create_query_hr[0] = 0;
+        g1.create_query_hr[1] = 1; // S_FALSE succeeds
+        g1.create_query_hr[2] = std::numeric_limits<std::int32_t>::max();
+        g2.create_query_hr[0] = 0;
+        g2.create_query_hr[1] = 1;
+        g2.create_query_hr[2] = 0;
+
+        DeviceQueryState qs{};
+        qs.device = &g1.base;
+        struct SwapCtx {
+            DeviceQueryState* qs;
+            GraphicsDevice* next;
+        } sctx{&qs, &g2.base};
+        g1.hook_ctx = &sctx;
+        g1.on_step = [](MockGraphicsDevice* dev, const char*, std::uint32_t idx) {
+            if (idx == 2u) {
+                auto* c = static_cast<SwapCtx*>(dev->hook_ctx);
+                c->qs->device = c->next; // Swap device before group 1!
+            }
+        };
+
+        create_device_queries(qs);
+        assert((g1.query_types == std::vector<std::uint32_t>{10u, 10u, 12u}));
+        assert((g2.query_types == std::vector<std::uint32_t>{10u, 10u, 12u}));
+        assert(g1.query_dests[0] == &qs.queries[0][0] &&
+               g1.query_dests[1] == &qs.queries[0][1] &&
+               g1.query_dests[2] == &qs.queries[0][2]);
+        assert(g2.query_dests[0] == &qs.queries[1][0] &&
+               g2.query_dests[1] == &qs.queries[1][1] &&
+               g2.query_dests[2] == &qs.queries[1][2]);
+        assert(qs.queries[0][0] == &qr[0].base && qs.queries[0][2] == &qr[2].base);
+        assert(qs.queries[1][0] == &qr[0].base && qs.queries[1][2] == &qr[2].base);
+        assert(rel_log.empty());
+
+        // Every failure position 0..5 stops immediately and releases/nulls all 6 slots.
+        const std::int32_t fail_hrs[] = {-1, std::numeric_limits<std::int32_t>::min(),
+                                         static_cast<std::int32_t>(0x8876086cu)};
+        for (int fail_pos = 0; fail_pos < 6; ++fail_pos) {
+            MockGraphicsDevice gf{};
+            init_mock_graphics(gf, 9);
+            rel_log.clear();
+            MockResource pre[6], created[6];
+            DeviceQueryState fqs{};
+            fqs.device = &gf.base;
+            for (int i = 0; i < 6; ++i) {
+                init_mock_resource(pre[i], 200 + i, &rel_log);
+                init_mock_resource(created[i], 300 + i, &rel_log);
+                fqs.queries[i / 3][i % 3] = &pre[i].base;
+                gf.query_outs[i] = &created[i].base;
+                gf.create_query_hr[i] = (i == fail_pos) ? fail_hrs[fail_pos % 3] : 0;
+                gf.write_query_out[i] = (i != fail_pos); // leave pre-existing slot on failed call
+            }
+            create_device_queries(fqs);
+            assert(gf.query_create_count == fail_pos + 1);
+            for (int g = 0; g < 2; ++g) {
+                for (int k = 0; k < 3; ++k) {
+                    assert(fqs.queries[g][k] == nullptr);
+                }
+            }
+            // Expect reverse group release order: (0,2),(0,1),(0,0),(1,2),(1,1),(1,0).
+            std::vector<int> expected;
+            for (int g = 0; g < 2; ++g) {
+                for (int k = 2; k >= 0; --k) {
+                    const int slot = g * 3 + k;
+                    expected.push_back(slot < fail_pos ? (300 + slot) : (200 + slot));
+                }
+            }
+            assert(rel_log == expected);
+        }
+    }
+
+    // 25. source-198: update_presentation_parameters
+    {
+        // Windowed mode: narrower later mode cannot raise height bound; exceeds -> clamps.
+        {
+            const DisplayMode modes[] = {{1000u, 500u, {}}, {800u, 1200u, {}}};
+            PresentationState ps{};
+            ps.modes = modes;
+            ps.mode_count = 2u;
+            ps.requested_width = 900u;
+            ps.requested_height = 900u;
+            ps.fullscreen = 0u;
+            ps.source_274 = 0x1111u;
+            ps.source_200 = 0x2222u;
+            ps.param_1e8 = 0xdeadbeefu;
+            update_presentation_parameters(ps);
+            assert(ps.requested_width == 1000u && ps.requested_height == 500u);
+            assert(ps.backbuffer_width == 1000u && ps.backbuffer_height == 500u);
+            assert(ps.viewport_width_23c == 1000u && ps.viewport_height_240 == 500u);
+            assert(ps.viewport_width_244 == 1000u && ps.viewport_height_248 == 500u);
+            assert(ps.param_24c == 0x1111u && ps.param_1c8 == 0x2222u);
+            assert(ps.windowed_flag == 1u && ps.param_1e8 == 0u);
+        }
+        // Windowed mode within bounds skips set_viewport_size hook.
+        {
+            const DisplayMode modes[] = {{1920u, 1080u, {}}};
+            PresentationState ps{};
+            ps.modes = modes;
+            ps.mode_count = 1u;
+            ps.requested_width = 1280u;
+            ps.requested_height = 720u;
+            ps.fullscreen = 0u;
+            bool called = false;
+            PresentationHooks hooks{};
+            hooks.user_data = &called;
+            hooks.set_viewport_size = [](PresentationState&, std::uint32_t, std::uint32_t, void* ud) {
+                *static_cast<bool*>(ud) = true;
+            };
+            update_presentation_parameters(ps, hooks);
+            assert(!called);
+            assert(ps.backbuffer_width == 1280u && ps.backbuffer_height == 720u);
+            assert(ps.windowed_flag == 1u);
+        }
+        // Fullscreen upper candidates must improve BOTH dimensions.
+        {
+            const DisplayMode modes[] = {{1400u, 900u, {}}, {1300u, 1000u, {}}};
+            PresentationState ps{};
+            ps.modes = modes;
+            ps.mode_count = 2u;
+            ps.requested_width = 1200u;
+            ps.requested_height = 800u;
+            ps.fullscreen = 1u;
+            update_presentation_parameters(ps);
+            assert(ps.requested_width == 1400u && ps.requested_height == 900u);
+            assert(ps.windowed_flag == 0u);
+        }
+        // Fullscreen UINT32_MAX width acts as 'no upper candidate' sentinel -> falls back to lower (0,0).
+        {
+            const DisplayMode modes[] = {{0xffffffffu, 900u, {}}};
+            PresentationState ps{};
+            ps.modes = modes;
+            ps.mode_count = 1u;
+            ps.requested_width = 1200u;
+            ps.requested_height = 800u;
+            ps.fullscreen = 1u;
+            update_presentation_parameters(ps);
+            assert(ps.requested_width == 0u && ps.requested_height == 0u);
+        }
+        // Fullscreen exact match stops scan and invokes set_viewport_size hook whose mutations reload.
+        {
+            const DisplayMode modes[] = {{1280u, 720u, {}}, {1920u, 1080u, {}}};
+            PresentationState ps{};
+            ps.modes = modes;
+            ps.mode_count = 2u;
+            ps.requested_width = 1280u;
+            ps.requested_height = 720u;
+            ps.fullscreen = 2u;
+            PresentationHooks hooks{};
+            hooks.set_viewport_size = [](PresentationState& s, std::uint32_t w, std::uint32_t h, void*) {
+                assert(w == 1280u && h == 720u);
+                s.requested_width = 640u;
+                s.requested_height = 480u;
+            };
+            update_presentation_parameters(ps, hooks);
+            assert(ps.backbuffer_width == 640u && ps.backbuffer_height == 480u);
+            assert(ps.viewport_width_244 == 640u && ps.viewport_height_248 == 480u);
+            assert(ps.windowed_flag == 0u);
+        }
+    }
+
+    // 26. source-406: check_minimum_caps
+    {
+        // Passing caps retain existing diagnostic; warning reflects unsigned VS < 0xfffe0300.
+        DeviceCapsState caps{};
+        caps.diagnostic = "keep me";
+        caps.vertex_shader_version = 0xfffe02ffu;
+        caps.pixel_shader_version = 0xffff0300u;
+        caps.texture_caps = 0x102u; // POW2 (2) with NONPOW2CONDITIONAL (0x100) passes
+        caps.max_texture_width = 4096u;
+        caps.max_texture_height = 4096u;
+        caps.simultaneous_render_targets = 3u;
+        std::uint8_t warn = 0x55u;
+        assert(check_minimum_caps(caps, &warn));
+        assert(warn == 1u);
+        assert(caps.diagnostic == "keep me");
+
+        caps.vertex_shader_version = 0xfffe0300u;
+        assert(check_minimum_caps(caps, &warn));
+        assert(warn == 0u);
+
+        // Verify all 5 failure branches, exact messages, and range vs terminated wrappers.
+        struct CapHookLog {
+            std::vector<std::string> calls;
+            std::vector<std::uint32_t> counts;
+        };
+        auto check_fail = [](DeviceCapsState c, const char* expected_reason,
+                             std::uint32_t expected_len, bool expect_terminated) {
+            CapHookLog log{};
+            MinimumCapsHooks hooks{};
+            hooks.user_data = &log;
+            hooks.assign_range = [](DeviceCapsState& s, const char* t, std::uint32_t n, void* ud) {
+                auto* l = static_cast<CapHookLog*>(ud);
+                l->calls.push_back("assign_range");
+                l->counts.push_back(n);
+                s.diagnostic.assign(t, n);
+            };
+            hooks.append_range = [](DeviceCapsState& s, const char* t, std::uint32_t n, void* ud) {
+                auto* l = static_cast<CapHookLog*>(ud);
+                l->calls.push_back("append_range");
+                l->counts.push_back(n);
+                s.diagnostic.append(t, n);
+            };
+            hooks.assign_terminated = [](DeviceCapsState& s, const char* t, void* ud) {
+                auto* l = static_cast<CapHookLog*>(ud);
+                l->calls.push_back("assign_terminated");
+                s.diagnostic.assign(t);
+            };
+            hooks.append_terminated = [](DeviceCapsState& s, const char* t, void* ud) {
+                auto* l = static_cast<CapHookLog*>(ud);
+                l->calls.push_back("append_terminated");
+                s.diagnostic.append(t);
+            };
+            std::uint8_t w = 0u;
+            c.vertex_shader_version = 0x00000300u; // unsigned < 0xfffe0300u -> warn 1
+            assert(!check_minimum_caps(c, &w, hooks));
+            assert(w == 1u);
+            assert(c.diagnostic ==
+                   std::string("Graphics card does not meet minimum system requirements.\n\n") +
+                   expected_reason);
+            if (expect_terminated) {
+                assert((log.calls == std::vector<std::string>{"assign_terminated", "append_terminated"}));
+            } else {
+                assert((log.calls == std::vector<std::string>{"assign_range", "append_range"}));
+                assert((log.counts == std::vector<std::uint32_t>{58u, expected_len}));
+            }
+        };
+
+        DeviceCapsState base{};
+        base.pixel_shader_version = 0xffff0300u;
+        base.texture_caps = 0u;
+        base.max_texture_width = 4096u;
+        base.max_texture_height = 4096u;
+        base.simultaneous_render_targets = 3u;
+
+        { auto c = base; c.pixel_shader_version = 0xffff02ffu;
+          check_fail(c, "Pixel Shader v3.0 is required.", 30u, false); }
+        { auto c = base; c.texture_caps = 2u;
+          check_fail(c, "NP2 texture support is required.", 32u, false); }
+        { auto c = base; c.texture_caps = 0x20u;
+          check_fail(c, "Non-square texture support is required.", 39u, false); }
+        { auto c = base; c.max_texture_width = 4095u;
+          check_fail(c, "4096x4096 textures required", 27u, false); }
+        { auto c = base; c.max_texture_height = 2048u;
+          check_fail(c, "4096x4096 textures required", 27u, false); }
+        { auto c = base; c.simultaneous_render_targets = 2u;
+          check_fail(c, "At least 3 simultaneous render targers are required.", 52u, true); }
+    }
+
+    // 27. source-46: apply_window_frame_offset
+    {
+        struct FrameMock {
+            std::uint32_t module_handle = 0x1234u;
+            bool provide_query = true;
+            std::int32_t query_status = 0;
+            WindowRect win_rect{0, 100, 800, 600};
+            WindowRect frame_rect{0, 93, 800, 600};
+            std::vector<std::string> ops;
+        };
+        auto dwm_query = [](std::uint32_t hwnd, std::uint32_t attr, void* out,
+                            std::uint32_t size, void* ud) -> std::int32_t {
+            auto* m = static_cast<FrameMock*>(ud);
+            assert(attr == kDwmwaExtendedFrameBounds && size == 16u);
+            m->ops.push_back("query:" + std::to_string(hwnd));
+            *static_cast<WindowRect*>(out) = m->frame_rect;
+            return m->query_status;
+        };
+        FrameMock fm{};
+        WindowFrameHooks fhooks{};
+        fhooks.user_data = &fm;
+        fhooks.load_library = [](const char* name, void* ud) -> std::uint32_t {
+            assert(std::strcmp(name, "dwmapi.dll") == 0);
+            auto* m = static_cast<FrameMock*>(ud);
+            m->ops.push_back("load");
+            return m->module_handle;
+        };
+        fhooks.get_proc_address = [](std::uint32_t mod, const char* proc, void* ud) -> WindowFrameQueryFn {
+            assert(std::strcmp(proc, "DwmGetWindowAttribute") == 0);
+            auto* m = static_cast<FrameMock*>(ud);
+            assert(mod == m->module_handle);
+            m->ops.push_back("lookup");
+            return m->provide_query ? WindowFrameQueryFn([](std::uint32_t h, std::uint32_t a, void* o,
+                                                            std::uint32_t s, void* u) -> std::int32_t {
+                auto* mm = static_cast<FrameMock*>(u);
+                assert(a == 9u && s == 16u);
+                mm->ops.push_back("query:" + std::to_string(h));
+                *static_cast<WindowRect*>(o) = mm->frame_rect;
+                return mm->query_status;
+            }) : nullptr;
+        };
+        (void)dwm_query;
+        fhooks.free_library = [](std::uint32_t mod, void* ud) -> std::int32_t {
+            auto* m = static_cast<FrameMock*>(ud);
+            assert(mod == m->module_handle);
+            m->ops.push_back("free");
+            return 1;
+        };
+        fhooks.get_window_rect = [](std::uint32_t hwnd, WindowRect* out, void* ud) -> std::int32_t {
+            auto* m = static_cast<FrameMock*>(ud);
+            m->ops.push_back("rect:" + std::to_string(hwnd));
+            *out = m->win_rect;
+            return 0; // Ignored BOOL
+        };
+
+        // Positive delta 100 - 93 = +7 adds to vertical_offset.
+        WindowState ws{};
+        ws.secondary_window = 0x55u;
+        ws.vertical_offset = 40u;
+        apply_window_frame_offset(ws, fhooks);
+        assert(ws.vertical_offset == 47u);
+        assert((fm.ops == std::vector<std::string>{"load", "lookup", "rect:85", "query:85", "free"}));
+
+        // Negative delta (win.top < frame.top) or negative HRESULT leaves vertical_offset unchanged.
+        fm.ops.clear();
+        fm.win_rect.top = 90;
+        fm.frame_rect.top = 100;
+        apply_window_frame_offset(ws, fhooks);
+        assert(ws.vertical_offset == 47u);
+
+        fm.ops.clear();
+        fm.win_rect.top = 120;
+        fm.frame_rect.top = 100;
+        fm.query_status = -1;
+        apply_window_frame_offset(ws, fhooks);
+        assert(ws.vertical_offset == 47u);
+
+        // Wrapped signed-positive delta: win.top = INT32_MIN, frame.top = INT32_MAX -> delta = 1!
+        fm.ops.clear();
+        fm.query_status = 1; // S_FALSE >= 0 succeeds
+        fm.win_rect.top = std::numeric_limits<std::int32_t>::min();
+        fm.frame_rect.top = std::numeric_limits<std::int32_t>::max();
+        apply_window_frame_offset(ws, fhooks);
+        assert(ws.vertical_offset == 48u);
+
+        // Missing proc still frees loaded module; failed load does not free.
+        fm.ops.clear();
+        fm.provide_query = false;
+        apply_window_frame_offset(ws, fhooks);
+        assert((fm.ops == std::vector<std::string>{"load", "lookup", "free"}));
+
+        fm.ops.clear();
+        fm.module_handle = 0u;
+        apply_window_frame_offset(ws, fhooks);
+        assert((fm.ops == std::vector<std::string>{"load"}));
+    }
+
+    // 28. source-166: update_secondary_window (create + linked frame, update, destroy)
+    {
+        struct WinMock {
+            WindowRect parent_rect{100, 50, 900, 650}; // width=800, height=600
+            std::int32_t adjust_pad = 10;
+            std::uint32_t created_hwnd = 0x777u;
+            std::vector<std::string> ops;
+            std::uint32_t last_style = 0;
+            std::uint32_t last_x = 0, last_y = 0, last_cx = 0, last_cy = 0, last_flags = 0;
+            std::uint32_t last_pos_hwnd = 0;
+            std::int32_t last_show = 0;
+        } wm{};
+
+        SecondaryWindowHooks shooks{};
+        shooks.user_data = &wm;
+        shooks.destroy_window = [](std::uint32_t hwnd, void* ud) -> std::int32_t {
+            static_cast<WinMock*>(ud)->ops.push_back("destroy:" + std::to_string(hwnd));
+            return 1;
+        };
+        shooks.adjust_window_rect = [](WindowRect* r, std::uint32_t style,
+                                       std::int32_t has_menu, void* ud) -> std::int32_t {
+            assert(has_menu == 0);
+            auto* m = static_cast<WinMock*>(ud);
+            m->last_style = style;
+            m->ops.push_back("adjust:" + std::to_string(style));
+            r->left -= m->adjust_pad;
+            r->right += m->adjust_pad;
+            return 1;
+        };
+        shooks.get_window_rect = [](std::uint32_t hwnd, WindowRect* out, void* ud) -> std::int32_t {
+            auto* m = static_cast<WinMock*>(ud);
+            m->ops.push_back("rect:" + std::to_string(hwnd));
+            *out = m->parent_rect;
+            return 1;
+        };
+        shooks.create_window = [](std::uint32_t ex, const char16_t* cls, const char16_t* title,
+                                  std::uint32_t style, std::uint32_t x, std::uint32_t y,
+                                  std::uint32_t w, std::uint32_t h, std::uint32_t parent,
+                                  std::uint32_t menu, std::uint32_t inst, void* param,
+                                  void* ud) -> std::uint32_t {
+            assert(ex == 0u && parent == 0u && menu == 0u && inst == 0xabcdu && param != nullptr);
+            assert(std::u16string(cls) == u"Octane5WindowClass");
+            assert(std::u16string(title) == u"Second screen lol");
+            auto* m = static_cast<WinMock*>(ud);
+            m->ops.push_back("create:" + std::to_string(style) + ":" + std::to_string(x) + "," +
+                             std::to_string(y) + ":" + std::to_string(w) + "x" + std::to_string(h));
+            return m->created_hwnd;
+        };
+        shooks.apply_frame = [](WindowState& w, void* ud) {
+            static_cast<WinMock*>(ud)->ops.push_back("frame");
+            w.vertical_offset += 8u; // Verify reload before set_window_pos!
+        };
+        shooks.set_window_pos = [](std::uint32_t hwnd, std::uint32_t after, std::uint32_t x,
+                                   std::uint32_t y, std::uint32_t cx, std::uint32_t cy,
+                                   std::uint32_t flags, void* ud) -> std::int32_t {
+            assert(after == 0xfffffffeu);
+            auto* m = static_cast<WinMock*>(ud);
+            m->last_pos_hwnd = hwnd;
+            m->last_x = x; m->last_y = y; m->last_cx = cx; m->last_cy = cy; m->last_flags = flags;
+            m->ops.push_back("pos:" + std::to_string(flags));
+            return 1;
+        };
+        shooks.show_window = [](std::uint32_t hwnd, std::int32_t cmd, void* ud) -> std::int32_t {
+            auto* m = static_cast<WinMock*>(ud);
+            m->last_show = cmd;
+            m->ops.push_back("show:" + std::to_string(hwnd));
+            return 1;
+        };
+        shooks.set_window_long = [](std::uint32_t hwnd, std::int32_t idx,
+                                    std::uint32_t style, void* ud) -> std::int32_t {
+            assert(idx == -16);
+            auto* m = static_cast<WinMock*>(ud);
+            m->last_style = style;
+            m->ops.push_back("style:" + std::to_string(hwnd));
+            return 0;
+        };
+
+        // Create secondary window (odd negative gap: parent_w=800, outer_w=821 -> gap=-21 -> -21/2 = -10).
+        WindowState win{};
+        win.instance = 0xabcdu;
+        win.primary_window = 0x111u;
+        update_secondary_window(win, 801u, 400u, 0u, shooks);
+        assert(win.secondary_window == 0x777u);
+        assert(win.horizontal_offset == static_cast<std::uint32_t>(-10));
+        assert(win.vertical_offset == 608u); // 600 + 8 from apply_frame
+        assert(wm.last_pos_hwnd == 0x777u);
+        assert(wm.last_x == 90u && wm.last_y == 658u && wm.last_cx == 0u && wm.last_cy == 0u &&
+               wm.last_flags == 5u && wm.last_show == 5);
+
+        // Update existing window in popup mode vs bordered mode.
+        wm.ops.clear();
+        update_secondary_window(win, 640u, 480u, 1u, shooks);
+        assert(wm.last_style == kWindowStylePopup);
+        assert(wm.last_x == 0u && wm.last_y == 0u && wm.last_cx == 660u && wm.last_cy == 480u &&
+               wm.last_flags == 0x62u);
+
+        wm.ops.clear();
+        update_secondary_window(win, 640u, 480u, 0u, shooks);
+        assert(wm.last_style == kWindowStyleBordered);
+        assert(wm.last_x == 0x80000000u && wm.last_y == 0x80000000u && wm.last_flags == 0x60u);
+
+        // Zero width/height destroys existing secondary window and clears handle.
+        wm.ops.clear();
+        update_secondary_window(win, 0u, 480u, 0u, shooks);
+        assert(win.secondary_window == 0u);
+        assert((wm.ops == std::vector<std::string>{"destroy:1911"}));
+    }
+
+    // 29 & 30. source-63 (allocate_scratch_buffer) & source-298 (release_scratch_buffer)
+    {
+        MockGraphicsDevice g_old{}, g_new{};
+        init_mock_graphics(g_old, 1);
+        init_mock_graphics(g_new, 2);
+        std::vector<int> rel_log;
+        MockResource vb_old, ib_old, vb_new, ib_new;
+        init_mock_resource(vb_old, 10, &rel_log);
+        init_mock_resource(ib_old, 11, &rel_log);
+        init_mock_resource(vb_new, 20, &rel_log);
+        init_mock_resource(ib_new, 21, &rel_log);
+        g_new.vb_out = &vb_new.base;
+        g_new.ib_out = &ib_new.base;
+
+        // First-call failure preserves device & tail.
+        ScratchBuffer sb{&g_old.base, &vb_old.base, &ib_old.base, 1u, 2u, 3u, 4u};
+        g_new.create_vb_hr = -5;
+        assert(allocate_scratch_buffer(sb, &g_new.base, 1u, 1024u, 64u) == -5);
+        assert(sb.device == &g_old.base && sb.vertex_cursor == 1u && sb.index_count == 4u);
+        assert(g_new.last_vb_usage == kBufferUsageDynamic);
+
+        // Second-call failure releases vb_new (with slot still populated during release!) then nulls it.
+        init_mock_graphics(g_new, 2);
+        g_new.vb_out = &vb_new.base;
+        g_new.ib_out = &ib_new.base;
+        g_new.create_vb_hr = 1; // S_FALSE succeeds
+        g_new.create_ib_hr = -7;
+        bool saw_vb_populated = false;
+        struct VbRelCtx { ScratchBuffer* sb; bool* flag; } vctx{&sb, &saw_vb_populated};
+        vb_new.hook_ctx = &vctx;
+        vb_new.on_release = [](MockResource* self) {
+            auto* c = static_cast<VbRelCtx*>(self->hook_ctx);
+            *c->flag = (c->sb->vertex_buffer == &self->base);
+        };
+        assert(allocate_scratch_buffer(sb, &g_new.base, 0u, 2048u, 0x40000001u) == -7);
+        assert(saw_vb_populated);
+        assert(sb.vertex_buffer == nullptr && sb.device == &g_old.base);
+        assert(g_new.last_vb_usage == kBufferUsageStatic && g_new.last_ib_usage == kBufferUsageStatic);
+        assert(g_new.last_ib_bytes == 4u && g_new.last_ib_format == kFormatIndex32); // (0x40000001 << 2) wraps to 4!
+
+        // Full success: device written BEFORE add_ref, sizes/cursors written AFTER add_ref, returns 0 even on S_FALSE.
+        init_mock_graphics(g_new, 2);
+        vb_new.on_release = nullptr;
+        g_new.vb_out = &vb_new.base;
+        g_new.ib_out = &ib_new.base;
+        g_new.create_vb_hr = 1;
+        g_new.create_ib_hr = std::numeric_limits<std::int32_t>::max();
+        bool add_ref_saw_dev_and_old_tail = false;
+        struct AddRefCtx { ScratchBuffer* sb; GraphicsDevice* dev; bool* ok; } actx{&sb, &g_new.base, &add_ref_saw_dev_and_old_tail};
+        g_new.hook_ctx = &actx;
+        g_new.on_step = [](MockGraphicsDevice* dev, const char* op, std::uint32_t) {
+            if (std::strcmp(op, "dev_add_ref") == 0) {
+                auto* c = static_cast<AddRefCtx*>(dev->hook_ctx);
+                *c->ok = (c->sb->device == c->dev && c->sb->vertex_cursor == 1u && c->sb->index_count == 4u);
+            }
+        };
+        assert(allocate_scratch_buffer(sb, &g_new.base, 1u, 0x1000000u, 0x60000u) == 0);
+        assert(add_ref_saw_dev_and_old_tail);
+        assert(sb.device == &g_new.base && sb.vertex_buffer == &vb_new.base && sb.index_buffer == &ib_new.base);
+        assert(sb.vertex_cursor == 0u && sb.index_cursor == 0u &&
+               sb.vertex_bytes == 0x1000000u && sb.index_count == 0x60000u);
+
+        // release_scratch_buffer: reverse order (IB -> VB -> device) with load-before-clear mutation & zeroing.
+        rel_log.clear();
+        g_new.on_step = nullptr;
+        g_new.ops.clear();
+        struct BufMutCtx {
+            ScratchBuffer* sb;
+            ComResource* alt_vb;
+            bool saw_ib_present = false;
+        } bmctx{&sb, &vb_old.base};
+        ib_new.hook_ctx = &bmctx;
+        ib_new.on_release = [](MockResource* self) {
+            auto* c = static_cast<BufMutCtx*>(self->hook_ctx);
+            c->saw_ib_present = (c->sb->index_buffer == &self->base);
+            c->sb->vertex_buffer = c->alt_vb; // Must be released next!
+        };
+        sb.vertex_cursor = 77u;
+        sb.index_cursor = 88u;
+        release_scratch_buffer(sb);
+        assert(bmctx.saw_ib_present);
+        assert((rel_log == std::vector<int>{21, 10})); // ib_new, then mutated vb_old (not vb_new!)
+        assert(g_new.release_calls == 1);
+        assert(sb.device == nullptr && sb.vertex_buffer == nullptr && sb.index_buffer == nullptr);
+        assert(sb.vertex_cursor == 0u && sb.index_cursor == 0u &&
+               sb.vertex_bytes == 0u && sb.index_count == 0u);
+        // Repeated release is idempotent.
+        release_scratch_buffer(sb);
+        assert(g_new.release_calls == 1);
+    }
+
+    // 31 & 32. source-294 (release_graphics_entry) & source-293 (release_all_graphics_entries)
+    {
+        struct TestGraphicBlock {
+            GraphicsReferenceBase early{};
+            std::uint32_t guard = 0xdeadbeefu;
+            GraphicsResourcePrefix prefix{};
+            GraphicsReferenceBase late{};
+        };
+        struct DestroyCtx {
+            GraphicsEntry* entry = nullptr;
+            int calls = 0;
+            std::uint32_t last_flags = 0;
+            bool saw_resource_present = false;
+            bool overwrite_resource = false;
+            GraphicsResourcePrefix* replacement = nullptr;
+        };
+        auto destroy_cb = [](GraphicsReferenceBase* base, std::uint32_t flags) -> void* {
+            auto* c = static_cast<DestroyCtx*>(base->user_data);
+            ++c->calls;
+            c->last_flags = flags;
+            c->saw_resource_present = (c->entry != nullptr && c->entry->resource != nullptr);
+            if (c->overwrite_resource && c->entry != nullptr) {
+                c->entry->resource = c->replacement;
+            }
+            return base;
+        };
+        const GraphicsReferenceVtable ref_vt{destroy_cb};
+
+        auto make_offsets = [](TestGraphicBlock& blk, bool negative, std::ptrdiff_t (&offs)[2]) {
+            auto* vbptr = reinterpret_cast<char*>(&blk.prefix.virtual_base_offsets);
+            auto* target = reinterpret_cast<char*>(negative ? &blk.early : &blk.late);
+            offs[0] = 0;
+            offs[1] = target - vbptr;
+        };
+
+        // Null resource returns true immediately.
+        {
+            GraphicsEntry e{1u, 0x99u, nullptr};
+            assert(release_graphics_entry(e, false));
+            assert(e.ownership == 1u && e.unknown == 0x99u);
+        }
+
+        // Owned + !force leaves entry and count untouched, returns false.
+        {
+            TestGraphicBlock blk{};
+            std::ptrdiff_t offs[2]{};
+            make_offsets(blk, false, offs);
+            blk.prefix.virtual_base_offsets = offs;
+            blk.late.vtable = &ref_vt;
+            blk.late.references = 1u;
+            DestroyCtx dctx{};
+            blk.late.user_data = &dctx;
+            GraphicsEntry e{5u, 0x1234u, &blk.prefix};
+            dctx.entry = &e;
+            assert(!release_graphics_entry(e, false));
+            assert(e.resource == &blk.prefix && blk.late.references == 1u && dctx.calls == 0);
+        }
+
+        // Force release with count == 0 underflows unsigned to 0xffffffffu, does not call destroy, clears resource.
+        {
+            TestGraphicBlock blk{};
+            std::ptrdiff_t offs[2]{};
+            make_offsets(blk, true, offs);
+            blk.prefix.virtual_base_offsets = offs;
+            blk.early.vtable = &ref_vt;
+            blk.early.references = 0u;
+            DestroyCtx dctx{};
+            blk.early.user_data = &dctx;
+            GraphicsEntry e{1u, 0u, &blk.prefix};
+            dctx.entry = &e;
+            assert(release_graphics_entry(e, true));
+            assert(e.resource == nullptr && blk.early.references == 0xffffffffu && dctx.calls == 0);
+        }
+
+        // Force release drains count 5 -> 0 using negative displacement, calls destroy(1), overwrites replacement.
+        {
+            TestGraphicBlock blk{};
+            std::ptrdiff_t offs[2]{};
+            make_offsets(blk, true, offs);
+            blk.prefix.virtual_base_offsets = offs;
+            blk.early.vtable = &ref_vt;
+            blk.early.references = 5u;
+            DestroyCtx dctx{};
+            dctx.overwrite_resource = true;
+            dctx.replacement = &blk.prefix;
+            blk.early.user_data = &dctx;
+            GraphicsEntry e{3u, 0xfeedbeefu, &blk.prefix};
+            dctx.entry = &e;
+            assert(release_graphics_entry(e, true));
+            assert(dctx.calls == 1 && dctx.last_flags == 1u && dctx.saw_resource_present);
+            assert(blk.early.references == 0u && e.resource == nullptr);
+            assert(e.ownership == 3u && e.unknown == 0xfeedbeefu);
+        }
+
+        // Ordinary release on high-bit count (0x80000000u) decrements once without destroy and clears resource.
+        {
+            TestGraphicBlock blk{};
+            std::ptrdiff_t offs[2]{};
+            make_offsets(blk, false, offs);
+            blk.prefix.virtual_base_offsets = offs;
+            blk.late.vtable = &ref_vt;
+            blk.late.references = 0x80000000u;
+            DestroyCtx dctx{};
+            blk.late.user_data = &dctx;
+            GraphicsEntry e{0u, 0u, &blk.prefix};
+            dctx.entry = &e;
+            assert(release_graphics_entry(e, false));
+            assert(blk.late.references == 0x7fffffffu && dctx.calls == 0 && e.resource == nullptr);
+        }
+
+        // source-293: release_all_graphics_entries (sub-entry distance, relocation, and out-of-range shrink)
+        {
+            // Sub-entry byte distance truncates to 0 and touches nothing.
+            GraphicsEntry backing[2]{};
+            GraphicsEntryTable sub_tbl{
+                backing,
+                reinterpret_cast<GraphicsEntry*>(reinterpret_cast<char*>(backing) + sizeof(GraphicsEntry) - 1),
+                backing + 2
+            };
+            bool err_called = false;
+            GraphicsEntryReleaseHooks sub_hooks{};
+            sub_hooks.user_data = &err_called;
+            sub_hooks.range_error = [](void* ud) { *static_cast<bool*>(ud) = true; };
+            release_all_graphics_entries(sub_tbl, 0u, sub_hooks);
+            assert(!err_called);
+
+            // Full forced release across 3 entries with mid-loop table relocation.
+            TestGraphicBlock blks[3]{};
+            std::ptrdiff_t offs[3][2]{};
+            DestroyCtx dctxs[3]{};
+            GraphicsEntry arr_a[3]{};
+            GraphicsEntry arr_b[4]{};
+            GraphicsEntryTable tbl{arr_a, arr_a + 3, arr_a + 3};
+
+            struct RelocCtx {
+                GraphicsEntryTable* tbl;
+                GraphicsEntry* arr_b;
+                std::vector<int> order;
+            } rctx{&tbl, arr_b, {}};
+
+            for (int i = 0; i < 3; ++i) {
+                make_offsets(blks[i], (i % 2) == 1, offs[i]);
+                blks[i].prefix.virtual_base_offsets = offs[i];
+                auto& ref = ((i % 2) == 1) ? blks[i].early : blks[i].late;
+                ref.vtable = &ref_vt;
+                ref.references = static_cast<std::uint32_t>(i + 1);
+                dctxs[i].entry = &arr_b[i];
+                ref.user_data = &dctxs[i];
+                arr_a[i] = {static_cast<std::uint32_t>(i), 0u, &blks[i].prefix};
+                arr_b[i] = arr_a[i];
+            }
+
+            GraphicsEntryReleaseHooks rhooks{};
+            rhooks.user_data = &rctx;
+            rhooks.release_entry = [](GraphicsEntry& e, bool force, void* ud) -> bool {
+                assert(force);
+                auto* c = static_cast<RelocCtx*>(ud);
+                c->order.push_back(static_cast<int>(e.ownership));
+                bool res = release_graphics_entry(e, force);
+                if (e.ownership == 0u) {
+                    // Relocate table storage after first entry!
+                    c->tbl->begin = c->arr_b;
+                    c->tbl->end = c->arr_b + 4;
+                    c->tbl->capacity = c->arr_b + 4;
+                }
+                return res;
+            };
+            release_all_graphics_entries(tbl, 99u, rhooks);
+            // Snapshotted count=3 must still run exactly 3 times, reading indices 1 & 2 from relocated arr_b!
+            assert((rctx.order == std::vector<int>{0, 1, 2}));
+            assert(arr_a[0].resource == nullptr && arr_a[1].resource != nullptr);
+            assert(arr_b[1].resource == nullptr && arr_b[2].resource == nullptr);
+            assert(dctxs[0].calls == 1 && dctxs[1].calls == 1 && dctxs[2].calls == 1);
+
+            // Shrinking table below next index triggers range_error hook.
+            GraphicsEntry shrink_arr[3]{};
+            GraphicsEntryTable stbl{shrink_arr, shrink_arr + 3, shrink_arr + 3};
+            struct ShrinkCtx {
+                GraphicsEntryTable* tbl;
+                int released = 0;
+                int range_errors = 0;
+            } sctx{&stbl};
+            GraphicsEntryReleaseHooks shooks{};
+            shooks.user_data = &sctx;
+            shooks.release_entry = [](GraphicsEntry&, bool, void* ud) -> bool {
+                auto* c = static_cast<ShrinkCtx*>(ud);
+                ++c->released;
+                c->tbl->end = c->tbl->begin + 1; // Shrink so index 1 is out of range!
+                return true;
+            };
+            shooks.range_error = [](void* ud) {
+                ++static_cast<ShrinkCtx*>(ud)->range_errors;
+            };
+            release_all_graphics_entries(stbl, 0u, shooks);
+            assert(sctx.released == 1 && sctx.range_errors == 1);
+        }
+    }
+
+    std::cout << "PASS: subsystems/render all 32 shader, device, window, buffer, query, and graphics-entry suites\n";
     return 0;
 }

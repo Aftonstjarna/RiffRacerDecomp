@@ -23,8 +23,13 @@ and `test-input-font` with `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`.
 2. **`render/`** (`integrated`): consolidates `elMatrix.scaleBy`, `wsShader`
    ctors/dtor (`base`, `glass`, `normalmapped`, `shadowdraw`, `carlights`,
    `carglass`, `sea`), parameter lookup, slot selection, manager release,
-   slot12 notify, shader boolean callback, device handle select, and device
-   lifecycle (`destroy`, `defaults`, texture cache, pending targets).
+   slot12 notify, shader boolean callback, device handle select, device
+   lifecycle (`destroy`, `defaults`, texture cache, pending targets), query
+   create/release (`source-31`, `source-94`), presentation parameters & minimum
+   caps (`source-198`, `source-406`), window frame & secondary window
+   (`source-46`, `source-166`), scratch buffer allocate/release (`source-63`,
+   `source-298`), and graphics entry release/release-all (`source-293`,
+   `source-294`).
 3. **`vfs/`** (`integrated`): linked VFS record disposal chain
    (`dispose_record -> release_storage -> inflate_end`), directory record
    construct, 8 archive index/mount/reader helpers (`source-1611`..`source-2222`),

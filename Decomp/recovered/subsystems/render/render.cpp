@@ -529,12 +529,106 @@ void* select_shader_slot(const ShaderSlotTable& table, std::uint32_t index) {
 }
 
 // ---------------------------------------------------------------------------
-// Consolidated Device Routines (6)
+// Consolidated Device, Query, Window, Buffer, and GraphicsEntry Routines
 // ---------------------------------------------------------------------------
 
-void release_device_queries(DeviceResources& device) {
+namespace {
+
+void invoke_release_device_queries(DeviceQueryState& state,
+                                   const DeviceQueryHooks& hooks) {
+    if (hooks.release_queries != nullptr) {
+        hooks.release_queries(state, hooks.user_data);
+    } else {
+        release_query_slots(state.queries);
+    }
+}
+
+void invoke_set_viewport_size(PresentationState& state,
+                              std::uint32_t width,
+                              std::uint32_t height,
+                              const PresentationHooks& hooks) {
+    if (hooks.set_viewport_size != nullptr) {
+        hooks.set_viewport_size(state, width, height, hooks.user_data);
+    } else {
+        state.requested_width = width;
+        state.requested_height = height;
+    }
+}
+
+void assign_caps_range(DeviceCapsState& state,
+                       const char* text,
+                       std::uint32_t count,
+                       const MinimumCapsHooks& hooks) {
+    if (hooks.assign_range != nullptr) {
+        hooks.assign_range(state, text, count, hooks.user_data);
+    } else {
+        state.diagnostic.assign(text, count);
+    }
+}
+
+void append_caps_range(DeviceCapsState& state,
+                       const char* text,
+                       std::uint32_t count,
+                       const MinimumCapsHooks& hooks) {
+    if (hooks.append_range != nullptr) {
+        hooks.append_range(state, text, count, hooks.user_data);
+    } else {
+        state.diagnostic.append(text, count);
+    }
+}
+
+void assign_caps_terminated(DeviceCapsState& state,
+                            const char* text,
+                            const MinimumCapsHooks& hooks) {
+    if (hooks.assign_terminated != nullptr) {
+        hooks.assign_terminated(state, text, hooks.user_data);
+    } else {
+        state.diagnostic.assign(text);
+    }
+}
+
+void append_caps_terminated(DeviceCapsState& state,
+                            const char* text,
+                            const MinimumCapsHooks& hooks) {
+    if (hooks.append_terminated != nullptr) {
+        hooks.append_terminated(state, text, hooks.user_data);
+    } else {
+        state.diagnostic.append(text);
+    }
+}
+
+GraphicsReferenceBase* graphics_reference_base(GraphicsResourcePrefix* resource) {
+    auto* vbptr_addr = reinterpret_cast<char*>(&resource->virtual_base_offsets);
+    return reinterpret_cast<GraphicsReferenceBase*>(
+        vbptr_addr + resource->virtual_base_offsets[1]);
+}
+
+void decrement_graphics_reference(GraphicsResourcePrefix* resource) {
+    GraphicsReferenceBase* base = graphics_reference_base(resource);
+    // Unsigned subtraction deliberately preserves the original zero underflow.
+    if (--base->references == 0u) {
+        if (base->vtable != nullptr && base->vtable->destroy != nullptr) {
+            base->vtable->destroy(base, 1u);
+        }
+    }
+}
+
+std::uint32_t graphics_entry_count(const GraphicsEntryTable& table) {
+    const std::ptrdiff_t diff_bytes =
+        reinterpret_cast<const char*>(table.end) -
+        reinterpret_cast<const char*>(table.begin);
+    const std::ptrdiff_t count =
+        diff_bytes / static_cast<std::ptrdiff_t>(sizeof(GraphicsEntry));
+    return static_cast<std::uint32_t>(count);
+}
+
+} // namespace
+
+void release_query_slots(
+    ComResource* (&queries)[DeviceResources::kQueryGroupCount]
+                           [DeviceResources::kQueryGroupSize]) {
     for (std::size_t i = 0; i != DeviceResources::kQueryGroupCount; ++i) {
-        ComResource** group = device.queries_470[i];
+        ComResource** group = queries[i];
         ComResource* current = group[2];
         release_com(current);
         current = advance_com(group[2], group[1]);
@@ -543,6 +637,139 @@ void release_device_queries(DeviceResources& device) {
         release_com(current);
         group[0] = nullptr;
     }
+}
+
+void release_device_queries(DeviceResources& device) {
+    release_query_slots(device.queries_470);
+}
+
+void create_device_queries(DeviceQueryState& state, const DeviceQueryHooks& hooks) {
+    for (std::size_t group = 0; group != DeviceResources::kQueryGroupCount; ++group) {
+        ComResource** slots = state.queries[group];
+        // Reload state.device before every call: callbacks can replace it.
+        if (state.device == nullptr || state.device->vtable == nullptr ||
+            state.device->vtable->create_query == nullptr ||
+            state.device->vtable->create_query(state.device, kQueryTypeEvent, &slots[0]) < 0) {
+            invoke_release_device_queries(state, hooks);
+            return;
+        }
+        if (state.device == nullptr || state.device->vtable == nullptr ||
+            state.device->vtable->create_query == nullptr ||
+            state.device->vtable->create_query(state.device, kQueryTypeEvent, &slots[1]) < 0 ||
+            state.device == nullptr || state.device->vtable == nullptr ||
+            state.device->vtable->create_query == nullptr ||
+            state.device->vtable->create_query(
+                state.device, kQueryTypeTimestampDisjoint, &slots[2]) < 0) {
+            invoke_release_device_queries(state, hooks);
+            return;
+        }
+    }
+}
+
+void update_presentation_parameters(PresentationState& state,
+                                    const PresentationHooks& hooks) {
+    const DisplayMode* modes = state.modes;
+    const std::uint32_t count = state.mode_count;
+    if (state.fullscreen != 0u) {
+        std::uint32_t upper_w = 0xffffffffu;
+        std::uint32_t upper_h = 0xffffffffu;
+        std::uint32_t lower_w = 0u;
+        std::uint32_t lower_h = 0u;
+        bool exact = false;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint32_t w = modes[i].width;
+            const std::uint32_t h = modes[i].height;
+            if (w == state.requested_width && h == state.requested_height) {
+                exact = true;
+                break;
+            }
+            if (w >= state.requested_width && h >= state.requested_height) {
+                if (w <= upper_w && h <= upper_h) {
+                    upper_w = w;
+                    upper_h = h;
+                }
+            } else if (w >= lower_w && h >= lower_h) {
+                lower_w = w;
+                lower_h = h;
+            }
+        }
+        if (!exact) {
+            const bool has_upper = (upper_w != 0xffffffffu);
+            state.requested_width = has_upper ? upper_w : lower_w;
+            state.requested_height = has_upper ? upper_h : lower_h;
+        }
+        invoke_set_viewport_size(state, state.requested_width, state.requested_height, hooks);
+    } else {
+        std::uint32_t max_w = 0u;
+        std::uint32_t max_h = 0u;
+        for (std::uint32_t i = 0; i < count; ++i) {
+            if (modes[i].width >= max_w) {
+                max_w = modes[i].width;
+                if (modes[i].height >= max_h) {
+                    max_h = modes[i].height;
+                }
+            }
+        }
+        if (state.requested_width > max_w || state.requested_height > max_h) {
+            invoke_set_viewport_size(state, max_w, max_h, hooks);
+        }
+    }
+
+    state.param_24c = state.source_274;
+    state.param_1c8 = state.source_200;
+    const std::uint32_t w = state.requested_width;
+    const std::uint32_t h = state.requested_height;
+    state.viewport_width_23c = w;
+    state.viewport_height_240 = h;
+    state.viewport_width_244 = w;
+    state.viewport_height_248 = h;
+    state.backbuffer_width = w;
+    state.backbuffer_height = h;
+    state.windowed_flag = (state.fullscreen == 0u) ? 1u : 0u;
+    state.param_1e8 = 0u;
+}
+
+bool check_minimum_caps(DeviceCapsState& state,
+                        std::uint8_t* vertex_shader_warning,
+                        const MinimumCapsHooks& hooks) {
+    // Store vertex-shader warning before subsequent reads to preserve aliasing semantics.
+    if (vertex_shader_warning != nullptr) {
+        *vertex_shader_warning =
+            (state.vertex_shader_version < kMinVertexShaderVersion) ? 1u : 0u;
+    }
+
+    static constexpr const char kPrefix[] =
+        "Graphics card does not meet minimum system requirements.\n\n";
+    static constexpr std::uint32_t kPrefixLength = 58u;
+
+    const char* reason = nullptr;
+    std::uint32_t count = 0u;
+    if (state.pixel_shader_version < kMinPixelShaderVersion) {
+        reason = "Pixel Shader v3.0 is required.";
+        count = 30u;
+    } else if ((state.texture_caps & 2u) != 0u && (state.texture_caps & 0x100u) == 0u) {
+        reason = "NP2 texture support is required.";
+        count = 32u;
+    } else if ((state.texture_caps & 0x20u) != 0u) {
+        reason = "Non-square texture support is required.";
+        count = 39u;
+    } else if (state.max_texture_width < kMinTextureDimension ||
+               state.max_texture_height < kMinTextureDimension) {
+        reason = "4096x4096 textures required";
+        count = 27u;
+    } else if (state.simultaneous_render_targets < kMinSimultaneousRenderTargets) {
+        // Original uses NUL-scanning wrappers and the literal "targers" spelling here.
+        assign_caps_terminated(state, kPrefix, hooks);
+        append_caps_terminated(
+            state, "At least 3 simultaneous render targers are required.", hooks);
+        return false;
+    } else {
+        return true; // Existing diagnostic is deliberately retained.
+    }
+
+    assign_caps_range(state, kPrefix, kPrefixLength, hooks);
+    append_caps_range(state, reason, count, hooks);
+    return false;
 }
 
 void destroy_device(DeviceResources& device, const DeviceDestroyHooks& hooks) {
@@ -849,6 +1076,237 @@ bool bind_pending_targets(DevicePendingTargets& targets,
     targets.bound_mode = targets.mode;
     targets.bound = 1u;
     return true;
+}
+
+void apply_window_frame_offset(WindowState& window, const WindowFrameHooks& hooks) {
+    if (hooks.load_library == nullptr) {
+        return;
+    }
+    const std::uint32_t module = hooks.load_library("dwmapi.dll", hooks.user_data);
+    if (module == 0u) {
+        return;
+    }
+    WindowFrameQueryFn query =
+        (hooks.get_proc_address != nullptr)
+            ? hooks.get_proc_address(module, "DwmGetWindowAttribute", hooks.user_data)
+            : nullptr;
+    if (query != nullptr) {
+        WindowRect window_rect{};
+        WindowRect frame_bounds{};
+        if (hooks.get_window_rect != nullptr) {
+            hooks.get_window_rect(window.secondary_window, &window_rect, hooks.user_data);
+        }
+        const std::int32_t status = query(window.secondary_window,
+                                          kDwmwaExtendedFrameBounds,
+                                          &frame_bounds,
+                                          static_cast<std::uint32_t>(sizeof(WindowRect)),
+                                          hooks.user_data);
+        if (status >= 0) {
+            const std::uint32_t delta =
+                static_cast<std::uint32_t>(window_rect.top) -
+                static_cast<std::uint32_t>(frame_bounds.top);
+            // Interpret wrapped 32-bit subtraction as signed positive (TEST/JLE).
+            if (delta != 0u && delta < 0x80000000u) {
+                window.vertical_offset += delta;
+            }
+        }
+    }
+    if (hooks.free_library != nullptr) {
+        hooks.free_library(module, hooks.user_data);
+    }
+}
+
+void update_secondary_window(WindowState& window,
+                             std::uint32_t width,
+                             std::uint32_t height,
+                             std::uint8_t popup,
+                             const SecondaryWindowHooks& hooks) {
+    static constexpr char16_t kWindowClass[] = u"Octane5WindowClass";
+    static constexpr char16_t kWindowTitle[] = u"Second screen lol";
+
+    if ((width == 0u || height == 0u) && window.secondary_window != 0u) {
+        if (hooks.destroy_window != nullptr) {
+            hooks.destroy_window(window.secondary_window, hooks.user_data);
+        }
+        window.secondary_window = 0u;
+        return;
+    }
+
+    const std::uint32_t style =
+        (popup != 0u) ? kWindowStylePopup : kWindowStyleBordered;
+    WindowRect adjusted{0, 0, static_cast<std::int32_t>(width), static_cast<std::int32_t>(height)};
+    if (hooks.adjust_window_rect != nullptr) {
+        hooks.adjust_window_rect(&adjusted, style, 0, hooks.user_data);
+    }
+    const std::uint32_t outer_width =
+        static_cast<std::uint32_t>(adjusted.right) - static_cast<std::uint32_t>(adjusted.left);
+    const std::uint32_t outer_height =
+        static_cast<std::uint32_t>(adjusted.bottom) - static_cast<std::uint32_t>(adjusted.top);
+
+    if (window.secondary_window == 0u) {
+        WindowRect parent{};
+        if (hooks.get_window_rect != nullptr) {
+            hooks.get_window_rect(window.primary_window, &parent, hooks.user_data);
+        }
+        const std::uint32_t parent_left = static_cast<std::uint32_t>(parent.left);
+        const std::uint32_t parent_top = static_cast<std::uint32_t>(parent.top);
+        const std::uint32_t parent_right = static_cast<std::uint32_t>(parent.right);
+        const std::uint32_t parent_bottom = static_cast<std::uint32_t>(parent.bottom);
+
+        // Wrapped 32-bit gap followed by signed division by 2 truncating toward zero (CDQ/SUB/SAR).
+        const std::uint32_t gap = parent_right - parent_left - outer_width;
+        const std::int64_t signed_gap =
+            (gap < 0x80000000u) ? static_cast<std::int64_t>(gap)
+                                : static_cast<std::int64_t>(gap) - 4294967296LL;
+        window.horizontal_offset = static_cast<std::uint32_t>(signed_gap / 2);
+        window.vertical_offset = parent_bottom - parent_top;
+
+        if (hooks.create_window != nullptr) {
+            window.secondary_window = hooks.create_window(
+                0u,
+                kWindowClass,
+                kWindowTitle,
+                style,
+                window.horizontal_offset + parent_left,
+                window.vertical_offset + parent_top,
+                outer_width,
+                outer_height,
+                0u,
+                0u,
+                window.instance,
+                &window,
+                hooks.user_data);
+        }
+        if (window.secondary_window == 0u) {
+            return;
+        }
+        if (hooks.apply_frame != nullptr) {
+            hooks.apply_frame(window, hooks.user_data);
+        } else if (hooks.frame_hooks != nullptr) {
+            apply_window_frame_offset(window, *hooks.frame_hooks);
+        }
+        // Reload secondary_window and offsets after frame adjustment.
+        if (hooks.set_window_pos != nullptr) {
+            hooks.set_window_pos(window.secondary_window,
+                                 0xfffffffeu,
+                                 window.horizontal_offset + parent_left,
+                                 window.vertical_offset + parent_top,
+                                 0u,
+                                 0u,
+                                 5u,
+                                 hooks.user_data);
+        }
+        if (hooks.show_window != nullptr) {
+            hooks.show_window(window.secondary_window, 5, hooks.user_data);
+        }
+    } else {
+        if (hooks.set_window_long != nullptr) {
+            hooks.set_window_long(window.secondary_window, -16, style, hooks.user_data);
+        }
+        if (hooks.set_window_pos != nullptr) {
+            hooks.set_window_pos(window.secondary_window,
+                                 0xfffffffeu,
+                                 (popup != 0u) ? 0u : 0x80000000u,
+                                 (popup != 0u) ? 0u : 0x80000000u,
+                                 outer_width,
+                                 outer_height,
+                                 (popup != 0u) ? 0x62u : 0x60u,
+                                 hooks.user_data);
+        }
+    }
+}
+
+std::int32_t allocate_scratch_buffer(ScratchBuffer& buffer,
+                                     GraphicsDevice* requested_device,
+                                     std::uint8_t dynamic,
+                                     std::uint32_t bytes,
+                                     std::uint32_t count) {
+    if (requested_device == nullptr || requested_device->vtable == nullptr ||
+        requested_device->vtable->create_vertex_buffer == nullptr ||
+        requested_device->vtable->create_index_buffer == nullptr) {
+        return -1;
+    }
+    const std::uint32_t usage = (dynamic != 0u) ? kBufferUsageDynamic : kBufferUsageStatic;
+    std::int32_t result = requested_device->vtable->create_vertex_buffer(
+        requested_device, bytes, usage, 0u, 0u, &buffer.vertex_buffer, nullptr);
+    if (result < 0) {
+        return result;
+    }
+    const std::uint32_t index_bytes = static_cast<std::uint32_t>(count << 2);
+    result = requested_device->vtable->create_index_buffer(
+        requested_device, index_bytes, usage, kFormatIndex32, 0u, &buffer.index_buffer, nullptr);
+    if (result < 0) {
+        release_com(buffer.vertex_buffer);
+        buffer.vertex_buffer = nullptr;
+        return result;
+    }
+    buffer.device = requested_device;
+    if (requested_device->vtable->add_ref != nullptr) {
+        requested_device->vtable->add_ref(requested_device);
+    }
+    buffer.vertex_bytes = bytes;
+    buffer.index_count = count;
+    buffer.vertex_cursor = 0u;
+    buffer.index_cursor = 0u;
+    return 0;
+}
+
+void release_scratch_buffer(ScratchBuffer& buffer) {
+    // Retain exact load-before-clear order so each COM Release observes its own slot
+    // still populated and mutations to the next slot take effect.
+    release_com(buffer.index_buffer);
+    ComResource* next_vb = buffer.vertex_buffer;
+    buffer.index_buffer = nullptr;
+    release_com(next_vb);
+    GraphicsDevice* next_dev = buffer.device;
+    buffer.vertex_buffer = nullptr;
+    if (next_dev != nullptr && next_dev->vtable != nullptr &&
+        next_dev->vtable->release != nullptr) {
+        next_dev->vtable->release(next_dev);
+    }
+    buffer.device = nullptr;
+    buffer.vertex_cursor = 0u;
+    buffer.index_cursor = 0u;
+    buffer.vertex_bytes = 0u;
+    buffer.index_count = 0u;
+}
+
+bool release_graphics_entry(GraphicsEntry& entry, bool force) {
+    if (entry.resource != nullptr && (entry.ownership == 0u || force)) {
+        if (force) {
+            while (entry.resource != nullptr &&
+                   graphics_reference_base(entry.resource)->references > 1u) {
+                decrement_graphics_reference(entry.resource);
+            }
+        }
+        if (entry.resource != nullptr) {
+            decrement_graphics_reference(entry.resource);
+            entry.resource = nullptr; // Even a destructor's replacement is overwritten.
+        }
+    }
+    return entry.resource == nullptr;
+}
+
+void release_all_graphics_entries(GraphicsEntryTable& table,
+                                  std::uint32_t unused,
+                                  const GraphicsEntryReleaseHooks& hooks) {
+    (void)unused;
+    const std::uint32_t count = graphics_entry_count(table);
+    for (std::uint32_t index = 0; index < count; ++index) {
+        if (graphics_entry_count(table) <= index) {
+            if (hooks.range_error != nullptr) {
+                hooks.range_error(hooks.user_data);
+            }
+            return;
+        }
+        // Re-read table.begin on each iteration in case destruction relocates the table.
+        GraphicsEntry& entry = table.begin[index];
+        if (hooks.release_entry != nullptr) {
+            hooks.release_entry(entry, true, hooks.user_data);
+        } else {
+            release_graphics_entry(entry, true);
+        }
+    }
 }
 
 } // namespace rr::recovered::render

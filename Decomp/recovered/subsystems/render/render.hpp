@@ -7,10 +7,14 @@
 // and consolidated oracle-verified batches:
 //   Shader: source-56, source-60, source-200, source-203, source-249, source-251,
 //           source-252, source-253, source-383, source-570
-//   Device: source-197, source-218, source-458, source-586, source-588, source-589
+//   Device: source-31, source-94, source-197, source-198, source-218, source-406,
+//           source-458, source-586, source-588, source-589
+//   Window / Buffer / GraphicsEntry: source-46, source-63, source-166,
+//           source-293, source-294, source-298
 #include "../common/types.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace rr::recovered::render {
 
@@ -190,6 +194,25 @@ struct GraphicsDeviceVtable {
     std::int32_t (*set_texture)(GraphicsDevice* self,
                                 std::uint32_t stage,
                                 ComResource* texture) = nullptr;
+    std::uint32_t (*add_ref)(GraphicsDevice* self) = nullptr;
+    std::uint32_t (*release)(GraphicsDevice* self) = nullptr;
+    std::int32_t (*create_vertex_buffer)(GraphicsDevice* self,
+                                         std::uint32_t length,
+                                         std::uint32_t usage,
+                                         std::uint32_t fvf,
+                                         std::uint32_t pool,
+                                         ComResource** out_buffer,
+                                         void* shared_handle) = nullptr;
+    std::int32_t (*create_index_buffer)(GraphicsDevice* self,
+                                        std::uint32_t length,
+                                        std::uint32_t usage,
+                                        std::uint32_t format,
+                                        std::uint32_t pool,
+                                        ComResource** out_buffer,
+                                        void* shared_handle) = nullptr;
+    std::int32_t (*create_query)(GraphicsDevice* self,
+                                 std::uint32_t query_type,
+                                 ComResource** out_query) = nullptr;
 };
 
 struct GraphicsDevice {
@@ -489,6 +512,230 @@ struct PendingTargetsHooks {
 };
 
 // ---------------------------------------------------------------------------
+// Query Creation, Presentation Parameters, Minimum Caps, Window, Buffer,
+// and Graphics Entry Reference Lifecycle
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kQueryTypeEvent = 10u;
+inline constexpr std::uint32_t kQueryTypeTimestampDisjoint = 12u;
+inline constexpr std::uint32_t kBufferUsageStatic = 0x228u;
+inline constexpr std::uint32_t kBufferUsageDynamic = 0x248u;
+inline constexpr std::uint32_t kFormatIndex32 = 0x66u;
+inline constexpr std::uint32_t kMinVertexShaderVersion = 0xfffe0300u;
+inline constexpr std::uint32_t kMinPixelShaderVersion = 0xffff0300u;
+inline constexpr std::uint32_t kMinTextureDimension = 4096u;
+inline constexpr std::uint32_t kMinSimultaneousRenderTargets = 3u;
+inline constexpr std::uint32_t kWindowStyleBordered = 0x00c00000u;
+inline constexpr std::uint32_t kWindowStylePopup = 0x80000000u;
+inline constexpr std::uint32_t kDwmwaExtendedFrameBounds = 9u;
+
+struct DeviceQueryState {
+    GraphicsDevice* device = nullptr; // original +0x78
+    ComResource* queries[DeviceResources::kQueryGroupCount]
+                        [DeviceResources::kQueryGroupSize]{}; // original +0x470
+};
+
+struct DeviceQueryHooks {
+    void (*release_queries)(DeviceQueryState& state, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct DisplayMode {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t other[4]{};
+};
+static_assert(sizeof(DisplayMode) == 24, "DisplayMode size mismatch");
+
+struct PresentationState {
+    const DisplayMode* modes = nullptr; // original +0x27c..+0x280 span
+    std::uint32_t mode_count = 0;
+    std::uint32_t backbuffer_width = 0;  // +0x1b8
+    std::uint32_t backbuffer_height = 0; // +0x1bc
+    std::uint32_t param_1c8 = 0;         // +0x1c8 (copied from +0x200)
+    std::uint32_t windowed_flag = 0;     // +0x1d8 (fullscreen == 0)
+    std::uint32_t param_1e8 = 0;         // +0x1e8 (cleared to 0)
+    std::uint32_t source_200 = 0;        // +0x200
+    std::uint32_t viewport_width_23c = 0;  // +0x23c
+    std::uint32_t viewport_height_240 = 0; // +0x240
+    std::uint32_t viewport_width_244 = 0;  // +0x244
+    std::uint32_t viewport_height_248 = 0; // +0x248
+    std::uint32_t param_24c = 0;         // +0x24c (copied from +0x274)
+    std::uint32_t source_274 = 0;        // +0x274
+    std::uint32_t requested_width = 0;   // +0x48c
+    std::uint32_t requested_height = 0;  // +0x490
+    std::uint8_t fullscreen = 0;         // +0x4bf
+};
+
+struct PresentationHooks {
+    void (*set_viewport_size)(PresentationState& state,
+                              std::uint32_t width,
+                              std::uint32_t height,
+                              void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct DeviceCapsState {
+    std::string diagnostic;                       // +0x54 (NarrowString)
+    std::uint32_t texture_caps = 0;               // +0xbc (D3DCAPS9.TextureCaps)
+    std::uint32_t max_texture_width = 0;          // +0xd8
+    std::uint32_t max_texture_height = 0;         // +0xdc
+    std::uint32_t vertex_shader_version = 0;      // +0x144
+    std::uint32_t max_vertex_shader_constants = 0;// +0x148 (untouched)
+    std::uint32_t pixel_shader_version = 0;       // +0x14c
+    std::uint32_t simultaneous_render_targets = 0;// +0x170
+};
+
+struct MinimumCapsHooks {
+    void (*assign_range)(DeviceCapsState& state,
+                         const char* text,
+                         std::uint32_t count,
+                         void* user_data) = nullptr;
+    void (*append_range)(DeviceCapsState& state,
+                         const char* text,
+                         std::uint32_t count,
+                         void* user_data) = nullptr;
+    void (*assign_terminated)(DeviceCapsState& state,
+                              const char* text,
+                              void* user_data) = nullptr;
+    void (*append_terminated)(DeviceCapsState& state,
+                              const char* text,
+                              void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct WindowRect {
+    std::int32_t left = 0;
+    std::int32_t top = 0;
+    std::int32_t right = 0;
+    std::int32_t bottom = 0;
+};
+static_assert(sizeof(WindowRect) == 16, "WindowRect size mismatch");
+
+struct WindowState {
+    std::uint32_t instance = 0;          // +0x00 (HINSTANCE)
+    std::uint32_t primary_window = 0;    // +0x04 (HWND)
+    std::uint32_t secondary_window = 0;  // +0x08 (HWND)
+    std::uint32_t unknown_0c[4]{};       // +0x0c..+0x1b (untouched)
+    std::uint32_t horizontal_offset = 0; // +0x1c
+    std::uint32_t vertical_offset = 0;   // +0x20
+};
+static_assert(offsetof(WindowState, secondary_window) == 0x08,
+              "WindowState secondary_window offset mismatch");
+static_assert(offsetof(WindowState, horizontal_offset) == 0x1c,
+              "WindowState horizontal_offset offset mismatch");
+static_assert(offsetof(WindowState, vertical_offset) == 0x20,
+              "WindowState vertical_offset offset mismatch");
+static_assert(sizeof(WindowState) == 0x24, "WindowState size mismatch");
+
+using WindowFrameQueryFn = std::int32_t (*)(std::uint32_t hwnd,
+                                            std::uint32_t attribute,
+                                            void* out_attribute,
+                                            std::uint32_t attribute_size,
+                                            void* user_data);
+
+struct WindowFrameHooks {
+    std::uint32_t (*load_library)(const char* name, void* user_data) = nullptr;
+    WindowFrameQueryFn (*get_proc_address)(std::uint32_t module,
+                                           const char* proc_name,
+                                           void* user_data) = nullptr;
+    std::int32_t (*free_library)(std::uint32_t module, void* user_data) = nullptr;
+    std::int32_t (*get_window_rect)(std::uint32_t hwnd,
+                                    WindowRect* out_rect,
+                                    void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct SecondaryWindowHooks {
+    std::int32_t (*destroy_window)(std::uint32_t hwnd, void* user_data) = nullptr;
+    std::int32_t (*adjust_window_rect)(WindowRect* rect,
+                                       std::uint32_t style,
+                                       std::int32_t has_menu,
+                                       void* user_data) = nullptr;
+    std::int32_t (*get_window_rect)(std::uint32_t hwnd,
+                                    WindowRect* out_rect,
+                                    void* user_data) = nullptr;
+    std::uint32_t (*create_window)(std::uint32_t ex_style,
+                                   const char16_t* class_name,
+                                   const char16_t* title,
+                                   std::uint32_t style,
+                                   std::uint32_t x,
+                                   std::uint32_t y,
+                                   std::uint32_t width,
+                                   std::uint32_t height,
+                                   std::uint32_t parent,
+                                   std::uint32_t menu,
+                                   std::uint32_t instance,
+                                   void* param,
+                                   void* user_data) = nullptr;
+    std::int32_t (*set_window_pos)(std::uint32_t hwnd,
+                                   std::uint32_t insert_after,
+                                   std::uint32_t x,
+                                   std::uint32_t y,
+                                   std::uint32_t cx,
+                                   std::uint32_t cy,
+                                   std::uint32_t flags,
+                                   void* user_data) = nullptr;
+    std::int32_t (*show_window)(std::uint32_t hwnd,
+                                std::int32_t cmd_show,
+                                void* user_data) = nullptr;
+    std::int32_t (*set_window_long)(std::uint32_t hwnd,
+                                    std::int32_t index,
+                                    std::uint32_t new_long,
+                                    void* user_data) = nullptr;
+    void (*apply_frame)(WindowState& window, void* user_data) = nullptr;
+    const WindowFrameHooks* frame_hooks = nullptr;
+    void* user_data = nullptr;
+};
+
+struct ScratchBuffer {
+    GraphicsDevice* device = nullptr;     // +0x00
+    ComResource* vertex_buffer = nullptr; // +0x04
+    ComResource* index_buffer = nullptr;  // +0x08
+    std::uint32_t vertex_cursor = 0;      // +0x0c
+    std::uint32_t index_cursor = 0;       // +0x10
+    std::uint32_t vertex_bytes = 0;       // +0x14
+    std::uint32_t index_count = 0;        // +0x18
+};
+
+struct GraphicsReferenceBase;
+
+struct GraphicsReferenceVtable {
+    void* (*destroy)(GraphicsReferenceBase* self, std::uint32_t flags) = nullptr;
+};
+
+struct GraphicsReferenceBase {
+    const GraphicsReferenceVtable* vtable = nullptr;
+    std::uint32_t references = 0;
+    void* user_data = nullptr;
+};
+
+struct GraphicsResourcePrefix {
+    std::uint32_t unknown = 0;
+    // vbtable[1] holds a signed byte offset relative to &virtual_base_offsets,
+    // matching original 32-bit `reinterpret_cast<char*>(resource) + 4 + vbtable[1]`.
+    const std::ptrdiff_t* virtual_base_offsets = nullptr;
+};
+
+struct GraphicsEntry {
+    std::uint32_t ownership = 0;
+    std::uint32_t unknown = 0;
+    GraphicsResourcePrefix* resource = nullptr;
+};
+
+struct GraphicsEntryTable {
+    GraphicsEntry* begin = nullptr;
+    GraphicsEntry* end = nullptr;
+    GraphicsEntry* capacity = nullptr;
+};
+
+struct GraphicsEntryReleaseHooks {
+    bool (*release_entry)(GraphicsEntry& entry, bool force, void* user_data) = nullptr;
+    void (*range_error)(void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// ---------------------------------------------------------------------------
 // Existing Preserved APIs
 // ---------------------------------------------------------------------------
 
@@ -563,17 +810,33 @@ void notify_shader_bindings_slot12(ShaderBindings& bindings);
 void* select_shader_slot(const ShaderSlotTable& table, std::uint32_t index);
 
 // ---------------------------------------------------------------------------
-// Consolidated Device Routines (6)
+// Consolidated Device, Query, Window, Buffer, and GraphicsEntry Routines
 // ---------------------------------------------------------------------------
 
-// Dependency helper from source-197 (VA 0x4a4d20).
+// source-31: query-release (VA 0x4a4d20..0x4a4d73).
+void release_query_slots(
+    ComResource* (&queries)[DeviceResources::kQueryGroupCount]
+                           [DeviceResources::kQueryGroupSize]);
 void release_device_queries(DeviceResources& device);
+
+// source-94: query-create (VA 0x4a4c50..0x4a4d19).
+void create_device_queries(DeviceQueryState& state,
+                           const DeviceQueryHooks& hooks = {});
 
 // source-197: device-destroy (VA 0x4a5c40..0x4a5e76).
 void destroy_device(DeviceResources& device, const DeviceDestroyHooks& hooks = {});
 
+// source-198: presentation-parameters (VA 0x4a33f0..0x4a362e).
+void update_presentation_parameters(PresentationState& state,
+                                    const PresentationHooks& hooks = {});
+
 // source-218: device-defaults (VA 0x4a5e80..0x4a632a).
 void reset_device_defaults(DeviceCachedState& state);
+
+// source-406: minimum-caps (VA 0x4a59e0..0x4a5af9).
+bool check_minimum_caps(DeviceCapsState& state,
+                        std::uint8_t* vertex_shader_warning,
+                        const MinimumCapsHooks& hooks = {});
 
 // source-458: device-clear-texture-cache (VA 0x4add20..0x4add59).
 void clear_device_texture_cache(DeviceTextureCache& state, std::uint32_t unused = 0);
@@ -588,5 +851,34 @@ bool bind_pending_targets(DevicePendingTargets& targets,
 // source-589: device-pending-targets-prepare (VA 0x4a4d80..0x4a4e9d).
 bool prepare_pending_targets(DevicePendingTargets& targets,
                              const PendingTargetsHooks& hooks = {});
+
+// source-46: window-frame (VA 0x48cab0..0x48cb2b).
+void apply_window_frame_offset(WindowState& window,
+                               const WindowFrameHooks& hooks = {});
+
+// source-166: secondary-window (VA 0x48cc70..0x48ce0b).
+void update_secondary_window(WindowState& window,
+                             std::uint32_t width,
+                             std::uint32_t height,
+                             std::uint8_t popup,
+                             const SecondaryWindowHooks& hooks = {});
+
+// source-63: buffer-allocate (VA 0x5429a0..0x542a3a).
+std::int32_t allocate_scratch_buffer(ScratchBuffer& buffer,
+                                     GraphicsDevice* requested_device,
+                                     std::uint8_t dynamic,
+                                     std::uint32_t bytes,
+                                     std::uint32_t count);
+
+// source-298: buffer-release (VA 0x542a40..0x542a9b).
+void release_scratch_buffer(ScratchBuffer& buffer);
+
+// source-294: graphics-entry-release (VA 0x49ca20..0x49caa7).
+bool release_graphics_entry(GraphicsEntry& entry, bool force);
+
+// source-293: graphics-entry-release-all (VA 0x4b2400..0x4b2476).
+void release_all_graphics_entries(GraphicsEntryTable& table,
+                                  std::uint32_t unused = 0,
+                                  const GraphicsEntryReleaseHooks& hooks = {});
 
 } // namespace rr::recovered::render
