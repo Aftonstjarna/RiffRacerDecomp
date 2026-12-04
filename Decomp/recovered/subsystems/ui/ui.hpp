@@ -2,7 +2,8 @@
 // Consolidated Tier-3 behavioral recovery for Riff Racer UI subsystem:
 // anchor coordinates, layout update, sprite frame/handle setters, item focus
 // lookup, item scale propagation, visual/text colour updates, handle assignment,
-// visual handle updates, owned 20-byte record append, and 20-byte record vector growth.
+// visual handle updates, owned 20-byte record append/copy/release/reserve,
+// 20-byte record vector growth, pointer-vector spare growth, and viewport content insertion.
 //
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -63,7 +64,12 @@ inline constexpr std::uint32_t kUiItemStateSkipFocusAndTextVisual = 3u;
 
 inline constexpr std::uint32_t kRecord20Size = 20u;
 inline constexpr std::uint32_t kMaxRecord20Count = 0x0cccccccu;
+inline constexpr std::uint32_t kMaxPointerVectorCount = 0x3fffffffu;
 inline constexpr const char* kVectorTooLongMessage = "vector<T> too long";
+
+inline constexpr std::uint32_t kUiViewportFlagsOffset = 0x180u;
+inline constexpr std::uint32_t kUiViewportContentOffset = 0x1b0u;
+inline constexpr std::uint32_t kUiViewportFlagNotifyService = 0x1000u;
 
 struct AnchorCoordinates {
     float x = 0.0f;
@@ -290,6 +296,56 @@ struct UiRecord20ReserveHooks {
     void* user_data = nullptr;
 };
 
+struct UiOwnedRecordReleaseHooks {
+    DestroyVirtualBaseFn destroy_base = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiOwnedRecordCopyHooks {
+    RetainOwnedObjectFn retain_object = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiSpriteRecordReserveHooks {
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    RetainOwnedObjectFn retain_object = nullptr;
+    DestroyVirtualBaseFn destroy_base = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiContentVector {
+    void** begin = nullptr;
+    void** end = nullptr;
+    void** capacity_end = nullptr;
+};
+
+struct UiContentVectorSpareHooks {
+    Record20LengthErrorFn length_error = nullptr;
+    void (*reallocate)(UiContentVector& vec, std::uint32_t capacity, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiPointerVector32SpareHooks {
+    Record20LengthErrorFn length_error = nullptr;
+    void (*reallocate)(VectorHeader32& vec, std::uint32_t capacity, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiViewport {
+    std::uint32_t flags = 0;      // original +0x180
+    UiContentVector content{};    // original +0x1b0..+0x1bb
+};
+
+struct UiViewportHooks {
+    void (*notify_service)(void* user_data) = nullptr;
+    void (*grow)(UiContentVector& vec, std::uint32_t extra, void* user_data) = nullptr;
+    RetainOwnedObjectFn retain_object = nullptr;
+    DestroyVirtualBaseFn destroy_base = nullptr;
+    void* user_data = nullptr;
+};
+
 /// Computes normalized row-major 3x3 anchor coordinates (0, 0.5, 1) from
 /// item.anchor (+0x38); values > 8 produce (0, 0) (original VA 0x449040).
 AnchorCoordinates* anchor_coordinates(const UiItem& item, AnchorCoordinates* output);
@@ -354,5 +410,48 @@ void append_owned_record(UiOwnedRecords& records,
 void ensure_record20_spare(UiRecord20Vector& vec,
                            std::uint32_t unused_argument,
                            const UiRecord20ReserveHooks& hooks);
+
+/// Traverses half-open [first, last) of owned sprite records, releasing each
+/// non-null object's virtual-base refcount (wrapping 32-bit decrement, invoking
+/// destroy_base(base, 1) on zero) without modifying records (VA 0x44bdd0, source-2079).
+void release_sprite_record_range(UiOwnedRecord* first,
+                                 UiOwnedRecord* last,
+                                 const UiOwnedRecordReleaseHooks& hooks = {});
+
+/// Forward-copies [first, last) of owned sprite records into destination,
+/// retaining each non-null object's virtual-base refcount, preserving the 3
+/// trailing padding bytes, and advancing null destination by one record per
+/// iteration (original VA 0x44be90, source-2080).
+UiOwnedRecord* copy_sprite_record_range(const UiOwnedRecord* first,
+                                        const UiOwnedRecord* last,
+                                        UiOwnedRecord* destination,
+                                        const UiOwnedRecordCopyHooks& hooks = {});
+
+/// Reserves storage for `capacity` owned sprite records, copies & retains
+/// existing entries, releases and deallocates old storage, and replaces vector
+/// pointers. Returns false if nonzero capacity fails allocation (VA 0x44bc30, source-2084).
+bool reserve_sprite_records(UiOwnedRecords& records,
+                            std::uint32_t capacity,
+                            const UiSpriteRecordReserveHooks& hooks = {});
+
+/// Ensures room for at least one pointer slot in a host UiContentVector using
+/// 1.5x geometric growth clamped to kMaxPointerVectorCount (VA 0x4428f0, source-2062).
+void ensure_content_vector_spare(UiContentVector& vec,
+                                 void** unused_argument,
+                                 const UiContentVectorSpareHooks& hooks);
+
+/// Exact 32-bit SAR-by-2 variant of pointer-vector spare capacity growth
+/// matching the PE32 arithmetic at VA 0x4428f0 (source-2062).
+void ensure_pointer_vector32_spare(VectorHeader32& vec,
+                                   std::uint32_t unused_argument,
+                                   const UiPointerVector32SpareHooks& hooks);
+
+/// Inserts `value` into viewport.content: calls notify_service when flag 0x1000
+/// is set, returns on duplicate pointer, retains a temporary strong reference
+/// across growth, appends a retained pointer (including null), and releases the
+/// temporary (original VA 0x457bb0, source-2006).
+void viewport_add_content(UiViewport& viewport,
+                          void* value,
+                          const UiViewportHooks& hooks = {});
 
 } // namespace rr::recovered::ui

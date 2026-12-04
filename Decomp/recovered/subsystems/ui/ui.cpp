@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <new>
 
 namespace rr::recovered::ui {
 namespace {
@@ -476,6 +477,202 @@ void ensure_record20_spare(UiRecord20Vector& vec,
     if (hooks.reserve_records != nullptr) {
         hooks.reserve_records(vec, grown, hooks.user_data);
     }
+}
+
+namespace {
+
+inline void retain_ref_object(void* object, RetainOwnedObjectFn retain_override, void* user_data) {
+    if (object == nullptr) {
+        return;
+    }
+    if (retain_override != nullptr) {
+        retain_override(object, user_data);
+    } else if (VirtualRefBase* const base = resolve_virtual_ref_base(object); base != nullptr) {
+        ++base->ref_count;
+    }
+}
+
+inline void release_ref_object(void* object, DestroyVirtualBaseFn destroy_base, void* user_data) {
+    if (object == nullptr) {
+        return;
+    }
+    VirtualRefBase* const base = resolve_virtual_ref_base(object);
+    if (base != nullptr && --base->ref_count == 0u && destroy_base != nullptr) {
+        destroy_base(base, 1u, user_data);
+    }
+}
+
+inline std::uint32_t sar2_u32(std::uint32_t difference) {
+    return (difference >> 2u) | ((difference & 0x80000000u) != 0u ? 0xc0000000u : 0u);
+}
+
+} // namespace
+
+void release_sprite_record_range(UiOwnedRecord* first,
+                                 UiOwnedRecord* last,
+                                 const UiOwnedRecordReleaseHooks& hooks) {
+    while (first != last) {
+        release_ref_object(first->object, hooks.destroy_base, hooks.user_data);
+        ++first;
+    }
+}
+
+UiOwnedRecord* copy_sprite_record_range(const UiOwnedRecord* first,
+                                        const UiOwnedRecord* last,
+                                        UiOwnedRecord* destination,
+                                        const UiOwnedRecordCopyHooks& hooks) {
+    std::uintptr_t out = reinterpret_cast<std::uintptr_t>(destination);
+    while (first != last) {
+        if (out != 0u) {
+            auto* const dst = reinterpret_cast<UiOwnedRecord*>(out);
+            void* const object = first->object;
+            dst->object = object;
+            retain_ref_object(object, hooks.retain_object, hooks.user_data);
+            dst->word4 = first->word4;
+            dst->word8 = first->word8;
+            dst->word12 = first->word12;
+            dst->flag16 = first->flag16;
+        }
+        ++first;
+        // Integer address step preserves null-destination single-step behavior.
+        out += sizeof(UiOwnedRecord);
+    }
+    return reinterpret_cast<UiOwnedRecord*>(out);
+}
+
+bool reserve_sprite_records(UiOwnedRecords& records,
+                            std::uint32_t capacity,
+                            const UiSpriteRecordReserveHooks& hooks) {
+    UiOwnedRecord* replacement = nullptr;
+    if (capacity != 0u) {
+        if (capacity <= kMaxRecord20Count) {
+            const std::size_t bytes =
+                static_cast<std::size_t>(capacity) * sizeof(UiOwnedRecord);
+            void* raw = (hooks.allocate != nullptr)
+                            ? hooks.allocate(bytes, hooks.user_data)
+                            : ::operator new(bytes, std::nothrow);
+            replacement = static_cast<UiOwnedRecord*>(raw);
+        }
+        if (replacement == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+    }
+
+    const UiOwnedRecordCopyHooks copy_hooks{hooks.retain_object, hooks.user_data};
+    copy_sprite_record_range(records.begin, records.end, replacement, copy_hooks);
+
+    const std::ptrdiff_t count =
+        static_cast<std::ptrdiff_t>(
+            reinterpret_cast<std::uintptr_t>(records.end) -
+            reinterpret_cast<std::uintptr_t>(records.begin)) /
+        static_cast<std::ptrdiff_t>(sizeof(UiOwnedRecord));
+
+    if (records.begin != nullptr) {
+        const UiOwnedRecordReleaseHooks rel_hooks{hooks.destroy_base, hooks.user_data};
+        release_sprite_record_range(records.begin, records.end, rel_hooks);
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(records.begin, hooks.user_data);
+        } else {
+            ::operator delete(records.begin);
+        }
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(replacement);
+    records.begin = replacement;
+    records.capacity_end = reinterpret_cast<UiOwnedRecord*>(
+        base + static_cast<std::size_t>(capacity) * sizeof(UiOwnedRecord));
+    records.end = reinterpret_cast<UiOwnedRecord*>(
+        base + static_cast<std::uintptr_t>(count) * sizeof(UiOwnedRecord));
+    return true;
+}
+
+void ensure_content_vector_spare(UiContentVector& vec,
+                                 void** unused_argument,
+                                 const UiContentVectorSpareHooks& hooks) {
+    (void)unused_argument;
+    const std::uint32_t spare = static_cast<std::uint32_t>(vec.capacity_end - vec.end);
+    if (spare >= 1u) {
+        return;
+    }
+
+    const std::uint32_t size = static_cast<std::uint32_t>(vec.end - vec.begin);
+    if (kMaxPointerVectorCount - size < 1u) {
+        if (hooks.length_error != nullptr) {
+            hooks.length_error(kVectorTooLongMessage, hooks.user_data);
+        }
+        return;
+    }
+
+    const std::uint32_t minimum = size + 1u;
+    const std::uint32_t capacity = static_cast<std::uint32_t>(vec.capacity_end - vec.begin);
+    const std::uint32_t half = capacity >> 1u;
+    std::uint32_t grown = (kMaxPointerVectorCount - half < capacity) ? 0u : (capacity + half);
+    if (grown < minimum) {
+        grown = minimum;
+    }
+    if (hooks.reallocate != nullptr) {
+        hooks.reallocate(vec, grown, hooks.user_data);
+    }
+}
+
+void ensure_pointer_vector32_spare(VectorHeader32& vec,
+                                   std::uint32_t unused_argument,
+                                   const UiPointerVector32SpareHooks& hooks) {
+    (void)unused_argument;
+    if (sar2_u32(vec.capacity_end - vec.end) >= 1u) {
+        return;
+    }
+
+    const std::uint32_t size = sar2_u32(vec.end - vec.begin);
+    if (kMaxPointerVectorCount - size < 1u) {
+        if (hooks.length_error != nullptr) {
+            hooks.length_error(kVectorTooLongMessage, hooks.user_data);
+        }
+        return;
+    }
+
+    const std::uint32_t minimum = size + 1u;
+    const std::uint32_t capacity = sar2_u32(vec.capacity_end - vec.begin);
+    const std::uint32_t half = capacity >> 1u;
+    std::uint32_t grown = (kMaxPointerVectorCount - half < capacity) ? 0u : (capacity + half);
+    if (grown < minimum) {
+        grown = minimum;
+    }
+    if (hooks.reallocate != nullptr) {
+        hooks.reallocate(vec, grown, hooks.user_data);
+    }
+}
+
+void viewport_add_content(UiViewport& viewport,
+                          void* value,
+                          const UiViewportHooks& hooks) {
+    if ((viewport.flags & kUiViewportFlagNotifyService) != 0u &&
+        hooks.notify_service != nullptr) {
+        hooks.notify_service(hooks.user_data);
+    }
+
+    for (void** p = viewport.content.begin; p != viewport.content.end; ++p) {
+        if (*p == value) {
+            return;
+        }
+    }
+
+    // Temporary strong reference survives vector reallocation; slot stores and
+    // retains again, then temporary release drops refcount back by one.
+    retain_ref_object(value, hooks.retain_object, hooks.user_data);
+    if (viewport.content.end == viewport.content.capacity_end && hooks.grow != nullptr) {
+        hooks.grow(viewport.content, 1u, hooks.user_data);
+    }
+    if (viewport.content.end != nullptr) {
+        *viewport.content.end = value;
+        retain_ref_object(value, hooks.retain_object, hooks.user_data);
+    }
+    viewport.content.end = reinterpret_cast<void**>(
+        reinterpret_cast<std::uintptr_t>(viewport.content.end) + sizeof(void*));
+    release_ref_object(value, hooks.destroy_base, hooks.user_data);
 }
 
 } // namespace rr::recovered::ui

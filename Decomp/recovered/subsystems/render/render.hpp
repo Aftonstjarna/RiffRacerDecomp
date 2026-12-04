@@ -10,7 +10,9 @@
 //   Device: source-31, source-94, source-197, source-198, source-218, source-406,
 //           source-458, source-586, source-588, source-589
 //   Window / Buffer / GraphicsEntry: source-46, source-63, source-166,
-//           source-293, source-294, source-298
+//           source-245, source-293, source-294, source-298
+//   Graphics Vector / Record48 / ModelViewer: source-452, source-2043,
+//           source-2160, source-2161, source-2163
 #include "../common/types.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -880,5 +882,164 @@ bool release_graphics_entry(GraphicsEntry& entry, bool force);
 void release_all_graphics_entries(GraphicsEntryTable& table,
                                   std::uint32_t unused = 0,
                                   const GraphicsEntryReleaseHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Consolidated Graphics Vector, Record48, Message Pump, and ModelViewer Types
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kGraphicsSlot16Stride = 16u;
+inline constexpr std::uint32_t kGraphicsSlot16MaxCount = 0x0fffffffu;
+inline constexpr std::uint32_t kGraphicsRecord68Stride = 68u;
+inline constexpr std::uint32_t kGraphicsRecord68MaxCount = 0x03c3c3c3u;
+
+inline constexpr std::uint32_t kModelViewerElapsedOffset = 0x6cu;
+inline constexpr std::uint32_t kModelViewerTransformOffset = 0xb8u;
+inline constexpr std::uint32_t kModelViewerHideDiagnosticsOffset = 0x138u;
+inline constexpr std::uint32_t kViewerRootCameraOffset = 0x1acu;
+inline constexpr std::uint32_t kCameraOutputMatrixOffset = 0x44u;
+inline constexpr std::uint32_t kCameraDirMatrixOffset = 0x18u;
+inline constexpr std::uint32_t kCameraPosMatrixOffset = 0x24u;
+
+// source-452: record48-zero-copy-construct (VA 0x427010..0x42708b, RVA 0x27010).
+struct Record48 {
+    std::uint32_t words[12]{};
+};
+static_assert(sizeof(Record48) == 48, "Record48 size mismatch");
+
+// source-2161: graphics-record68-copy-range (VA 0x49f0c0, RVA 0x9f0c0).
+struct GraphicsRecord68 {
+    std::uint32_t head = 0;
+    std::uint32_t member[12]{};
+    std::uint32_t tail[4]{};
+};
+static_assert(sizeof(GraphicsRecord68) == 68, "GraphicsRecord68 size mismatch");
+
+// source-2163: graphics-pointer-vector-allocate (VAs 0x49c900 & 0x49c980).
+struct GraphicsSlot16Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+struct GraphicsRecord68Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+struct GraphicsVectorHooks {
+    void* (*allocate)(std::uint32_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_allocation_failure)(void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// source-245: message-pump (VA 0x48ce10..0x48ce65, RVA 0x8ce10).
+// Win32 MSG layout including POINT (28 bytes).
+struct WindowMessage {
+    std::uint32_t window = 0;
+    std::uint32_t message = 0;
+    std::uint32_t wparam = 0;
+    std::int32_t lparam = 0;
+    std::uint32_t time = 0;
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+};
+static_assert(sizeof(WindowMessage) == 28, "WindowMessage size mismatch");
+
+struct MessagePumpHooks {
+    std::int32_t (*peek)(WindowMessage* msg,
+                         std::uint32_t hwnd,
+                         std::uint32_t filter_min,
+                         std::uint32_t filter_max,
+                         std::uint32_t remove_msg,
+                         void* user_data) = nullptr;
+    std::int32_t (*translate)(const WindowMessage* msg, void* user_data) = nullptr;
+    std::int32_t (*dispatch)(const WindowMessage* msg, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// source-2043: model-viewer-transform-update (VA 0x43fc60, RVA 0x3fc60).
+struct ModelViewerTransform {
+    void (*update)(ModelViewerTransform* self,
+                   float elapsed,
+                   int arg0,
+                   int arg1,
+                   int arg2,
+                   void* user_data) = nullptr;
+    void* user_data = nullptr;
+    std::uint8_t matrix[48]{};
+};
+
+struct ModelViewerCamera {
+    std::uint8_t matrix[48]{};
+};
+
+struct ModelViewerRoot {
+    ModelViewerCamera* camera = nullptr;
+};
+
+struct ModelViewer {
+    ModelViewerRoot* root = nullptr;
+    float elapsed = 0.0f;
+    ModelViewerTransform transform{};
+    std::uint8_t hide_diagnostics = 0;
+};
+
+struct ModelViewerDebugOutput {
+    void (*print)(ModelViewerDebugOutput* self,
+                  int channel,
+                  int row,
+                  int col,
+                  const char* fmt,
+                  double x,
+                  double y,
+                  double z,
+                  void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct ModelViewerHooks {
+    ModelViewerDebugOutput* (*get_debug_output)(void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// source-452: record48-zero-copy-construct (VA 0x427010..0x42708b).
+// Zeroes all 12 words before three sequential 16-byte snapshots so overlapping
+// source/destination addresses observe the exact zero-then-copy order.
+Record48* construct_record48_zero_copy(Record48& out, const void* source);
+
+// source-2160: graphics-slot16-copy-range (VA 0x49f090, RVA 0x9f090).
+// Forward 16-byte snapshot copy; skips load/store when destination address is 0
+// while still advancing destination by 16 per slot.
+std::uintptr_t copy_graphics_slot16_range(const void* first,
+                                          const void* last,
+                                          void* destination);
+
+// source-2161: graphics-record68-copy-range (VA 0x49f0c0, RVA 0x9f0c0).
+// Forward 68-byte record copy preserving head, zero-then-copy 48-byte member,
+// and four trailing words; skips null destination while advancing by 68.
+GraphicsRecord68* copy_graphics_record68_range(const GraphicsRecord68* begin,
+                                               const GraphicsRecord68* end,
+                                               GraphicsRecord68* destination);
+
+// source-2163: graphics-pointer-vector-allocate (VA 0x49c900, RVA 0x9c900).
+void allocate_graphics_slot16_vector(GraphicsSlot16Vector& vec,
+                                     std::uint32_t count,
+                                     const GraphicsVectorHooks& hooks = {});
+
+// source-2163: graphics-pointer-vector-allocate second entry (VA 0x49c980, RVA 0x9c980).
+void allocate_graphics_record68_vector(GraphicsRecord68Vector& vec,
+                                       std::uint32_t count,
+                                       const GraphicsVectorHooks& hooks = {});
+
+// source-245: message-pump (VA 0x48ce10..0x48ce65, RVA 0x8ce10).
+// Caches peek before first poll, caches dispatch/translate on first nonzero poll,
+// and drains all queued messages (including WM_QUIT) with PM_REMOVE = 1.
+void pump_window_messages(const MessagePumpHooks& hooks);
+
+// source-2043: model-viewer-transform-update (VA 0x43fc60, RVA 0x3fc60).
+void update_model_viewer_transform(ModelViewer& viewer,
+                                   const ModelViewerHooks& hooks = {});
 
 } // namespace rr::recovered::render

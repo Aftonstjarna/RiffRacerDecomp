@@ -846,6 +846,468 @@ void test_ensure_record20_spare() {
     assert(env.length_errors.empty());
 }
 
+// 14. sprite-record-release-range (source-2079)
+void test_release_sprite_record_range() {
+    struct OwnedObj {
+        const std::ptrdiff_t* vbtable = nullptr;
+        std::uint32_t gap[2]{};
+        VirtualRefBase base{};
+        std::uint32_t id = 0;
+    };
+    struct ReleaseEnv {
+        OwnedObj objs[4]{};
+        UiOwnedRecord recs[7]{};
+        std::vector<std::uint32_t> events;
+        bool mutate = false;
+    };
+
+    auto setup = [](ReleaseEnv& env, std::ptrdiff_t* vb, bool mutate) {
+        vb[0] = 0;
+        vb[1] = static_cast<std::ptrdiff_t>(
+            reinterpret_cast<std::uint8_t*>(&env.objs[0].base) -
+            reinterpret_cast<std::uint8_t*>(&env.objs[0]));
+        env.mutate = mutate;
+        for (std::uint32_t i = 0; i < 4u; ++i) {
+            env.objs[i].vbtable = vb;
+            env.objs[i].id = i;
+            env.objs[i].base.ref_count = (i == 0u) ? 1u : (i == 1u ? 2u : (i == 2u ? 0u : 1u));
+        }
+        for (std::uint32_t i = 0; i < 7u; ++i) {
+            env.recs[i].object = nullptr;
+            env.recs[i].word4 = 0x45670000u + i;
+            env.recs[i].word8 = 0x56780000u + i;
+            env.recs[i].word12 = 0x67890000u + i;
+            env.recs[i].flag16 = static_cast<std::uint8_t>(i);
+        }
+        env.recs[0].object = &env.objs[0];
+        env.recs[1].object = &env.objs[1];
+        env.recs[2].object = &env.objs[2];
+        // recs[3].object is null
+        env.recs[4].object = &env.objs[1];
+        env.recs[5].object = &env.objs[3];
+        env.recs[6].object = &env.objs[0];
+    };
+
+    auto on_destroy = [](VirtualRefBase* base, std::uint32_t flags, void* ud) {
+        auto* e = static_cast<ReleaseEnv*>(ud);
+        for (std::uint32_t i = 0; i < 4u; ++i) {
+            if (&e->objs[i].base == base) {
+                e->events.push_back(i);
+                e->events.push_back(flags);
+                e->events.push_back(base->ref_count);
+                if (e->mutate && i == 0u) {
+                    // Mutate later record before the loop reaches index 4!
+                    e->recs[4].object = &e->objs[3];
+                }
+                break;
+            }
+        }
+    };
+
+    // Normal full range [0, 6): obj0 (1->0 destroy), obj1 (2->1->0 destroy), obj2 (0->0xffffffff wrap), obj3 (1->0 destroy).
+    {
+        ReleaseEnv env{};
+        std::ptrdiff_t vb[2]{};
+        setup(env, vb, false);
+        release_sprite_record_range(env.recs, env.recs + 6, UiOwnedRecordReleaseHooks{on_destroy, &env});
+        assert(env.events.size() == 9u);
+        assert(env.events[0] == 0u && env.events[1] == 1u && env.events[2] == 0u);
+        assert(env.events[3] == 1u && env.events[4] == 1u && env.events[5] == 0u);
+        assert(env.events[6] == 3u && env.events[7] == 1u && env.events[8] == 0u);
+        assert(env.objs[2].base.ref_count == 0xffffffffu);
+        // Records remain untouched.
+        assert(env.recs[0].object == &env.objs[0] && env.recs[0].word4 == 0x45670000u);
+    }
+
+    // Callback mutation case: obj0 destroy replaces recs[4] with obj3 -> obj1 stays at 1, obj3 wraps to 0xffffffff on recs[5].
+    {
+        ReleaseEnv env{};
+        std::ptrdiff_t vb[2]{};
+        setup(env, vb, true);
+        release_sprite_record_range(env.recs, env.recs + 6, UiOwnedRecordReleaseHooks{on_destroy, &env});
+        assert(env.events.size() == 6u);
+        assert(env.events[0] == 0u && env.events[3] == 3u);
+        assert(env.objs[1].base.ref_count == 1u);
+        assert(env.objs[3].base.ref_count == 0xffffffffu);
+    }
+
+    // Empty / null range is a no-op.
+    release_sprite_record_range(nullptr, nullptr, UiOwnedRecordReleaseHooks{on_destroy, nullptr});
+}
+
+// 15. sprite-record-copy-range (source-2080)
+void test_copy_sprite_record_range() {
+    struct PosObj {
+        const std::ptrdiff_t* vbtable = nullptr;
+        std::uint32_t pad = 0;
+        VirtualRefBase base{};
+    };
+    struct NegObj {
+        VirtualRefBase base{};
+        const std::ptrdiff_t* vbtable = nullptr;
+    };
+
+    PosObj a{};
+    std::ptrdiff_t vb_pos[2]{
+        0,
+        static_cast<std::ptrdiff_t>(reinterpret_cast<std::uint8_t*>(&a.base) -
+                                    reinterpret_cast<std::uint8_t*>(&a))};
+    a.vbtable = vb_pos;
+    a.base.ref_count = 0xfffffffeu; // two retains wrap to 0!
+
+    NegObj neg{};
+    std::ptrdiff_t vb_neg[2]{
+        0,
+        static_cast<std::ptrdiff_t>(reinterpret_cast<std::uint8_t*>(&neg.base) -
+                                    reinterpret_cast<std::uint8_t*>(&neg.vbtable))};
+    neg.vbtable = vb_neg;
+    neg.base.ref_count = 0xffffffffu; // one retain wraps to 0!
+
+    UiOwnedRecord src[4]{};
+    src[0] = {&a, 0x1111u, 0x2222u, 0x3333u, 0x80u, {1, 2, 3}};
+    src[1] = {nullptr, 0x1112u, 0x2223u, 0x3334u, 0x81u, {4, 5, 6}};
+    src[2] = {&neg.vbtable, 0x1113u, 0x2224u, 0x3335u, 0x82u, {7, 8, 9}};
+    src[3] = {&a, 0x1114u, 0x2225u, 0x3336u, 0x83u, {10, 11, 12}};
+
+    UiOwnedRecord dst[6]{};
+    std::memset(static_cast<void*>(dst), 0xa5, sizeof(dst));
+    UiOwnedRecord* res = copy_sprite_record_range(src, src + 4, dst + 1);
+    assert(res == dst + 5);
+    assert(a.base.ref_count == 0u);
+    assert(neg.base.ref_count == 0u);
+    for (int i = 0; i < 4; ++i) {
+        assert(dst[1 + i].object == src[i].object);
+        assert(dst[1 + i].word4 == src[i].word4);
+        assert(dst[1 + i].word8 == src[i].word8);
+        assert(dst[1 + i].word12 == src[i].word12);
+        assert(dst[1 + i].flag16 == src[i].flag16);
+        assert(dst[1 + i].padding[0] == 0xa5u && dst[1 + i].padding[1] == 0xa5u &&
+               dst[1 + i].padding[2] == 0xa5u);
+    }
+
+    // Empty range & single-element null destination skip.
+    assert(copy_sprite_record_range(nullptr, nullptr, nullptr) == nullptr);
+    assert(copy_sprite_record_range(src, src, dst) == dst);
+    a.base.ref_count = 10u;
+    assert(reinterpret_cast<std::uintptr_t>(copy_sprite_record_range(src, src + 1, nullptr)) ==
+           sizeof(UiOwnedRecord));
+    assert(a.base.ref_count == 10u);
+
+    // Self-copy still acquires one reference per non-null record.
+    neg.base.ref_count = 20u;
+    assert(copy_sprite_record_range(src, src + 4, src) == src + 4);
+    assert(a.base.ref_count == 12u && neg.base.ref_count == 21u);
+}
+
+// 16. sprite-record-reserve-44bc30 (source-2084)
+void test_reserve_sprite_records() {
+    struct Obj {
+        const std::ptrdiff_t* vbtable = nullptr;
+        VirtualRefBase base{};
+        std::uint32_t id = 0;
+    };
+    struct Env {
+        UiOwnedRecord pool[8]{};
+        bool fail_alloc = false;
+        unsigned alloc_calls = 0;
+        std::size_t last_bytes = 0;
+        unsigned free_calls = 0;
+        void* last_freed = nullptr;
+        unsigned bad_alloc_calls = 0;
+        unsigned destroy_calls = 0;
+        std::uint32_t last_destroyed_id = 99u;
+        Obj* objs = nullptr;
+    };
+
+    Obj objs[2]{};
+    std::ptrdiff_t vb[2]{
+        0,
+        static_cast<std::ptrdiff_t>(reinterpret_cast<std::uint8_t*>(&objs[0].base) -
+                                    reinterpret_cast<std::uint8_t*>(&objs[0]))};
+    objs[0].vbtable = vb;
+    objs[0].id = 0u;
+    objs[1].vbtable = vb;
+    objs[1].id = 1u;
+
+    Env env{};
+    env.objs = objs;
+    UiSpriteRecordReserveHooks hooks{};
+    hooks.user_data = &env;
+    hooks.allocate = [](std::size_t bytes, void* ud) -> void* {
+        auto* e = static_cast<Env*>(ud);
+        ++e->alloc_calls;
+        e->last_bytes = bytes;
+        return e->fail_alloc ? nullptr : static_cast<void*>(e->pool);
+    };
+    hooks.deallocate = [](void* ptr, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        ++e->free_calls;
+        e->last_freed = ptr;
+    };
+    hooks.on_bad_alloc = [](void* ud) {
+        ++static_cast<Env*>(ud)->bad_alloc_calls;
+    };
+    hooks.destroy_base = [](VirtualRefBase* base, std::uint32_t flags, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        assert(flags == 1u);
+        ++e->destroy_calls;
+        for (int i = 0; i < 2; ++i) {
+            if (&e->objs[i].base == base) e->last_destroyed_id = e->objs[i].id;
+        }
+    };
+
+    // Normal grow from 3 records -> capacity 5, preserving pool padding bytes and net-0 refcount delta (including wraparound).
+    UiOwnedRecord old_recs[3]{};
+    old_recs[0] = {&objs[0], 1u, 2u, 3u, 0x40u, {1, 1, 1}};
+    old_recs[1] = {nullptr, 4u, 5u, 6u, 0x41u, {2, 2, 2}};
+    old_recs[2] = {&objs[1], 7u, 8u, 9u, 0x42u, {3, 3, 3}};
+    objs[0].base.ref_count = 0xffffffffu; // wraps +1 -> 0, then release old -> 0xffffffffu!
+    objs[1].base.ref_count = 4u;
+    std::memset(static_cast<void*>(env.pool), 0xa5, sizeof(env.pool));
+    UiOwnedRecords vec{old_recs, old_recs + 3, old_recs + 3};
+    assert(reserve_sprite_records(vec, 5u, hooks));
+    assert(env.alloc_calls == 1u && env.last_bytes == 5u * sizeof(UiOwnedRecord));
+    assert(env.free_calls == 1u && env.last_freed == old_recs);
+    assert(env.bad_alloc_calls == 0u && env.destroy_calls == 0u);
+    assert(vec.begin == env.pool && vec.end == env.pool + 3 && vec.capacity_end == env.pool + 5);
+    assert(objs[0].base.ref_count == 0xffffffffu && objs[1].base.ref_count == 4u);
+    assert(env.pool[0].padding[0] == 0xa5u && env.pool[2].word4 == 7u);
+
+    // Reserve capacity 0 with 1 live record whose refcount is 1: skips null copy, releases & destroys old!
+    objs[0].base.ref_count = 1u;
+    UiOwnedRecord single[1] = {{&objs[0], 10u, 20u, 30u, 0x55u, {0, 0, 0}}};
+    UiOwnedRecords vec0{single, single + 1, single + 1};
+    assert(reserve_sprite_records(vec0, 0u, hooks));
+    assert(env.destroy_calls == 1u && env.last_destroyed_id == 0u);
+    assert(objs[0].base.ref_count == 0u);
+    assert(vec0.begin == nullptr && vec0.capacity_end == nullptr);
+    assert(reinterpret_cast<std::uintptr_t>(vec0.end) == sizeof(UiOwnedRecord));
+
+    // Overflow (> kMaxRecord20Count) skips allocate and invokes on_bad_alloc, returning false.
+    const unsigned prev_alloc = env.alloc_calls;
+    assert(!reserve_sprite_records(vec, kMaxRecord20Count + 1u, hooks));
+    assert(env.alloc_calls == prev_alloc && env.bad_alloc_calls == 1u);
+
+    // Allocator returning null invokes on_bad_alloc and returns false.
+    env.fail_alloc = true;
+    assert(!reserve_sprite_records(vec, 2u, hooks));
+    assert(env.bad_alloc_calls == 2u);
+}
+
+// 17. pointer-vector-ensure-spare-4428f0 (source-2062)
+void test_ensure_pointer_vector_spare() {
+    struct HostEnv {
+        std::vector<std::uint32_t> caps;
+        std::vector<std::string> errors;
+    } henv{};
+
+    UiContentVectorSpareHooks hhooks{};
+    hhooks.user_data = &henv;
+    hhooks.length_error = [](const char* msg, void* ud) {
+        static_cast<HostEnv*>(ud)->errors.push_back(msg);
+    };
+    hhooks.reallocate = [](UiContentVector&, std::uint32_t cap, void* ud) {
+        static_cast<HostEnv*>(ud)->caps.push_back(cap);
+    };
+
+    void* storage[32]{};
+    for (unsigned cap = 0; cap <= 24u; ++cap) {
+        for (unsigned count = 0; count <= cap; ++count) {
+            henv.caps.clear();
+            UiContentVector v{
+                cap ? storage : nullptr,
+                cap ? storage + count : nullptr,
+                cap ? storage + cap : nullptr};
+            ensure_content_vector_spare(v, nullptr, hhooks);
+            if (count < cap) {
+                assert(henv.caps.empty());
+            } else {
+                std::uint32_t expected = cap + (cap >> 1u);
+                if (expected < count + 1u) expected = count + 1u;
+                assert(henv.caps.size() == 1u && henv.caps[0] == expected);
+            }
+        }
+    }
+    // Allocated-empty (begin==end==capacity_end != nullptr) still grows to 1.
+    henv.caps.clear();
+    UiContentVector alloc_empty{storage, storage, storage};
+    ensure_content_vector_spare(alloc_empty, nullptr, hhooks);
+    assert(henv.caps.size() == 1u && henv.caps[0] == 1u);
+    assert(henv.errors.empty());
+
+    // Exact 32-bit SAR-by-2 edge cases.
+    struct Env32 {
+        std::vector<std::uint32_t> caps;
+        std::vector<std::string> errors;
+    } env32{};
+    UiPointerVector32SpareHooks hooks32{};
+    hooks32.user_data = &env32;
+    hooks32.length_error = [](const char* msg, void* ud) {
+        static_cast<Env32*>(ud)->errors.push_back(msg);
+    };
+    hooks32.reallocate = [](rr::recovered::VectorHeader32&, std::uint32_t cap, void* ud) {
+        static_cast<Env32*>(ud)->caps.push_back(cap);
+    };
+
+    // Negative spare (-4 bytes -> SAR2 = 0xffffffffu >= 1u) -> no growth.
+    rr::recovered::VectorHeader32 v_neg{0x1000u, 0x1008u, 0x1004u};
+    ensure_pointer_vector32_spare(v_neg, 0u, hooks32);
+    assert(env32.caps.empty() && env32.errors.empty());
+
+    // Sub-slot positive delta (+3 bytes -> SAR2 = 0) -> grows to 1.
+    rr::recovered::VectorHeader32 v_sub{0x1000u, 0x1000u, 0x1003u};
+    ensure_pointer_vector32_spare(v_sub, 0u, hooks32);
+    assert(env32.caps.size() == 1u && env32.caps[0] == 1u);
+
+    // Max positive 32-bit difference: 0x7ffffffcu -> SAR2 = 0x1fffffffu -> 1.5x = 0x2ffffffeu.
+    env32.caps.clear();
+    rr::recovered::VectorHeader32 v_pos_big{0u, 0x7ffffffcu, 0x7ffffffcu};
+    ensure_pointer_vector32_spare(v_pos_big, 0u, hooks32);
+    assert(env32.caps.size() == 1u && env32.caps[0] == 0x2ffffffeu);
+    assert(env32.errors.empty());
+
+    // Host length_error path when size == kMaxPointerVectorCount and spare == 0.
+    henv.caps.clear();
+    henv.errors.clear();
+    auto* const base_ptr = reinterpret_cast<void**>(static_cast<std::uintptr_t>(0x10000u));
+    auto* const max_end = base_ptr + kMaxPointerVectorCount;
+    UiContentVector v_host_max{base_ptr, max_end, max_end};
+    ensure_content_vector_spare(v_host_max, nullptr, hhooks);
+    assert(henv.caps.empty() && henv.errors.size() == 1u &&
+           henv.errors[0] == kVectorTooLongMessage);
+
+    // Negative signed size (end - begin = 0x80000000u -> SAR2 = 0xe0000000u, spare = 0):
+    // kMax(0x3fffffff) - size(0xe0000000) wraps to 0x5fffffff >= 1, half = 0x70000000,
+    // kMax - half < capacity => grown = 0 => clamped to minimum (0xe0000001u)!
+    env32.caps.clear();
+    rr::recovered::VectorHeader32 v_clamp{0x90000000u, 0x10000000u, 0x10000000u};
+    ensure_pointer_vector32_spare(v_clamp, 0u, hooks32);
+    assert(env32.caps.size() == 1u && env32.caps[0] == 0xe0000001u);
+}
+
+// 18. viewport-add-content (source-2006)
+void test_viewport_add_content() {
+    struct Item {
+        const std::ptrdiff_t* vbtable = nullptr;
+        std::uint32_t guard = 0;
+        VirtualRefBase base{};
+    };
+    struct VpEnv {
+        UiViewport* vp = nullptr;
+        Item items[5]{};
+        std::vector<void*> storage;
+        unsigned service_calls = 0;
+        std::size_t service_observed_count = 0;
+        std::uint32_t service_observed_refs = 0;
+        bool service_replaces_first = false;
+        unsigned grow_calls = 0;
+        std::uint32_t grow_observed_item0_refs = 0;
+        unsigned destroy_calls = 0;
+    };
+
+    std::ptrdiff_t vb[2]{};
+    auto setup_env = [&](VpEnv& env, UiViewport& vp, std::uint32_t flags, std::uint32_t item0_refs) {
+        vb[0] = 0;
+        vb[1] = static_cast<std::ptrdiff_t>(
+            reinterpret_cast<std::uint8_t*>(&env.items[0].base) -
+            reinterpret_cast<std::uint8_t*>(&env.items[0]));
+        env.vp = &vp;
+        for (int i = 0; i < 5; ++i) {
+            env.items[i].vbtable = vb;
+            env.items[i].guard = 0xabc00000u + static_cast<std::uint32_t>(i);
+            env.items[i].base.ref_count = (i == 0) ? item0_refs : (10u + static_cast<std::uint32_t>(i));
+        }
+        vp.flags = flags;
+        vp.content = {};
+    };
+
+    UiViewportHooks hooks{};
+    hooks.notify_service = [](void* ud) {
+        auto* e = static_cast<VpEnv*>(ud);
+        ++e->service_calls;
+        e->service_observed_count = static_cast<std::size_t>(e->vp->content.end - e->vp->content.begin);
+        e->service_observed_refs = e->items[0].base.ref_count;
+        if (e->service_replaces_first && e->vp->content.begin != e->vp->content.end) {
+            e->vp->content.begin[0] = &e->items[4];
+        }
+    };
+    hooks.grow = [](UiContentVector& vec, std::uint32_t extra, void* ud) {
+        auto* e = static_cast<VpEnv*>(ud);
+        assert(extra == 1u);
+        ++e->grow_calls;
+        e->grow_observed_item0_refs = e->items[0].base.ref_count;
+        const std::size_t count = static_cast<std::size_t>(vec.end - vec.begin);
+        const std::size_t cap = static_cast<std::size_t>(vec.capacity_end - vec.begin);
+        std::size_t next_cap = cap + cap / 2u;
+        if (next_cap < count + extra) next_cap = count + extra;
+        std::vector<void*> next(next_cap, nullptr);
+        for (std::size_t i = 0; i < count; ++i) next[i] = vec.begin[i];
+        e->storage = std::move(next);
+        vec.begin = e->storage.data();
+        vec.end = e->storage.data() + count;
+        vec.capacity_end = e->storage.data() + e->storage.size();
+    };
+    hooks.destroy_base = [](VirtualRefBase*, std::uint32_t flags, void* ud) {
+        assert(flags == 1u);
+        ++static_cast<VpEnv*>(ud)->destroy_calls;
+    };
+
+    // Insert item0 (grows from empty, temporary strong ref == 11 during grow, final ref == 11).
+    {
+        VpEnv env{};
+        UiViewport vp{};
+        setup_env(env, vp, 0x4000u, 10u);
+        hooks.user_data = &env;
+
+        viewport_add_content(vp, &env.items[0], hooks);
+        assert(env.service_calls == 0u);
+        assert(env.grow_calls == 1u && env.grow_observed_item0_refs == 11u);
+        assert(vp.content.end - vp.content.begin == 1);
+        assert(vp.content.begin[0] == &env.items[0]);
+        assert(env.items[0].base.ref_count == 11u);
+
+        // Duplicate insert is a no-op.
+        viewport_add_content(vp, &env.items[0], hooks);
+        assert(vp.content.end - vp.content.begin == 1 && env.items[0].base.ref_count == 11u);
+
+        // Null pointer can be inserted once; second null is treated as duplicate!
+        viewport_add_content(vp, nullptr, hooks);
+        assert(vp.content.end - vp.content.begin == 2 && vp.content.begin[1] == nullptr);
+        viewport_add_content(vp, nullptr, hooks);
+        assert(vp.content.end - vp.content.begin == 2);
+    }
+
+    // Flag 0x1000 notifies service BEFORE duplicate check: replacing entry[0] with item4 suppresses adding item4!
+    {
+        VpEnv env{};
+        UiViewport vp{};
+        setup_env(env, vp, kUiViewportFlagNotifyService, 10u);
+        env.storage = {&env.items[0], nullptr, nullptr};
+        vp.content = {env.storage.data(), env.storage.data() + 1, env.storage.data() + 3};
+        env.service_replaces_first = true;
+        hooks.user_data = &env;
+
+        viewport_add_content(vp, &env.items[4], hooks);
+        assert(env.service_calls == 1u && env.service_observed_count == 1u &&
+               env.service_observed_refs == 10u);
+        assert(vp.content.end - vp.content.begin == 1);
+        assert(env.items[4].base.ref_count == 14u); // duplicate suppressed after service mutation
+    }
+
+    // Wraparound refcount 0xffffffffu: temp retain->0, slot retain->1, temp release->0 triggers destroy_base!
+    {
+        VpEnv env{};
+        UiViewport vp{};
+        setup_env(env, vp, 0u, 0xffffffffu);
+        hooks.user_data = &env;
+
+        viewport_add_content(vp, &env.items[0], hooks);
+        assert(env.destroy_calls == 1u);
+        assert(env.items[0].base.ref_count == 0u);
+        assert(vp.content.end - vp.content.begin == 1 && vp.content.begin[0] == &env.items[0]);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -861,6 +1323,11 @@ int main() {
     test_set_sprite_handle_13c();
     test_append_owned_record();
     test_ensure_record20_spare();
-    std::printf("PASS: test-ui\n");
+    test_release_sprite_record_range();
+    test_copy_sprite_record_range();
+    test_reserve_sprite_records();
+    test_ensure_pointer_vector_spare();
+    test_viewport_add_content();
+    std::printf("PASS: test-ui (18 routines)\n");
     return 0;
 }

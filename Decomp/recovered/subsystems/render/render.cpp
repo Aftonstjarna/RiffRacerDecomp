@@ -1,5 +1,8 @@
 #include "render.hpp"
 
+#include <cstring>
+#include <new>
+
 namespace rr::recovered::render {
 namespace {
 
@@ -1305,6 +1308,234 @@ void release_all_graphics_entries(GraphicsEntryTable& table,
             hooks.release_entry(entry, true, hooks.user_data);
         } else {
             release_graphics_entry(entry, true);
+        }
+    }
+}
+
+namespace {
+
+inline void volatile_copy_word4(std::uint8_t* dst, const std::uint8_t* src) {
+    std::uint8_t tmp[4];
+    for (unsigned i = 0; i != 4u; ++i) {
+        tmp[i] = static_cast<const volatile std::uint8_t*>(src)[i];
+    }
+    for (unsigned i = 0; i != 4u; ++i) {
+        static_cast<volatile std::uint8_t*>(dst)[i] = tmp[i];
+    }
+}
+
+inline void volatile_copy_block16(std::uint8_t* dst, const std::uint8_t* src) {
+    std::uint8_t tmp[16];
+    for (unsigned i = 0; i != 16u; ++i) {
+        tmp[i] = static_cast<const volatile std::uint8_t*>(src)[i];
+    }
+    for (unsigned i = 0; i != 16u; ++i) {
+        static_cast<volatile std::uint8_t*>(dst)[i] = tmp[i];
+    }
+}
+
+inline void zero_then_copy_48(std::uint8_t* dst, const std::uint8_t* src) {
+    // Do not eliminate zeroing: src may overlap or coincide with dst.
+    for (unsigned i = 0; i != 48u; ++i) {
+        static_cast<volatile std::uint8_t*>(dst)[i] = 0u;
+    }
+    for (unsigned offset = 0; offset != 48u; offset += 16u) {
+        volatile_copy_block16(dst + offset, src + offset);
+    }
+}
+
+std::uint8_t* allocate_graphics_vector_storage(std::uint32_t count,
+                                               std::uint32_t stride,
+                                               std::uint32_t max_count,
+                                               const GraphicsVectorHooks& hooks) {
+    std::uint8_t* result = nullptr;
+    if (count != 0u) {
+        if (count <= max_count) {
+            const std::uint32_t bytes = count * stride;
+            void* raw = (hooks.allocate != nullptr)
+                            ? hooks.allocate(bytes, hooks.user_data)
+                            : ::operator new(static_cast<std::size_t>(bytes), std::nothrow);
+            result = static_cast<std::uint8_t*>(raw);
+        }
+        if (result == nullptr && hooks.on_allocation_failure != nullptr) {
+            hooks.on_allocation_failure(hooks.user_data);
+        }
+    }
+    return result;
+}
+
+void deallocate_graphics_vector_storage(void* ptr, const GraphicsVectorHooks& hooks) {
+    if (hooks.deallocate != nullptr) {
+        hooks.deallocate(ptr, hooks.user_data);
+    } else {
+        ::operator delete(ptr);
+    }
+}
+
+} // namespace
+
+Record48* construct_record48_zero_copy(Record48& out, const void* source) {
+    zero_then_copy_48(reinterpret_cast<std::uint8_t*>(out.words),
+                      static_cast<const std::uint8_t*>(source));
+    return &out;
+}
+
+std::uintptr_t copy_graphics_slot16_range(const void* first,
+                                          const void* last,
+                                          void* destination) {
+    std::uintptr_t src = reinterpret_cast<std::uintptr_t>(first);
+    const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(last);
+    std::uintptr_t dst = reinterpret_cast<std::uintptr_t>(destination);
+    while (src != end) {
+        if (dst != 0u) {
+            volatile_copy_block16(reinterpret_cast<std::uint8_t*>(dst),
+                                  reinterpret_cast<const std::uint8_t*>(src));
+        }
+        src += kGraphicsSlot16Stride;
+        dst += kGraphicsSlot16Stride;
+    }
+    return dst;
+}
+
+GraphicsRecord68* copy_graphics_record68_range(const GraphicsRecord68* begin,
+                                               const GraphicsRecord68* end,
+                                               GraphicsRecord68* destination) {
+    std::uintptr_t src = reinterpret_cast<std::uintptr_t>(begin);
+    const std::uintptr_t limit = reinterpret_cast<std::uintptr_t>(end);
+    std::uintptr_t dst = reinterpret_cast<std::uintptr_t>(destination);
+    while (src != limit) {
+        if (dst != 0u) {
+            auto* const dst_bytes = reinterpret_cast<std::uint8_t*>(dst);
+            const auto* const src_bytes = reinterpret_cast<const std::uint8_t*>(src);
+            volatile_copy_word4(dst_bytes, src_bytes);
+            zero_then_copy_48(dst_bytes + 4u, src_bytes + 4u);
+            for (unsigned offset = 52u; offset != 68u; offset += 4u) {
+                volatile_copy_word4(dst_bytes + offset, src_bytes + offset);
+            }
+        }
+        src += kGraphicsRecord68Stride;
+        dst += kGraphicsRecord68Stride;
+    }
+    return reinterpret_cast<GraphicsRecord68*>(dst);
+}
+
+void allocate_graphics_slot16_vector(GraphicsSlot16Vector& vec,
+                                     std::uint32_t count,
+                                     const GraphicsVectorHooks& hooks) {
+    std::uint8_t* const storage = allocate_graphics_vector_storage(
+        count, kGraphicsSlot16Stride, kGraphicsSlot16MaxCount, hooks);
+    copy_graphics_slot16_range(vec.begin, vec.end, storage);
+
+    const std::uintptr_t old_begin = reinterpret_cast<std::uintptr_t>(vec.begin);
+    const std::uint32_t old_bytes =
+        static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(vec.end) - old_begin);
+    if (vec.begin != nullptr) {
+        deallocate_graphics_vector_storage(vec.begin, hooks);
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(storage);
+    vec.end = reinterpret_cast<std::uint8_t*>(base + (old_bytes & 0xfffffff0u));
+    vec.capacity_end =
+        reinterpret_cast<std::uint8_t*>(base + static_cast<std::uint32_t>(count * kGraphicsSlot16Stride));
+    vec.begin = storage;
+}
+
+void allocate_graphics_record68_vector(GraphicsRecord68Vector& vec,
+                                       std::uint32_t count,
+                                       const GraphicsVectorHooks& hooks) {
+    std::uint8_t* const storage = allocate_graphics_vector_storage(
+        count, kGraphicsRecord68Stride, kGraphicsRecord68MaxCount, hooks);
+    copy_graphics_record68_range(reinterpret_cast<const GraphicsRecord68*>(vec.begin),
+                                 reinterpret_cast<const GraphicsRecord68*>(vec.end),
+                                 reinterpret_cast<GraphicsRecord68*>(storage));
+
+    const std::uintptr_t old_begin = reinterpret_cast<std::uintptr_t>(vec.begin);
+    const std::uint32_t difference =
+        static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(vec.end) - old_begin);
+    // Original x86 treats the difference as signed and truncates toward zero.
+    const bool negative = (difference & 0x80000000u) != 0u;
+    const std::uint32_t magnitude = negative ? (0u - difference) : difference;
+    const std::uint32_t quotient = magnitude / kGraphicsRecord68Stride;
+    const std::uint32_t used = negative ? (0u - quotient) : quotient;
+
+    if (vec.begin != nullptr) {
+        deallocate_graphics_vector_storage(vec.begin, hooks);
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(storage);
+    vec.begin = storage;
+    vec.capacity_end =
+        reinterpret_cast<std::uint8_t*>(base + static_cast<std::uint32_t>(count * kGraphicsRecord68Stride));
+    vec.end = reinterpret_cast<std::uint8_t*>(base + static_cast<std::uint32_t>(used * kGraphicsRecord68Stride));
+}
+
+void pump_window_messages(const MessagePumpHooks& hooks) {
+    auto* const peek = hooks.peek;
+    if (peek == nullptr) {
+        return;
+    }
+
+    WindowMessage message{};
+    if (peek(&message, 0u, 0u, 0u, 1u, hooks.user_data) != 0) {
+        // Original caches DispatchMessageA and TranslateMessage after the first
+        // nonzero PeekMessageA poll.
+        auto* const dispatch = hooks.dispatch;
+        auto* const translate = hooks.translate;
+        do {
+            if (translate != nullptr) {
+                translate(&message, hooks.user_data);
+            }
+            if (dispatch != nullptr) {
+                dispatch(&message, hooks.user_data);
+            }
+        } while (peek(&message, 0u, 0u, 0u, 1u, hooks.user_data) != 0);
+    }
+}
+
+void update_model_viewer_transform(ModelViewer& viewer, const ModelViewerHooks& hooks) {
+    ModelViewerCamera* const camera = (viewer.root != nullptr) ? viewer.root->camera : nullptr;
+    if (viewer.transform.update != nullptr) {
+        viewer.transform.update(
+            &viewer.transform, viewer.elapsed, 1, 0, 0, viewer.transform.user_data);
+    }
+
+    if (camera != nullptr) {
+        for (unsigned block = 0u; block < 3u; ++block) {
+            volatile_copy_block16(camera->matrix + block * 16u,
+                                  viewer.transform.matrix + block * 16u);
+        }
+    }
+
+    if (viewer.hide_diagnostics == 0u && camera != nullptr && hooks.get_debug_output != nullptr) {
+        float pos[3]{};
+        std::memcpy(pos, camera->matrix + kCameraPosMatrixOffset, sizeof(pos));
+        ModelViewerDebugOutput* output = hooks.get_debug_output(hooks.user_data);
+        if (output != nullptr && output->print != nullptr) {
+            output->print(output,
+                          2,
+                          9,
+                          10,
+                          "Cam Pos: %.2f %.2f %.2f",
+                          static_cast<double>(pos[0]),
+                          static_cast<double>(pos[1]),
+                          static_cast<double>(pos[2]),
+                          output->user_data);
+        }
+
+        // First print may mutate both camera->matrix and the debug output object.
+        float dir[3]{};
+        std::memcpy(dir, camera->matrix + kCameraDirMatrixOffset, sizeof(dir));
+        output = hooks.get_debug_output(hooks.user_data);
+        if (output != nullptr && output->print != nullptr) {
+            output->print(output,
+                          2,
+                          10,
+                          10,
+                          "Cam Dir: %.2f %.2f %.2f",
+                          static_cast<double>(dir[0]),
+                          static_cast<double>(dir[1]),
+                          static_cast<double>(dir[2]),
+                          output->user_data);
         }
     }
 }

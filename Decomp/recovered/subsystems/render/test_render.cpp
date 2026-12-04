@@ -2283,6 +2283,503 @@ int main() {
         }
     }
 
-    std::cout << "PASS: subsystems/render all 32 shader, device, window, buffer, query, and graphics-entry suites\n";
+    // 33. source-452: construct_record48_zero_copy (overlap, self-alias, unaligned input)
+    {
+        auto run_model = [](std::uint8_t* buf, unsigned dst, unsigned src) {
+            for (unsigned i = 0; i < 48u; ++i) {
+                buf[dst + i] = 0u;
+            }
+            for (unsigned block = 0; block < 48u; block += 16u) {
+                std::uint8_t tmp[16];
+                std::memcpy(tmp, buf + src + block, 16u);
+                std::memcpy(buf + dst + block, tmp, 16u);
+            }
+        };
+
+        unsigned cases = 0;
+        for (unsigned pattern = 0; pattern < 4u; ++pattern) {
+            for (unsigned dst = 96u; dst <= 108u; dst += 4u) {
+                for (unsigned src = 16u; src <= 192u; ++src) {
+                    alignas(16) std::uint8_t actual[256];
+                    std::uint8_t expected[256];
+                    for (unsigned i = 0; i < 256u; ++i) {
+                        unsigned v = (i * 73u + pattern * 29u) ^ (i >> (pattern % 5u));
+                        if (pattern == 0u) v = 0u;
+                        if (pattern == 1u) v = 255u;
+                        actual[i] = expected[i] = static_cast<std::uint8_t>(v);
+                    }
+                    run_model(expected, dst, src);
+                    auto* target = reinterpret_cast<Record48*>(actual + dst);
+                    Record48* res = construct_record48_zero_copy(*target, actual + src);
+                    assert(res == target);
+                    assert(std::memcmp(actual, expected, sizeof(actual)) == 0);
+                    ++cases;
+                }
+            }
+        }
+        assert(cases == 4u * 4u * 177u);
+    }
+
+    // 34. source-2160: copy_graphics_slot16_range (disjoint, overlap, null dst skip)
+    {
+        auto fill_buf = [](std::uint8_t* p, std::size_t n, unsigned seed) {
+            for (std::size_t i = 0; i < n; ++i) {
+                p[i] = static_cast<std::uint8_t>(i * 37u + seed);
+            }
+        };
+        auto model_slot16 = [](std::uint8_t* buf, unsigned src, unsigned count, unsigned dst) {
+            for (unsigned c = 0; c < count; ++c) {
+                std::uint8_t tmp[16];
+                std::memcpy(tmp, buf + src + c * 16u, 16u);
+                std::memcpy(buf + dst + c * 16u, tmp, 16u);
+            }
+        };
+
+        std::uint8_t src_buf[128], dst_buf[256], exp_buf[256];
+        for (unsigned n = 0; n <= 7u; ++n) {
+            fill_buf(src_buf, sizeof(src_buf), 19u);
+            fill_buf(dst_buf, sizeof(dst_buf), 73u);
+            fill_buf(exp_buf, sizeof(exp_buf), 73u);
+            std::uintptr_t end_addr =
+                copy_graphics_slot16_range(src_buf + 3, src_buf + 3 + n * 16u, dst_buf + 5);
+            assert(end_addr == reinterpret_cast<std::uintptr_t>(dst_buf + 5 + n * 16u));
+            std::memcpy(exp_buf + 5, src_buf + 3, n * 16u);
+            assert(std::memcmp(dst_buf, exp_buf, sizeof(dst_buf)) == 0);
+
+            for (unsigned delta = 0; delta <= 25u; ++delta) {
+                fill_buf(dst_buf, sizeof(dst_buf), 41u);
+                fill_buf(exp_buf, sizeof(exp_buf), 41u);
+                model_slot16(exp_buf, 48u, n, 48u + delta);
+                std::uintptr_t r1 = copy_graphics_slot16_range(
+                    dst_buf + 48u, dst_buf + 48u + n * 16u, dst_buf + 48u + delta);
+                assert(r1 == reinterpret_cast<std::uintptr_t>(dst_buf + 48u + delta + n * 16u));
+                assert(std::memcmp(dst_buf, exp_buf, sizeof(dst_buf)) == 0);
+
+                if (delta > 0u) {
+                    fill_buf(dst_buf, sizeof(dst_buf), 41u);
+                    fill_buf(exp_buf, sizeof(exp_buf), 41u);
+                    model_slot16(exp_buf, 48u, n, 48u - delta);
+                    std::uintptr_t r2 = copy_graphics_slot16_range(
+                        dst_buf + 48u, dst_buf + 48u + n * 16u, dst_buf + 48u - delta);
+                    assert(r2 == reinterpret_cast<std::uintptr_t>(dst_buf + 48u - delta + n * 16u));
+                    assert(std::memcmp(dst_buf, exp_buf, sizeof(dst_buf)) == 0);
+                }
+            }
+        }
+        // Empty and null destination single-step skip (must not dereference source).
+        assert(copy_graphics_slot16_range(nullptr, nullptr, nullptr) == 0u);
+        const void* unmapped = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x1000u));
+        const void* unmapped_end = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x1010u));
+        assert(copy_graphics_slot16_range(unmapped, unmapped_end, nullptr) == 16u);
+    }
+
+    // 35. source-2161: copy_graphics_record68_range (zero-then-copy member, overlap, null skip)
+    {
+        auto model_rec68 = [](std::uint8_t* buf, unsigned src, unsigned count, unsigned dst) {
+            for (unsigned c = 0; c < count; ++c) {
+                unsigned s = src + c * 68u;
+                unsigned d = dst + c * 68u;
+                std::uint8_t w[4];
+                std::memcpy(w, buf + s, 4u);
+                std::memcpy(buf + d, w, 4u);
+                std::memset(buf + d + 4u, 0, 48u);
+                for (unsigned blk = 0; blk < 48u; blk += 16u) {
+                    std::uint8_t tmp[16];
+                    std::memcpy(tmp, buf + s + 4u + blk, 16u);
+                    std::memcpy(buf + d + 4u + blk, tmp, 16u);
+                }
+                for (unsigned off = 52u; off < 68u; off += 4u) {
+                    std::memcpy(w, buf + s + off, 4u);
+                    std::memcpy(buf + d + off, w, 4u);
+                }
+            }
+        };
+
+        alignas(16) std::uint8_t actual[768], expected[768];
+        for (unsigned count = 0; count < 4u; ++count) {
+            for (unsigned dst = 16u; dst <= 480u; dst += 4u) {
+                for (unsigned i = 0; i < sizeof(actual); ++i) {
+                    actual[i] = expected[i] = static_cast<std::uint8_t>((i * 73u + count * 31u) ^ (i >> 2u));
+                }
+                model_rec68(expected, 256u, count, dst);
+                auto* a = reinterpret_cast<GraphicsRecord68*>(actual + 256u);
+                auto* d = reinterpret_cast<GraphicsRecord68*>(actual + dst);
+                GraphicsRecord68* r = copy_graphics_record68_range(a, a + count, d);
+                assert(r == d + count);
+                assert(std::memcmp(actual, expected, sizeof(actual)) == 0);
+            }
+        }
+        // Single-element null destination skips without dereference and advances by 68.
+        auto* a = reinterpret_cast<GraphicsRecord68*>(actual + 256u);
+        assert(reinterpret_cast<std::uintptr_t>(copy_graphics_record68_range(a, a + 1, nullptr)) == 68u);
+        assert(copy_graphics_record68_range(a, a, nullptr) == nullptr);
+    }
+
+    // 36. source-2163: allocate_graphics_slot16_vector & allocate_graphics_record68_vector
+    {
+        struct VecAllocEnv {
+            std::uint8_t arena[2048]{};
+            std::uint8_t* next_alloc = nullptr;
+            unsigned calls_new = 0;
+            unsigned calls_delete = 0;
+            unsigned calls_fail = 0;
+            std::uint32_t last_bytes = 0;
+            void* last_deleted = nullptr;
+        } env{};
+
+        GraphicsVectorHooks hooks{};
+        hooks.user_data = &env;
+        hooks.allocate = [](std::uint32_t bytes, void* ud) -> void* {
+            auto* e = static_cast<VecAllocEnv*>(ud);
+            ++e->calls_new;
+            e->last_bytes = bytes;
+            return e->next_alloc;
+        };
+        hooks.deallocate = [](void* ptr, void* ud) {
+            auto* e = static_cast<VecAllocEnv*>(ud);
+            ++e->calls_delete;
+            e->last_deleted = ptr;
+        };
+        hooks.on_allocation_failure = [](void* ud) {
+            ++static_cast<VecAllocEnv*>(ud)->calls_fail;
+        };
+
+        auto reset_env = [&]() {
+            env.calls_new = env.calls_delete = env.calls_fail = 0;
+            env.last_bytes = 0;
+            env.last_deleted = nullptr;
+            for (std::size_t i = 0; i < sizeof(env.arena); ++i) {
+                env.arena[i] = static_cast<std::uint8_t>((i * 37u + 91u) ^ (i >> 3u));
+            }
+        };
+
+        // 16-byte vector normal reallocation + byte-overlap + overflow/failure/zero cases.
+        reset_env();
+        env.next_alloc = env.arena + 1100u;
+        GraphicsSlot16Vector v16{env.arena + 256u, env.arena + 256u + 3u * 16u, env.arena + 256u + 900u};
+        std::uint8_t orig_slots[48];
+        std::memcpy(orig_slots, v16.begin, 48u);
+        allocate_graphics_slot16_vector(v16, 5u, hooks);
+        assert(env.calls_new == 1u && env.last_bytes == 80u);
+        assert(env.calls_delete == 1u && env.last_deleted == env.arena + 256u);
+        assert(env.calls_fail == 0u);
+        assert(v16.begin == env.arena + 1100u);
+        assert(v16.end == env.arena + 1100u + 48u);
+        assert(v16.capacity_end == env.arena + 1100u + 80u);
+        assert(std::memcmp(v16.begin, orig_slots, 48u) == 0);
+
+        // Overflow count (> 0x0fffffffu) skips allocate and invokes on_allocation_failure.
+        reset_env();
+        env.next_alloc = nullptr;
+        GraphicsSlot16Vector v16_ovf{};
+        allocate_graphics_slot16_vector(v16_ovf, 0x10000000u, hooks);
+        assert(env.calls_new == 0u && env.calls_fail == 1u && env.calls_delete == 0u);
+        assert(v16_ovf.begin == nullptr && v16_ovf.end == nullptr && v16_ovf.capacity_end == nullptr);
+
+        // Max valid count (0x0fffffffu) calls allocate with 0xfffffff0u bytes.
+        reset_env();
+        env.next_alloc = env.arena + 1100u;
+        GraphicsSlot16Vector v16_max{};
+        allocate_graphics_slot16_vector(v16_max, 0x0fffffffu, hooks);
+        assert(env.calls_new == 1u && env.last_bytes == 0xfffffff0u && env.calls_fail == 0u);
+
+        // Count == 0 with existing single slot deletes old, skips copy, sets begin=null, end=16.
+        reset_env();
+        env.next_alloc = nullptr;
+        GraphicsSlot16Vector v16_zero{env.arena + 256u, env.arena + 256u + 16u, env.arena + 256u + 64u};
+        allocate_graphics_slot16_vector(v16_zero, 0u, hooks);
+        assert(env.calls_new == 0u && env.calls_fail == 0u && env.calls_delete == 1u);
+        assert(v16_zero.begin == nullptr && v16_zero.capacity_end == nullptr);
+        assert(reinterpret_cast<std::uintptr_t>(v16_zero.end) == 16u);
+
+        // 68-byte record vector normal allocation + overlap + overflow + zero count.
+        reset_env();
+        env.next_alloc = env.arena + 1100u;
+        GraphicsRecord68Vector v68{env.arena + 256u, env.arena + 256u + 2u * 68u, env.arena + 256u + 900u};
+        std::uint8_t orig_recs[136];
+        std::memcpy(orig_recs, v68.begin, 136u);
+        allocate_graphics_record68_vector(v68, 4u, hooks);
+        assert(env.calls_new == 1u && env.last_bytes == 272u);
+        assert(env.calls_delete == 1u && env.last_deleted == env.arena + 256u);
+        assert(env.calls_fail == 0u);
+        assert(v68.begin == env.arena + 1100u);
+        assert(v68.end == env.arena + 1100u + 136u);
+        assert(v68.capacity_end == env.arena + 1100u + 272u);
+        assert(std::memcmp(v68.begin, orig_recs, 136u) == 0);
+
+        // Overflow count (> 0x03c3c3c3u) skips allocate and invokes on_allocation_failure.
+        reset_env();
+        env.next_alloc = nullptr;
+        GraphicsRecord68Vector v68_ovf{};
+        allocate_graphics_record68_vector(v68_ovf, 0x03c3c3c4u, hooks);
+        assert(env.calls_new == 0u && env.calls_fail == 1u && env.calls_delete == 0u);
+
+        // Self-overlap relocation (dst == src) zeroes each 48-byte member then copies zeroed bytes.
+        reset_env();
+        env.next_alloc = env.arena + 512u;
+        GraphicsRecord68Vector v68_self{env.arena + 512u, env.arena + 512u + 68u, env.arena + 512u + 68u};
+        std::uint8_t head_bytes[4], tail_bytes[16];
+        std::memcpy(head_bytes, env.arena + 512u, 4u);
+        std::memcpy(tail_bytes, env.arena + 512u + 52u, 16u);
+        allocate_graphics_record68_vector(v68_self, 1u, hooks);
+        assert(std::memcmp(env.arena + 512u, head_bytes, 4u) == 0);
+        for (unsigned i = 4u; i < 52u; ++i) {
+            assert(env.arena[512u + i] == 0u);
+        }
+        assert(std::memcmp(env.arena + 512u + 52u, tail_bytes, 16u) == 0);
+    }
+
+    // 37. source-245: pump_window_messages (counts, WM_QUIT, mutation, IAT caching)
+    {
+        struct PumpEnv {
+            MessagePumpHooks* hooks = nullptr;
+            unsigned count = 0;
+            unsigned polls = 0;
+            unsigned handled = 0;
+            unsigned phase = 0;
+            bool mutate = false;
+            WindowMessage* active = nullptr;
+            std::vector<std::uint32_t> trace;
+        };
+
+        auto tr1 = [](const WindowMessage* m, void* ud) -> std::int32_t {
+            auto* e = static_cast<PumpEnv*>(ud);
+            assert(e->phase == 1u && m == e->active);
+            e->phase = 2u;
+            e->trace.push_back(2u);
+            e->trace.push_back(m->message);
+            e->trace.push_back(m->wparam);
+            const_cast<WindowMessage*>(m)->wparam ^= 0xffffffffu;
+            return 0;
+        };
+        auto disp1 = [](const WindowMessage* m, void* ud) -> std::int32_t {
+            auto* e = static_cast<PumpEnv*>(ud);
+            assert(e->phase == 2u && m == e->active);
+            e->phase = 0u;
+            e->trace.push_back(4u);
+            e->trace.push_back(m->message);
+            e->trace.push_back(m->wparam);
+            ++e->handled;
+            return -123;
+        };
+
+        const unsigned counts[] = {0u, 1u, 2u, 17u};
+        for (unsigned c : counts) {
+            for (int mut = 0; mut < 2; ++mut) {
+                PumpEnv env{};
+                env.count = c;
+                env.mutate = (mut != 0);
+                MessagePumpHooks hooks{};
+                env.hooks = &hooks;
+                hooks.user_data = &env;
+                hooks.translate = tr1;
+                hooks.dispatch = disp1;
+                hooks.peek = [](WindowMessage* m, std::uint32_t hwnd, std::uint32_t fmin,
+                                std::uint32_t fmax, std::uint32_t rm, void* ud) -> std::int32_t {
+                    auto* e = static_cast<PumpEnv*>(ud);
+                    assert(hwnd == 0u && fmin == 0u && fmax == 0u && rm == 1u);
+                    assert(e->phase == 0u);
+                    e->trace.push_back(1u);
+                    ++e->polls;
+                    if (e->active == nullptr) e->active = m;
+                    assert(e->active == m);
+                    if (e->polls == 1u && e->mutate) {
+                        // First peek mutates hook slots: cached peek remains unchanged,
+                        // while dispatch & translate are read AFTER first nonzero poll!
+                        e->hooks->peek = [](WindowMessage*, std::uint32_t, std::uint32_t,
+                                            std::uint32_t, std::uint32_t, void*) -> std::int32_t {
+                            assert(false);
+                            return 0;
+                        };
+                        e->hooks->translate = [](const WindowMessage* msg, void* ud2) -> std::int32_t {
+                            auto* e2 = static_cast<PumpEnv*>(ud2);
+                            assert(e2->phase == 1u && msg == e2->active);
+                            e2->phase = 2u;
+                            e2->trace.push_back(3u);
+                            e2->trace.push_back(msg->message);
+                            e2->trace.push_back(msg->wparam);
+                            const_cast<WindowMessage*>(msg)->wparam ^= 0xffffffffu;
+                            e2->hooks->translate = nullptr;
+                            e2->hooks->dispatch = nullptr;
+                            return -7;
+                        };
+                        e->hooks->dispatch = [](const WindowMessage* msg, void* ud2) -> std::int32_t {
+                            auto* e2 = static_cast<PumpEnv*>(ud2);
+                            assert(e2->phase == 2u && msg == e2->active);
+                            e2->phase = 0u;
+                            e2->trace.push_back(5u);
+                            e2->trace.push_back(msg->message);
+                            e2->trace.push_back(msg->wparam);
+                            ++e2->handled;
+                            return -123;
+                        };
+                    }
+                    if (e->handled == e->count) return 0;
+                    m->window = 0x100u + e->handled;
+                    m->message = (e->handled == 0u) ? 0x12u : (e->handled == 1u ? 0u : 0x400u + e->handled);
+                    m->wparam = 0x81234567u + e->handled;
+                    e->phase = 1u;
+                    return (e->handled % 2u != 0u) ? -1 : 2;
+                };
+
+                pump_window_messages(hooks);
+                assert(env.polls == c + 1u);
+                assert(env.handled == c);
+                assert(env.phase == 0u);
+                if (c > 0u) {
+                    // Check first message (WM_QUIT 0x12) was translated & dispatched with flipped wparam.
+                    assert(env.trace[0] == 1u);
+                    assert(env.trace[1] == (mut ? 3u : 2u));
+                    assert(env.trace[2] == 0x12u);
+                    assert(env.trace[3] == 0x81234567u);
+                    assert(env.trace[4] == (mut ? 5u : 4u));
+                    assert(env.trace[5] == 0x12u);
+                    assert(env.trace[6] == (0x81234567u ^ 0xffffffffu));
+                }
+            }
+        }
+    }
+
+    // 38. source-2043: update_model_viewer_transform (camera capture, 3x16 copy, 2-stage debug reload)
+    {
+        struct PrintEntry {
+            int out_id = 0;
+            int a = 0, b = 0, c = 0;
+            std::string fmt;
+            double x = 0.0, y = 0.0, z = 0.0;
+        };
+        struct ViewerEnv {
+            ModelViewer* viewer = nullptr;
+            ModelViewerCamera* cam1 = nullptr;
+            ModelViewerCamera* cam2 = nullptr;
+            ModelViewerDebugOutput* current_out = nullptr;
+            ModelViewerDebugOutput* out1 = nullptr;
+            ModelViewerDebugOutput* out2 = nullptr;
+            unsigned mode = 0;
+            unsigned update_calls = 0;
+            float observed_elapsed = 0.0f;
+            std::vector<PrintEntry> prints;
+        };
+
+        auto write_f32 = [](std::uint8_t* dst, std::uint32_t bits) {
+            std::memcpy(dst, &bits, 4u);
+        };
+        const std::uint32_t finite_bits[6] = {
+            0x3f800000u, 0xc0200000u, 0x3e800000u, // dir: 1.0, -2.5, 0.25
+            0x80000000u, 0x41200000u, 0xc1480000u  // pos: -0.0, 10.0, -12.5
+        };
+        const std::uint32_t edge_bits[6] = {
+            0x7f800000u, 0xff800000u, 0x7fc12345u, // +Inf, -Inf, qNaN
+            0x00000001u, 0x80000000u, 0x7f7fffffu  // min subnormal, -0.0, FLT_MAX
+        };
+
+        for (unsigned mode = 0; mode < 32u; ++mode) {
+            ModelViewerCamera cam1{}, cam2{};
+            std::memset(cam1.matrix, 0xa5, sizeof(cam1.matrix));
+            std::memset(cam2.matrix, 0x6d, sizeof(cam2.matrix));
+            ModelViewerRoot root{&cam1};
+            ModelViewer viewer{};
+            viewer.root = &root;
+            std::uint32_t ebits = (mode == 15u) ? 0x80000000u : 0x3f123456u;
+            std::memcpy(&viewer.elapsed, &ebits, 4u);
+            viewer.hide_diagnostics = (mode & 1u) ? 1u : 0u;
+
+            ModelViewerDebugOutput out1{}, out2{};
+            ViewerEnv env{&viewer, &cam1, &cam2, &out1, &out1, &out2, mode, 0u, 0.0f, {}};
+
+            viewer.transform.user_data = &env;
+            viewer.transform.update = [](ModelViewerTransform* t, float el, int a0, int a1, int a2, void* ud) {
+                auto* e = static_cast<ViewerEnv*>(ud);
+                ++e->update_calls;
+                e->observed_elapsed = el;
+                assert(t == &e->viewer->transform);
+                assert(a0 == 1 && a1 == 0 && a2 == 0);
+                // Camera must not be written before transform.update runs.
+                for (std::uint8_t b : e->cam1->matrix) assert(b == 0xa5u);
+                for (unsigned i = 0; i < 48u; ++i) {
+                    t->matrix[i] = static_cast<std::uint8_t>(i * 11u + e->mode * 7u);
+                }
+                const std::uint32_t fin[6] = {
+                    0x3f800000u, 0xc0200000u, 0x3e800000u,
+                    0x80000000u, 0x41200000u, 0xc1480000u};
+                const std::uint32_t edg[6] = {
+                    0x7f800000u, 0xff800000u, 0x7fc12345u,
+                    0x00000001u, 0x80000000u, 0x7f7fffffu};
+                const std::uint32_t* vals = (e->mode & 16u) ? edg : fin;
+                for (unsigned i = 0; i < 6u; ++i) {
+                    std::memcpy(t->matrix + 0x18u + 4u * i, &vals[i], 4u);
+                }
+                if (e->mode & 2u) {
+                    e->viewer->hide_diagnostics = (e->mode & 1u) ? 0u : 0x80u;
+                }
+                if (e->mode & 4u) {
+                    // Swapping root->camera must NOT redirect the copy (captured earlier!).
+                    e->viewer->root->camera = e->cam2;
+                }
+            };
+
+            auto print_fn = [](ModelViewerDebugOutput* self, int a, int b, int c,
+                               const char* fmt, double x, double y, double z, void* ud) {
+                auto* e = static_cast<ViewerEnv*>(ud);
+                int id = (self == e->out1) ? 1 : ((self == e->out2) ? 2 : 3);
+                e->prints.push_back({id, a, b, c, fmt, x, y, z});
+                if (e->prints.size() == 1u && (e->mode & 8u)) {
+                    // Mutate camera dir[0] and swap debug output before second print!
+                    float neg75 = -7.5f;
+                    std::memcpy(e->cam1->matrix + 0x18u, &neg75, 4u);
+                    e->current_out = e->out2;
+                }
+            };
+            out1.print = print_fn;
+            out1.user_data = &env;
+            out2.print = print_fn;
+            out2.user_data = &env;
+
+            ModelViewerHooks mhooks{};
+            mhooks.user_data = &env;
+            mhooks.get_debug_output = [](void* ud) -> ModelViewerDebugOutput* {
+                return static_cast<ViewerEnv*>(ud)->current_out;
+            };
+
+            update_model_viewer_transform(viewer, mhooks);
+            assert(env.update_calls == 1u);
+            std::uint32_t obs_bits = 0;
+            std::memcpy(&obs_bits, &env.observed_elapsed, 4u);
+            assert(obs_bits == ebits);
+
+            // cam2 must stay completely untouched even when mode & 4 swapped root->camera.
+            for (std::uint8_t b : cam2.matrix) assert(b == 0x6du);
+
+            const bool hidden = (mode & 2u) ? ((mode & 1u) == 0u) : ((mode & 1u) != 0u);
+            assert(env.prints.size() == (hidden ? 0u : 2u));
+            if (!hidden && !(mode & 16u)) {
+                assert(env.prints[0].out_id == 1);
+                assert(env.prints[0].a == 2 && env.prints[0].b == 9 && env.prints[0].c == 10);
+                assert(env.prints[0].fmt == "Cam Pos: %.2f %.2f %.2f");
+                assert(env.prints[0].x == 0.0 && env.prints[0].y == 10.0 && env.prints[0].z == -12.5);
+                assert(env.prints[1].out_id == ((mode & 8u) ? 2 : 1));
+                assert(env.prints[1].a == 2 && env.prints[1].b == 10 && env.prints[1].c == 10);
+                assert(env.prints[1].fmt == "Cam Dir: %.2f %.2f %.2f");
+                assert(env.prints[1].x == ((mode & 8u) ? -7.5 : 1.0));
+                assert(env.prints[1].y == -2.5 && env.prints[1].z == 0.25);
+            }
+
+            std::uint8_t expected_mat[48];
+            for (unsigned i = 0; i < 48u; ++i) {
+                expected_mat[i] = static_cast<std::uint8_t>(i * 11u + mode * 7u);
+            }
+            const std::uint32_t* vals = (mode & 16u) ? edge_bits : finite_bits;
+            for (unsigned i = 0; i < 6u; ++i) {
+                write_f32(expected_mat + 0x18u + 4u * i, vals[i]);
+            }
+            if (!hidden && (mode & 8u)) {
+                float neg75 = -7.5f;
+                std::memcpy(expected_mat + 0x18u, &neg75, 4u);
+            }
+            assert(std::memcmp(cam1.matrix, expected_mat, 48u) == 0);
+        }
+    }
+
+    std::cout << "PASS: subsystems/render all 38 shader, device, window, buffer, query, graphics-vector, message-pump, and model-viewer suites\n";
     return 0;
 }

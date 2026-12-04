@@ -26,10 +26,13 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    slot12 notify, shader boolean callback, device handle select, device
    lifecycle (`destroy`, `defaults`, texture cache, pending targets), query
    create/release (`source-31`, `source-94`), presentation parameters & minimum
-   caps (`source-198`, `source-406`), window frame & secondary window
-   (`source-46`, `source-166`), scratch buffer allocate/release (`source-63`,
-   `source-298`), and graphics entry release/release-all (`source-293`,
-   `source-294`).
+   caps (`source-198`, `source-406`), window frame, secondary window, and
+   message pump (`source-46`, `source-166`, `source-245`), scratch buffer
+   allocate/release (`source-63`, `source-298`), graphics entry
+   release/release-all (`source-293`, `source-294`), `Record48` zero-copy
+   construct (`source-452`), graphics slot16/record68 range copy & vector
+   allocate (`source-2160`, `source-2161`, `source-2163`), and model-viewer
+   transform update (`source-2043`).
 3. **`vfs/`** (`integrated`): linked VFS record disposal chain
    (`dispose_record -> release_storage -> inflate_end`), directory record
    construct, 8 archive index/mount/reader helpers (`source-1611`..`source-2222`),
@@ -58,11 +61,15 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `Spring`, pedals, pace, lane count, input state machine, drive, skid, yaw
    damping, suspension, combined tire forces, steered wheel frames, and
    `apply_four_wheel_forces`.
-8. **`ui/`** (`integrated`): consolidates 13 oracle-verified UI routines
-   (`anchor_coordinates`, `update_layout`, `set_sprite_frame`, `set_focus_id`,
-   `item_set_scale`, `set_visual_colour`, `forward_text_colour`, `assign_handle`,
-   `update_visual_handle_{1c,18}`, `set_sprite_handle_13c`, `append_owned_record`,
-   and `ensure_record20_spare`, `source-1586`..`source-2245`).
+8. **`ui/`** (`integrated`): consolidates 18 oracle-verified UI, sprite-record,
+   and viewport routines (`anchor_coordinates`, `update_layout`,
+   `set_sprite_frame`, `set_focus_id`, `item_set_scale`, `set_visual_colour`,
+   `forward_text_colour`, `assign_handle`, `update_visual_handle_{1c,18}`,
+   `set_sprite_handle_13c`, `append_owned_record`, `ensure_record20_spare`,
+   `release_sprite_record_range`, `copy_sprite_record_range`,
+   `reserve_sprite_records`, `ensure_content_vector_spare` /
+   `ensure_pointer_vector32_spare`, and `viewport_add_content`,
+   `source-1586`..`source-2245`).
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
    `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
    `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.

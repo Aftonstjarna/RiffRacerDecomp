@@ -48,6 +48,7 @@
         "Decomp/recovered/batches/source-200",
         "Decomp/recovered/batches/source-203",
         "Decomp/recovered/batches/source-218",
+        "Decomp/recovered/batches/source-245",
         "Decomp/recovered/batches/source-249",
         "Decomp/recovered/batches/source-251",
         "Decomp/recovered/batches/source-252",
@@ -57,13 +58,18 @@
         "Decomp/recovered/batches/source-298",
         "Decomp/recovered/batches/source-383",
         "Decomp/recovered/batches/source-406",
+        "Decomp/recovered/batches/source-452",
         "Decomp/recovered/batches/source-458",
         "Decomp/recovered/batches/source-570",
         "Decomp/recovered/batches/source-586",
         "Decomp/recovered/batches/source-588",
-        "Decomp/recovered/batches/source-589"
+        "Decomp/recovered/batches/source-589",
+        "Decomp/recovered/batches/source-2043",
+        "Decomp/recovered/batches/source-2160",
+        "Decomp/recovered/batches/source-2161",
+        "Decomp/recovered/batches/source-2163"
       ],
-      "notes": "Consolidates elMatrix::scaleBy, wsShader ctors/dtor (base, glass, normalmapped, shadowdraw, carlights, carglass, sea), parameter lookup, slot selection, manager release, slot12 notify, shader boolean callback, device handle select, device destroy/defaults/texture-cache/pending-targets, query create/release, presentation parameters, minimum caps, window frame/secondary window, scratch buffer allocate/release, and graphics entry release/release-all."
+      "notes": "Consolidates elMatrix::scaleBy, wsShader ctors/dtor (base, glass, normalmapped, shadowdraw, carlights, carglass, sea), parameter lookup, slot selection, manager release, slot12 notify, shader boolean callback, device handle select, device destroy/defaults/texture-cache/pending-targets, query create/release, presentation parameters, minimum caps, window frame/secondary window/message pump, scratch buffer allocate/release, graphics entry release/release-all, record48 zero-copy construct, graphics slot16/record68 range copy & vector allocate, and model-viewer transform update."
     },
     "vfs": {
       "status": "integrated",
@@ -226,14 +232,19 @@
         "Decomp/recovered/batches/source-1899",
         "Decomp/recovered/batches/source-1914",
         "Decomp/recovered/batches/source-1915",
+        "Decomp/recovered/batches/source-2006",
         "Decomp/recovered/batches/source-2042",
+        "Decomp/recovered/batches/source-2062",
         "Decomp/recovered/batches/source-2075",
+        "Decomp/recovered/batches/source-2079",
+        "Decomp/recovered/batches/source-2080",
+        "Decomp/recovered/batches/source-2084",
         "Decomp/recovered/batches/source-2172",
         "Decomp/recovered/batches/source-2174",
         "Decomp/recovered/batches/source-2189",
         "Decomp/recovered/batches/source-2245"
       ],
-      "notes": "Consolidates 13 oracle-verified UI routines: anchor_coordinates, update_layout, set_sprite_frame, set_focus_id, item_set_scale, set_visual_colour, forward_text_colour, assign_handle, update_visual_handle_{1c,18}, set_sprite_handle_13c, append_owned_record, and ensure_record20_spare."
+      "notes": "Consolidates 18 oracle-verified UI, sprite-record, and viewport routines: anchor_coordinates, update_layout, set_sprite_frame, set_focus_id, item_set_scale, set_visual_colour, forward_text_colour, assign_handle, update_visual_handle_{1c,18}, set_sprite_handle_13c, append_owned_record, ensure_record20_spare, release_sprite_record_range, copy_sprite_record_range, reserve_sprite_records, ensure_content_vector_spare (+ ensure_pointer_vector32_spare), and viewport_add_content."
     },
     "input_font": {
       "status": "integrated",
