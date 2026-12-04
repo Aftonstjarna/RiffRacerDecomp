@@ -137,8 +137,7 @@ New reverse-engineering notes live in the ReRiff wiki Research section.
 Publish them from the ReRiff checkout with
 `bash scripts/publish-research.sh NOTE.md`; the decomp coordinator receives the
 wiki snapshot for triage. They are not written directly into this checkout, and
-submission records provenance rather than credit. Compare working copies and backups against the unmodified depot copy at
-`/var/home/afton/Applications/SteamDepotDownloader/depots/351991/1687655/`
+submission records provenance rather than credit. Compare working copies and backups against an unmodified depot copy
 (Steam app 351990, depot 351991, build 1687655). ReRiff
 `packaging/vanilla-reference.json` records its file hashes and sizes; the
 supported `Game.exe` hash is recorded above.
