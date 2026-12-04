@@ -12,7 +12,7 @@ make -C Decomp/recovered test-subsystems
 
 Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
 `test-resource`, `test-decode-worker`, `test-network`, `test-vehicle`, `test-ui`,
-and `test-input-font` with `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`.
+`test-input-font`, and `test-worker` with `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`.
 
 ## Subsystems
 
@@ -66,7 +66,13 @@ and `test-input-font` with `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`.
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
    `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
    `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.
-10. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
+10. **`worker/`** (`integrated`): consolidates 10 oracle-verified first-party
+    worker request, slot/record/reference lifecycle, queue dispatch, and
+    cleanup routines (`worker_request`, `clear_record_range`,
+    `reset_worker_slot`, `clear_reference_range`, `reset_worker_record`,
+    `dispatch_queue_record`, `collect_slot`, `flush_slot`, `prepare_cleanup`,
+    and `stop_cleanup`, `source-247`..`source-2013`).
+11. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
     prioritize first-party `ga*` / `el*` / `ws*` code over third-party libraries
     (Bullet, Lua, MSVC STL, mpg123), and require genuine `original_*` /
     verified disassembly evidence (no `LIMIT:` / C++-only assertions).
