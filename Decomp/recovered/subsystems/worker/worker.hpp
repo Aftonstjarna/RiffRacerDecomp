@@ -2,10 +2,24 @@
 // Consolidated Tier-3 behavioral recovery for Riff Racer first-party worker
 // thread lifecycle, application/embedded/state construction, resource handle &
 // async state-machine management, request handoff, slot/record/reference
-// lifecycle, queue dispatch, and stop/prepare cleanup pipeline:
+// lifecycle, queue dispatch, stop/prepare cleanup pipeline, and worker-view
+// construction, release, reference-vector storage, and priority sort/heap/pivot
+// operations:
 //   - worker-resource-name-handle-construct (VA 0x418010, RVA 0x18010, source-1710)
+//   - worker-view-release                   (VA 0x421E00, RVA 0x21E00, source-2216)
 //   - worker-state-construct                (VA 0x4242E0, RVA 0x242E0, source-410)
+//   - worker-view-pivot-order               (VA 0x42C5C0, RVA 0x2C5C0, source-1553)
+//   - worker-view-heap-prepare              (VA 0x42C7D0, RVA 0x2C7D0, source-1549)
+//   - worker-view-heap-finish               (VA 0x42C8C0, RVA 0x2C8C0, source-1546)
+//   - worker-view-pointer-small-sort        (VA 0x42C920, RVA 0x2C920, source-1535)
+//   - worker-view-heap-sift                 (VA 0x42C9D0, RVA 0x2C9D0, source-1547)
+//   - worker-view-heap-push                 (VA 0x42CA50, RVA 0x2CA50, source-1542)
+//   - worker-reference-vector-storage-release (VA 0x43ED80, RVA 0x3ED80, source-2223)
+//   - worker-view-pointer-range-destroy     (VA 0x43EE20, RVA 0x3EE20, source-1525)
+//   - worker-view-pointer-vector-reallocate (VA 0x43EE60, RVA 0x3EE60, source-1981)
+//   - worker-ref-pointer-range-copy         (VA 0x43F030, RVA 0x3F030, source-1509)
 //   - worker-resource-handle-set            (VA 0x43F140, RVA 0x3F140, source-1903)
+//   - worker-view-construct                 (VA 0x454790, RVA 0x54790, source-2205)
 //   - worker-embedded-construct             (VA 0x482BC0, RVA 0x82BC0, source-2000)
 //   - worker-delete                         (VA 0x48DB80, RVA 0x8DB80, source-240)
 //   - worker-destroy                        (VA 0x48DBB0, RVA 0x8DBB0, source-238)
@@ -41,6 +55,17 @@ inline constexpr std::uint32_t kAppWorkerOuterVtable = 0x009fe654u;
 inline constexpr std::uint32_t kAppWorkerInnerVtable = 0x009fe644u;
 inline constexpr std::uint32_t kWorkerEmbeddedVtable = 0x009fb588u;
 inline constexpr std::uint32_t kWorkerResourceListVtable = 0x00a05a40u;
+inline constexpr std::uint32_t kWorkerViewDefaultVbtableAddr = 0x009fa5a0u;
+inline constexpr std::uint32_t kWorkerViewVirtualBaseInitVtable = 0x00ba20bcu;
+inline constexpr std::uint32_t kWorkerViewVirtualVtable = 0x009fa59cu;
+inline constexpr float kWorkerViewNearPlane = 0.1f;          // 0x3dcccccd
+inline constexpr float kWorkerViewFarPlane = 800.0f;         // 0x44480000
+inline constexpr float kWorkerViewDefaultFov = 60.0f;        // 0x42700000
+inline constexpr float kWorkerViewHalfFovAngle = 0.52359879f; // 0x3f060a92
+inline constexpr float kWorkerViewAspect4x3 = 4.0f / 3.0f;   // 0x3faaaaab
+inline constexpr float kWorkerViewAspect16x9 = 16.0f / 9.0f; // 0x3fe38e39
+inline constexpr std::uint32_t kWorkerViewVectorMaxCapacity = 0x3fffffffu;
+inline constexpr std::size_t kWorkerViewSortKeyOffset = 0x188u;
 inline constexpr std::uint8_t kRecordResetByte600 = 0x80u;
 inline constexpr std::uint32_t kWorkerSlotCount = 2u;
 inline constexpr std::uint32_t kWorkerRingCount = 3u;
@@ -793,5 +818,172 @@ void commit_worker_resource_result(AsyncWorkerResource& resource, std::int32_t v
 /// (original VA 0x59EFD0, RVA 0x19DFD0, source-1712), re-reading begin/end each iteration.
 void update_worker_resource_states(AsyncWorkerResourceList& list,
                                    const WorkerResourceStateUpdateHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Worker view construction, slot release, reference-counted pointer vector
+// storage operations, and signed-priority view-pointer sort/heap/pivot helpers.
+// ---------------------------------------------------------------------------
+
+/// Portable representation of the 0xfc-byte WorkerView constructed by
+/// construct_worker_view (VA 0x454790, RVA 0x54790, source-2205).
+/// Reuses Matrix3x4 from common/types.hpp; untouched_40 and untouched_ed_ef are
+/// deliberately preserved across construction.
+struct WorkerView {
+    const std::ptrdiff_t* vbtable = nullptr; // original +0x00 (0x009fa5a0 when init_vb != 0)
+    float aspect = 0.0f;                     // original +0x04 (4:3 or 16:9)
+    float near_value = 0.0f;                 // original +0x08 (0.1f)
+    float far_value = 0.0f;                  // original +0x0c (800.0f)
+    std::uint32_t unknown_10_3c[12]{};       // original +0x10..+0x3f (zeroed)
+    std::uint32_t untouched_40 = 0;          // original +0x40 (preserved)
+    Matrix3x4 transforms[3]{};               // original +0x44, +0x74, +0xa4 (identity)
+    float parameter_d4 = 0.0f;               // original +0xd4 (60.0f)
+    float sine_d8 = 0.0f;                    // original +0xd8
+    float cosine_dc = 0.0f;                  // original +0xdc
+    float parameter_e0 = 0.0f;               // original +0xe0 (60.0f)
+    float parameter_e4 = 0.0f;               // original +0xe4 (60.0f)
+    float scale_e8 = 0.0f;                   // original +0xe8 (1.0f)
+    std::uint8_t flag_ec = 0;                // original +0xec (0)
+    std::uint8_t untouched_ed_ef[3]{};       // original +0xed..+0xef (preserved)
+    float scale_f0 = 0.0f;                   // original +0xf0 (1.0f)
+    std::uint32_t virtual_vtable = 0;        // original +0xf4 (0x00ba20bc -> 0x009fa59c)
+    std::uint32_t virtual_count = 0;         // original +0xf8 (0 when init_vb != 0)
+};
+
+/// Explicit math/display hooks for construct_worker_view (VA 0x454790, source-2205).
+/// When sine/cosine are null, std::sin/std::cos are used; when display_query is null,
+/// 0 (16:9 widescreen aspect) is selected.
+struct WorkerViewConstructHooks {
+    float (*sine)(float angle, void* user_data) = nullptr;
+    float (*cosine)(float angle, void* user_data) = nullptr;
+    std::int32_t (*display_query)(std::int32_t arg, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Holder object with a reference-counted resource at original +0x14 and four
+/// attached slot pointers at +0x18..+0x24 (VA 0x421E00, source-2216).
+struct WorkerViewBinding {
+    std::uint32_t unknown[5]{};          // original +0x00..+0x13 (untouched)
+    WorkerVb0Object* resource = nullptr; // original +0x14
+    WorkerVb0Object* slots[4]{};         // original +0x18..+0x27 (untouched)
+};
+
+/// Explicit hooks for release_worker_view (VA 0x421E00, source-2216).
+struct WorkerViewReleaseHooks {
+    void (*remove_slot)(WorkerVb0Object* resource,
+                        WorkerVb0Object* slot,
+                        void* user_data) = nullptr;
+    WorkerReleaseHooks release_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Dynamic vector of vbtable(+0) reference-counted worker view pointers
+/// (VAs 0x43ED80, 0x43EE60, source-2223, source-1981).
+struct WorkerViewPointerVector {
+    WorkerVb0Object** begin = nullptr;
+    WorkerVb0Object** end = nullptr;
+    WorkerVb0Object** capacity_end = nullptr;
+};
+
+/// Explicit allocator/release hooks for WorkerViewPointerVector operations
+/// (VAs 0x43ED80, 0x43EE60, source-2223, source-1981).
+struct WorkerViewVectorHooks {
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    WorkerReleaseHooks release_hooks{};
+    void* user_data = nullptr;
+};
+
+/// View item ordered by signed 32-bit priority at original offset +0x188
+/// (VAs 0x42C5C0, 0x42C7D0, 0x42C8C0, 0x42C920, 0x42C9D0, 0x42CA50).
+struct WorkerViewSortItem {
+    std::uint8_t opaque[kWorkerViewSortKeyOffset]{}; // original +0x000..+0x187 (untouched)
+    std::int32_t priority = 0;                       // original +0x188
+};
+static_assert(offsetof(WorkerViewSortItem, priority) == kWorkerViewSortKeyOffset,
+              "WorkerViewSortItem priority offset mismatch");
+
+/// Constructs a WorkerView (original VA 0x454790, RVA 0x54790, source-2205):
+/// optionally initializes vbtable and virtual base, writes kWorkerViewVirtualVtable
+/// through vbtable[1], initializes scalar defaults and three identity transforms,
+/// evaluates sine/cosine at 0.52359879f, selects 4:3 vs 16:9 aspect via
+/// display_query(0), and returns `&view`.
+WorkerView* construct_worker_view(WorkerView& view,
+                                  int initialize_virtual_base,
+                                  const WorkerViewConstructHooks& hooks = {});
+
+/// Releases a WorkerViewBinding's resource (original VA 0x421E00, RVA 0x21E00,
+/// source-2216): detaches each non-null slot via remove_slot(resource, slots[i]),
+/// reloads resource, decrements its virtual-base refcount (releasing on 0 while
+/// resource is still live), and clears resource to null. Slots remain intact.
+void release_worker_view(WorkerViewBinding& view,
+                         const WorkerViewReleaseHooks& hooks = {});
+
+/// Forward-copies a half-open range of vbtable(+0) reference-counted pointers
+/// (original VA 0x43F030, RVA 0x3F030, source-1509), incrementing each non-null
+/// referent's 32-bit refcount (wrapping on overflow) and returning the advanced
+/// destination pointer. Preserves null-output single-element address advancement.
+WorkerVb0Object** copy_worker_view_pointer_range(WorkerVb0Object* const* first,
+                                                 WorkerVb0Object* const* last,
+                                                 WorkerVb0Object** output);
+
+/// Releases a half-open range of vbtable(+0) reference-counted pointers
+/// (original VA 0x43EE20, RVA 0x3EE20, source-1525), decrementing each non-null
+/// referent's 32-bit refcount and invoking release(owner, 1) on zero. Leaves slots intact.
+void destroy_worker_view_pointer_range(WorkerVb0Object** first,
+                                       WorkerVb0Object** last,
+                                       const WorkerReleaseHooks& hooks = {});
+
+/// Reallocates a WorkerViewPointerVector to `capacity` slots (original VA 0x43EE60,
+/// RVA 0x3EE60, source-1981): guards capacity > 0x3fffffff, allocates, copies and
+/// retains elements, releases old elements and deallocates old storage, then updates
+/// begin/end/capacity_end. Returns false if on_bad_alloc returns without throwing.
+bool reallocate_worker_view_pointer_vector(WorkerViewPointerVector& vector,
+                                           std::uint32_t capacity,
+                                           const WorkerViewVectorHooks& hooks = {});
+
+/// Releases a WorkerViewPointerVector's storage (original VA 0x43ED80, RVA 0x3ED80,
+/// source-2223): returns immediately if begin is null (leaving end/capacity_end
+/// untouched); otherwise destroys [begin, end), reloads begin for deallocate,
+/// and clears begin, end, and capacity_end to null.
+void release_worker_view_pointer_vector_storage(WorkerViewPointerVector& vector,
+                                                const WorkerViewVectorHooks& hooks = {});
+
+/// Orders pivot samples over inclusive [first, last] using signed priority at +0x188
+/// (original VA 0x42C5C0, RVA 0x2C5C0, source-1553): uses Tukey's ninther when
+/// `last - first > 40`, otherwise median-of-3 on (first, middle, last).
+void worker_view_pivot_order(WorkerViewSortItem** first,
+                             WorkerViewSortItem** middle,
+                             WorkerViewSortItem** last);
+
+/// Sifts a max-heap hole up toward `top` using `*value` (original VA 0x42CA50,
+/// RVA 0x2CA50, source-1542). Reloads `*value` on every comparison and write so
+/// `value` may alias `heap`. Stops on equal priority.
+void worker_view_heap_push(WorkerViewSortItem** heap,
+                           std::int32_t hole,
+                           std::int32_t top,
+                           WorkerViewSortItem* const* value);
+
+/// Sifts a max-heap hole down within `length` (choosing right child on equal
+/// priorities) and pushes `*value` up toward the initial hole (original VA 0x42C9D0,
+/// RVA 0x2C9D0, source-1547). Reloads `*value` to preserve heap-aliasing behavior.
+void worker_view_heap_sift(WorkerViewSortItem** heap,
+                           std::int32_t hole,
+                           std::int32_t length,
+                           WorkerViewSortItem* const* value);
+
+/// Builds a max-heap bottom-up over half-open [first, last) ordered by signed
+/// priority at +0x188 (original VA 0x42C7D0, RVA 0x2C7D0, source-1549).
+void worker_view_heap_prepare(WorkerViewSortItem** first, WorkerViewSortItem** last);
+
+/// Sorts an existing max-heap over half-open [first, last) into ascending signed
+/// priority order (original VA 0x42C8C0, RVA 0x2C8C0, source-1546).
+void worker_view_heap_finish(WorkerViewSortItem** first,
+                             WorkerViewSortItem** last,
+                             std::uintptr_t context = 0u);
+
+/// Stable insertion sort over half-open [first, last) by signed priority at +0x188
+/// (original VA 0x42C920, RVA 0x2C920, source-1535).
+void worker_view_pointer_small_sort(WorkerViewSortItem** first, WorkerViewSortItem** last);
 
 } // namespace rr::recovered::worker

@@ -80,7 +80,7 @@ $(OUT)/test-input-font: input_font/test_input_font.cpp $(OUT)/libsubsystems.a in
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
 
 $(OUT)/test-worker: worker/test_worker.cpp $(OUT)/libsubsystems.a worker/worker.hpp common/types.hpp Makefile | $(OUT)
-	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
 test: all
 	$(OUT)/test-trackgen

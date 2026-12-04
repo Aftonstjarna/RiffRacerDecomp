@@ -1,6 +1,9 @@
 #include "worker.hpp"
 
+#include <cmath>
 #include <cstring>
+#include <new>
+#include <type_traits>
 
 namespace rr::recovered::worker {
 
@@ -33,6 +36,34 @@ inline void decrement_and_release(WorkerReleaseOwner* owner, const WorkerRelease
         invoke_release_owner(owner, hooks);
     }
 }
+
+inline void set_identity_matrix3x4(Matrix3x4& matrix) {
+    for (std::size_t i = 0; i < 12u; ++i) {
+        matrix.values[i] = (i == 0u || i == 4u || i == 8u) ? 1.0f : 0.0f;
+    }
+}
+
+inline void order_view_pair(WorkerViewSortItem** a, WorkerViewSortItem** b) {
+    if ((*b)->priority < (*a)->priority) {
+        WorkerViewSortItem* const tmp = *a;
+        *a = *b;
+        *b = tmp;
+    }
+}
+
+inline void order_view_three(WorkerViewSortItem** a,
+                             WorkerViewSortItem** b,
+                             WorkerViewSortItem** c) {
+    order_view_pair(a, b);
+    order_view_pair(b, c);
+    order_view_pair(a, b);
+}
+
+static_assert(std::is_standard_layout_v<WorkerView>, "WorkerView must be standard layout");
+constexpr std::ptrdiff_t kDefaultWorkerViewVbtable[2] = {
+    0,
+    static_cast<std::ptrdiff_t>(offsetof(WorkerView, virtual_vtable)),
+};
 
 } // namespace
 
@@ -659,6 +690,266 @@ void update_worker_resource_states(AsyncWorkerResourceList& list,
 
         ++index;
     } while (index < element_count());
+}
+
+// Original VA 0x454790, RVA 0x54790 (486 bytes), source-2205.
+WorkerView* construct_worker_view(WorkerView& view,
+                                  int initialize_virtual_base,
+                                  const WorkerViewConstructHooks& hooks) {
+    if (initialize_virtual_base != 0) {
+        view.vbtable = kDefaultWorkerViewVbtable;
+        view.virtual_vtable = kWorkerViewVirtualBaseInitVtable;
+        view.virtual_count = 0u;
+    }
+    if (view.vbtable != nullptr) {
+        auto* const slot = reinterpret_cast<std::uint8_t*>(&view) + view.vbtable[1];
+        const std::uint32_t vtable_value = kWorkerViewVirtualVtable;
+        std::memcpy(slot, &vtable_value, sizeof(vtable_value));
+    }
+    view.near_value = kWorkerViewNearPlane;
+    view.far_value = kWorkerViewFarPlane;
+    for (std::size_t i = 0; i < 12u; ++i) {
+        view.unknown_10_3c[i] = 0u;
+    }
+    for (std::size_t m = 0; m < 3u; ++m) {
+        set_identity_matrix3x4(view.transforms[m]);
+    }
+    view.parameter_e0 = kWorkerViewDefaultFov;
+    view.parameter_e4 = kWorkerViewDefaultFov;
+    view.scale_e8 = 1.0f;
+    view.flag_ec = 0u;
+    view.scale_f0 = 1.0f;
+    // The original sets transforms[0] to identity a second time.
+    set_identity_matrix3x4(view.transforms[0]);
+    view.parameter_d4 = kWorkerViewDefaultFov;
+    view.sine_d8 = hooks.sine ? hooks.sine(kWorkerViewHalfFovAngle, hooks.user_data)
+                              : std::sin(kWorkerViewHalfFovAngle);
+    view.cosine_dc = hooks.cosine ? hooks.cosine(kWorkerViewHalfFovAngle, hooks.user_data)
+                                  : std::cos(kWorkerViewHalfFovAngle);
+    const std::int32_t display_mode =
+        hooks.display_query ? hooks.display_query(0, hooks.user_data) : 0;
+    view.aspect = (display_mode != 0) ? kWorkerViewAspect4x3 : kWorkerViewAspect16x9;
+    return &view;
+}
+
+// Original VA 0x421E00, RVA 0x21E00 (76 bytes), source-2216.
+void release_worker_view(WorkerViewBinding& view, const WorkerViewReleaseHooks& hooks) {
+    if (view.resource != nullptr) {
+        for (std::size_t i = 0; i < 4u; ++i) {
+            if (view.slots[i] != nullptr && hooks.remove_slot != nullptr) {
+                // Reload view.resource on each iteration just as original mov ecx,[ebx+0x14].
+                hooks.remove_slot(view.resource, view.slots[i], hooks.user_data);
+            }
+        }
+    }
+    // Reload view.resource after remove_slot callbacks; keep it live during final release.
+    WorkerVb0Object* const resource = view.resource;
+    if (resource != nullptr) {
+        decrement_and_release(resolve_vb0_owner(resource), hooks.release_hooks);
+        view.resource = nullptr;
+    }
+}
+
+// Original VA 0x43F030, RVA 0x3F030 (51 bytes), source-1509.
+WorkerVb0Object** copy_worker_view_pointer_range(WorkerVb0Object* const* first,
+                                                 WorkerVb0Object* const* last,
+                                                 WorkerVb0Object** output) {
+    // Integer address arithmetic preserves the original null-output single-element case.
+    std::uintptr_t destination = reinterpret_cast<std::uintptr_t>(output);
+    while (first != last) {
+        if (destination != 0u) {
+            WorkerVb0Object* const object = *first;
+            *reinterpret_cast<WorkerVb0Object**>(destination) = object;
+            if (object != nullptr) {
+                ++resolve_vb0_owner(object)->references;
+            }
+        }
+        ++first;
+        destination += sizeof(WorkerVb0Object*);
+    }
+    return reinterpret_cast<WorkerVb0Object**>(destination);
+}
+
+// Original VA 0x43EE20, RVA 0x3EE20 (53 bytes), source-1525.
+void destroy_worker_view_pointer_range(WorkerVb0Object** first,
+                                       WorkerVb0Object** last,
+                                       const WorkerReleaseHooks& hooks) {
+    while (first != last) {
+        WorkerVb0Object* const view = *first++;
+        if (view != nullptr) {
+            decrement_and_release(resolve_vb0_owner(view), hooks);
+        }
+    }
+}
+
+// Original VA 0x43EE60, RVA 0x3EE60 (226 bytes), source-1981.
+bool reallocate_worker_view_pointer_vector(WorkerViewPointerVector& vector,
+                                           std::uint32_t capacity,
+                                           const WorkerViewVectorHooks& hooks) {
+    auto release_storage = [&hooks](void* ptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(ptr, hooks.user_data);
+        } else {
+            ::operator delete(ptr);
+        }
+    };
+
+    WorkerVb0Object** replacement = nullptr;
+    if (capacity != 0u) {
+        if (capacity > kWorkerViewVectorMaxCapacity) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        const std::size_t bytes =
+            static_cast<std::size_t>(capacity) * sizeof(WorkerVb0Object*);
+        replacement = hooks.allocate != nullptr
+                          ? static_cast<WorkerVb0Object**>(hooks.allocate(bytes, hooks.user_data))
+                          : static_cast<WorkerVb0Object**>(::operator new(bytes, std::nothrow));
+        if (replacement == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+    }
+
+    try {
+        (void)copy_worker_view_pointer_range(vector.begin, vector.end, replacement);
+    } catch (...) {
+        release_storage(replacement);
+        throw;
+    }
+
+    const std::ptrdiff_t count = vector.begin != nullptr ? (vector.end - vector.begin) : 0;
+    if (vector.begin != nullptr) {
+        destroy_worker_view_pointer_range(vector.begin, vector.end, hooks.release_hooks);
+        // Reload vector.begin after destroy callbacks, matching original push dword ptr [edi].
+        release_storage(vector.begin);
+    }
+    vector.begin = replacement;
+    vector.capacity_end = replacement != nullptr ? replacement + capacity : nullptr;
+    vector.end = replacement != nullptr ? replacement + count : nullptr;
+    return true;
+}
+
+// Original VA 0x43ED80, RVA 0x3ED80 (51 bytes), source-2223.
+void release_worker_view_pointer_vector_storage(WorkerViewPointerVector& vector,
+                                                const WorkerViewVectorHooks& hooks) {
+    if (vector.begin == nullptr) {
+        return;
+    }
+    destroy_worker_view_pointer_range(vector.begin, vector.end, hooks.release_hooks);
+    // Reload vector.begin after destroy callbacks; pass even if null.
+    WorkerVb0Object** const storage = vector.begin;
+    if (hooks.deallocate != nullptr) {
+        hooks.deallocate(storage, hooks.user_data);
+    } else {
+        ::operator delete(storage);
+    }
+    vector.begin = nullptr;
+    vector.end = nullptr;
+    vector.capacity_end = nullptr;
+}
+
+// Original VA 0x42C5C0, RVA 0x2C5C0 (526 bytes), source-1553.
+void worker_view_pivot_order(WorkerViewSortItem** first,
+                             WorkerViewSortItem** middle,
+                             WorkerViewSortItem** last) {
+    const std::ptrdiff_t span = last - first;
+    if (span > 40) {
+        const std::ptrdiff_t step = (span + 1) / 8;
+        order_view_three(first, first + step, first + 2 * step);
+        order_view_three(middle - step, middle, middle + step);
+        order_view_three(last - 2 * step, last - step, last);
+        order_view_three(first + step, middle, last - step);
+    } else {
+        order_view_three(first, middle, last);
+    }
+}
+
+// Original VA 0x42CA50, RVA 0x2CA50 (86 bytes), source-1542.
+void worker_view_heap_push(WorkerViewSortItem** heap,
+                           std::int32_t hole,
+                           std::int32_t top,
+                           WorkerViewSortItem* const* value) {
+    // Reload *value on every comparison and store because value may alias heap.
+    while (top < hole) {
+        const std::int32_t parent = (hole - 1) / 2;
+        WorkerViewSortItem* const parent_item = heap[parent];
+        if (parent_item->priority >= (*value)->priority) {
+            break;
+        }
+        heap[hole] = parent_item;
+        hole = parent;
+    }
+    heap[hole] = *value;
+}
+
+// Original VA 0x42C9D0, RVA 0x2C9D0 (114 bytes), source-1547.
+void worker_view_heap_sift(WorkerViewSortItem** heap,
+                           std::int32_t hole,
+                           std::int32_t length,
+                           WorkerViewSortItem* const* value) {
+    const std::int32_t top = hole;
+    std::int32_t child = hole * 2 + 2;
+    // Selects the right child on equal priorities.
+    while (child < length) {
+        if (heap[child]->priority < heap[child - 1]->priority) {
+            --child;
+        }
+        heap[hole] = heap[child];
+        hole = child;
+        child = hole * 2 + 2;
+    }
+    if (child == length) {
+        heap[hole] = heap[length - 1];
+        hole = length - 1;
+    }
+    worker_view_heap_push(heap, hole, top, value);
+}
+
+// Original VA 0x42C7D0, RVA 0x2C7D0 (229 bytes), source-1549.
+void worker_view_heap_prepare(WorkerViewSortItem** first, WorkerViewSortItem** last) {
+    const std::ptrdiff_t count = last - first;
+    for (std::ptrdiff_t parent = count / 2; parent > 0;) {
+        --parent;
+        WorkerViewSortItem* value = first[parent];
+        worker_view_heap_sift(first,
+                              static_cast<std::int32_t>(parent),
+                              static_cast<std::int32_t>(count),
+                              &value);
+    }
+}
+
+// Original VA 0x42C8C0, RVA 0x2C8C0 (90 bytes), source-1546.
+void worker_view_heap_finish(WorkerViewSortItem** first,
+                             WorkerViewSortItem** last,
+                             std::uintptr_t context) {
+    (void)context;
+    while (last - first > 1) {
+        --last;
+        WorkerViewSortItem* value = *last;
+        *last = *first;
+        worker_view_heap_sift(first, 0, static_cast<std::int32_t>(last - first), &value);
+    }
+}
+
+// Original VA 0x42C920, RVA 0x2C920 (172 bytes), source-1535.
+void worker_view_pointer_small_sort(WorkerViewSortItem** first, WorkerViewSortItem** last) {
+    if (first == last) {
+        return;
+    }
+    for (WorkerViewSortItem** current = first + 1; current != last; ++current) {
+        WorkerViewSortItem* const item = *current;
+        WorkerViewSortItem** hole = current;
+        while (hole != first && item->priority < (*(hole - 1))->priority) {
+            *hole = *(hole - 1);
+            --hole;
+        }
+        *hole = item;
+    }
 }
 
 } // namespace rr::recovered::worker

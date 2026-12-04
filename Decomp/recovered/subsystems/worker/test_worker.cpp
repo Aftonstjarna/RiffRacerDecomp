@@ -1,11 +1,15 @@
 #include "worker.hpp"
 
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1438,6 +1442,623 @@ void test_update_worker_resource_states() {
     assert(henv.log[1] == "continue_transfer");
 }
 
+std::uint32_t float_bits(float v) {
+    std::uint32_t bits = 0u;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+// 19. worker-view-construct (source-2205, VA 0x454790)
+void test_construct_worker_view() {
+    struct Env {
+        std::vector<std::string> log;
+        std::int32_t display_return = 0;
+        float sin_return = 0.5f;
+        float cos_return = 0.8660254f;
+    };
+
+    auto sin_cb = [](float angle, void* ud) -> float {
+        auto* env = static_cast<Env*>(ud);
+        assert(float_bits(angle) == 0x3f060a92u);
+        env->log.push_back("sin");
+        return env->sin_return;
+    };
+    auto cos_cb = [](float angle, void* ud) -> float {
+        auto* env = static_cast<Env*>(ud);
+        assert(float_bits(angle) == 0x3f060a92u);
+        env->log.push_back("cos");
+        return env->cos_return;
+    };
+    auto disp_cb = [](std::int32_t arg, void* ud) -> std::int32_t {
+        auto* env = static_cast<Env*>(ud);
+        assert(arg == 0);
+        env->log.push_back("display");
+        return env->display_return;
+    };
+
+    // Case A: initialize_virtual_base = 1, 16:9 widescreen (display_query returns 0).
+    {
+        WorkerView view{};
+        view.aspect = -1.0f;
+        view.near_value = -2.0f;
+        view.far_value = -3.0f;
+        for (std::size_t i = 0; i < 12u; ++i) {
+            view.unknown_10_3c[i] = 0xa5a5a5a5u;
+        }
+        view.untouched_40 = 0x13579bdfu;
+        for (std::size_t m = 0; m < 3u; ++m) {
+            for (std::size_t i = 0; i < 12u; ++i) {
+                view.transforms[m].values[i] = 99.0f;
+            }
+        }
+        view.parameter_d4 = -4.0f;
+        view.sine_d8 = -5.0f;
+        view.cosine_dc = -6.0f;
+        view.parameter_e0 = -7.0f;
+        view.parameter_e4 = -8.0f;
+        view.scale_e8 = -9.0f;
+        view.flag_ec = 0xffu;
+        view.untouched_ed_ef[0] = 0x11u;
+        view.untouched_ed_ef[1] = 0x22u;
+        view.untouched_ed_ef[2] = 0x33u;
+        view.scale_f0 = -10.0f;
+        view.virtual_vtable = 0x55555555u;
+        view.virtual_count = 0x66666666u;
+
+        Env env{};
+        env.display_return = 0;
+        WorkerView* ret = construct_worker_view(
+            view, 1, WorkerViewConstructHooks{sin_cb, cos_cb, disp_cb, &env});
+        assert(ret == &view);
+        assert(view.vbtable != nullptr);
+        assert(view.virtual_vtable == kWorkerViewVirtualVtable);
+        assert(view.virtual_count == 0u);
+        assert(float_bits(view.near_value) == 0x3dcccccdU);
+        assert(float_bits(view.far_value) == 0x44480000U);
+        assert(float_bits(view.parameter_d4) == 0x42700000U);
+        assert(float_bits(view.parameter_e0) == 0x42700000U);
+        assert(float_bits(view.parameter_e4) == 0x42700000U);
+        assert(float_bits(view.scale_e8) == 0x3f800000U);
+        assert(float_bits(view.scale_f0) == 0x3f800000U);
+        assert(view.flag_ec == 0u);
+        assert(view.untouched_40 == 0x13579bdfu);
+        assert(view.untouched_ed_ef[0] == 0x11u && view.untouched_ed_ef[1] == 0x22u &&
+               view.untouched_ed_ef[2] == 0x33u);
+        for (std::size_t i = 0; i < 12u; ++i) {
+            assert(view.unknown_10_3c[i] == 0u);
+        }
+        for (std::size_t m = 0; m < 3u; ++m) {
+            for (std::size_t i = 0; i < 12u; ++i) {
+                const float expected = (i == 0u || i == 4u || i == 8u) ? 1.0f : 0.0f;
+                assert(view.transforms[m].values[i] == expected);
+            }
+        }
+        assert(view.sine_d8 == 0.5f);
+        assert(view.cosine_dc == 0.8660254f);
+        assert(float_bits(view.aspect) == 0x3fe38e39u); // 16:9
+        assert(env.log.size() == 3u && env.log[0] == "sin" && env.log[1] == "cos" &&
+               env.log[2] == "display");
+    }
+
+    // Case B: initialize_virtual_base = 0 with custom vbtable displacement + 4:3 (negative return).
+    {
+        WorkerView view{};
+        const std::ptrdiff_t custom_vb[2] = {
+            0,
+            static_cast<std::ptrdiff_t>(offsetof(WorkerView, untouched_40)),
+        };
+        view.vbtable = custom_vb;
+        view.untouched_40 = 0xdeadbeefu;
+        view.virtual_vtable = 0x77777777u;
+        view.virtual_count = 42u;
+
+        Env env{};
+        env.display_return = -1;
+        construct_worker_view(
+            view, 0, WorkerViewConstructHooks{sin_cb, cos_cb, disp_cb, &env});
+        assert(view.vbtable == custom_vb);
+        assert(view.untouched_40 == kWorkerViewVirtualVtable);
+        assert(view.virtual_vtable == 0x77777777u);
+        assert(view.virtual_count == 42u);
+        assert(float_bits(view.aspect) == 0x3faaaaabu); // 4:3
+    }
+
+    // Case C: default hooks fallback to std::sin/std::cos and 16:9.
+    {
+        WorkerView view{};
+        construct_worker_view(view, 1);
+        assert(std::fabs(view.sine_d8 - std::sin(kWorkerViewHalfFovAngle)) < 1e-6f);
+        assert(std::fabs(view.cosine_dc - std::cos(kWorkerViewHalfFovAngle)) < 1e-6f);
+        assert(float_bits(view.aspect) == 0x3fe38e39u);
+    }
+}
+
+// 20. worker-view-release (source-2216, VA 0x421E00)
+void test_release_worker_view() {
+    struct Env {
+        WorkerViewBinding* view = nullptr;
+        std::vector<std::pair<WorkerVb0Object*, WorkerVb0Object*>> removed;
+        std::vector<WorkerReleaseOwner*> released;
+        WorkerVb0Object* observed_resource_on_release = nullptr;
+        bool clear_resource_on_slot = false;
+    };
+
+    auto remove_cb = [](WorkerVb0Object* res, WorkerVb0Object* slot, void* ud) {
+        auto* env = static_cast<Env*>(ud);
+        env->removed.push_back({res, slot});
+        if (env->clear_resource_on_slot) {
+            env->view->resource = nullptr;
+        }
+    };
+    auto release_cb = [](WorkerReleaseOwner* owner, int flags, void* ud) {
+        auto* env = static_cast<Env*>(ud);
+        assert(flags == 1);
+        assert(owner->references == 0u);
+        // Resource must still be live when release callback executes.
+        env->observed_resource_on_release = env->view->resource;
+        env->released.push_back(owner);
+    };
+
+    // Case A: null resource does nothing.
+    {
+        Vb0Pair s0{};
+        s0.init(1u);
+        WorkerViewBinding view{};
+        view.unknown[0] = 0x11223344u;
+        view.resource = nullptr;
+        view.slots[0] = &s0.obj;
+        Env env{&view, {}, {}, nullptr, false};
+        release_worker_view(view, WorkerViewReleaseHooks{remove_cb, {release_cb, &env}, &env});
+        assert(env.removed.empty());
+        assert(env.released.empty());
+        assert(view.slots[0] == &s0.obj);
+        assert(view.unknown[0] == 0x11223344u);
+    }
+
+    // Case B: sparse slots detached in order, final release observes live resource, then clears it.
+    {
+        Vb0Pair res{}, s0{}, s2{}, s3{};
+        res.init(1u);
+        s0.init(5u);
+        s2.init(6u);
+        s3.init(7u);
+
+        WorkerViewBinding view{};
+        view.unknown[4] = 0xabcdef01u;
+        view.resource = &res.obj;
+        view.slots[0] = &s0.obj;
+        view.slots[1] = nullptr;
+        view.slots[2] = &s2.obj;
+        view.slots[3] = &s3.obj;
+
+        Env env{&view, {}, {}, nullptr, false};
+        release_worker_view(view, WorkerViewReleaseHooks{remove_cb, {release_cb, &env}, &env});
+        assert(env.removed.size() == 3u);
+        assert(env.removed[0].first == &res.obj && env.removed[0].second == &s0.obj);
+        assert(env.removed[1].first == &res.obj && env.removed[1].second == &s2.obj);
+        assert(env.removed[2].first == &res.obj && env.removed[2].second == &s3.obj);
+        assert(env.released.size() == 1u && env.released[0] == &res.owner);
+        assert(env.observed_resource_on_release == &res.obj);
+        assert(view.resource == nullptr);
+        assert(view.slots[0] == &s0.obj && view.slots[2] == &s2.obj && view.slots[3] == &s3.obj);
+        assert(view.unknown[4] == 0xabcdef01u);
+    }
+
+    // Case C: remove_slot clears view.resource -> post-loop reload skips release.
+    {
+        Vb0Pair res{}, s0{}, s1{};
+        res.init(1u);
+        s0.init(1u);
+        s1.init(1u);
+        WorkerViewBinding view{};
+        view.resource = &res.obj;
+        view.slots[0] = &s0.obj;
+        view.slots[1] = &s1.obj;
+        Env env{&view, {}, {}, nullptr, true};
+        release_worker_view(view, WorkerViewReleaseHooks{remove_cb, {release_cb, &env}, &env});
+        assert(env.removed.size() == 2u);
+        assert(env.removed[0].first == &res.obj);
+        assert(env.removed[1].first == nullptr); // Reloaded after first callback cleared it.
+        assert(env.released.empty());
+        assert(res.owner.references == 1u);
+    }
+
+    // Case D: zero refcount wraps to 0xffffffff without releasing, clears resource.
+    {
+        Vb0Pair res{};
+        res.init(0u);
+        WorkerViewBinding view{};
+        view.resource = &res.obj;
+        Env env{&view, {}, {}, nullptr, false};
+        release_worker_view(view, WorkerViewReleaseHooks{remove_cb, {release_cb, &env}, &env});
+        assert(res.owner.references == 0xffffffffu);
+        assert(env.released.empty());
+        assert(view.resource == nullptr);
+    }
+}
+
+// 21 & 22. worker-ref-pointer-range-copy (source-1509) and
+//          worker-view-pointer-range-destroy (source-1525)
+void test_copy_and_destroy_worker_view_pointer_range() {
+    Vb0Pair a{}, b{}, c{};
+    a.init(1u);
+    b.init(0xffffffffu); // Wraps to 0 on copy!
+    c.init(0u);          // Wraps to 0xffffffff on destroy!
+
+    WorkerVb0Object* src[5] = {&a.obj, nullptr, &b.obj, &a.obj, &c.obj};
+    WorkerVb0Object* dst[5]{};
+
+    // Empty range returns output unchanged.
+    assert(copy_worker_view_pointer_range(src, src, dst) == dst);
+
+    // Null-output single-element address advancement without dereference/increment.
+    WorkerVb0Object** null_adv = copy_worker_view_pointer_range(src, src + 1, nullptr);
+    assert(reinterpret_cast<std::uintptr_t>(null_adv) == sizeof(WorkerVb0Object*));
+    assert(a.owner.references == 1u);
+
+    // Full copy retains non-null entries with 32-bit wraparound.
+    WorkerVb0Object** out_end = copy_worker_view_pointer_range(src, src + 5, dst);
+    assert(out_end == dst + 5);
+    for (std::size_t i = 0; i < 5u; ++i) {
+        assert(dst[i] == src[i]);
+    }
+    assert(a.owner.references == 3u);
+    assert(b.owner.references == 0u);
+    assert(c.owner.references == 1u);
+
+    // Destroy range decrements non-null entries and calls release(owner, 1) on zero.
+    std::vector<WorkerReleaseOwner*> released;
+    auto on_release = [](WorkerReleaseOwner* owner, int flags, void* ud) {
+        assert(flags == 1);
+        assert(owner->references == 0u);
+        static_cast<std::vector<WorkerReleaseOwner*>*>(ud)->push_back(owner);
+    };
+    b.owner.references = 1u;
+    c.owner.references = 0u; // Will wrap to 0xffffffff (no release).
+    a.owner.references = 2u; // Two entries in dst -> hits 0 on second!
+    destroy_worker_view_pointer_range(dst, dst + 5, WorkerReleaseHooks{on_release, &released});
+    assert(a.owner.references == 0u);
+    assert(b.owner.references == 0u);
+    assert(c.owner.references == 0xffffffffu);
+    assert(released.size() == 2u);
+    assert(released[0] == &b.owner);
+    assert(released[1] == &a.owner);
+    // Pointer slots themselves are preserved.
+    for (std::size_t i = 0; i < 5u; ++i) {
+        assert(dst[i] == src[i]);
+    }
+}
+
+// 23 & 24. worker-view-pointer-vector-reallocate (source-1981) and
+//          worker-reference-vector-storage-release (source-2223)
+void test_worker_view_pointer_vector_reallocate_and_release() {
+    struct AllocEnv {
+        WorkerViewPointerVector* vec = nullptr;
+        bool fail_alloc = false;
+        int bad_alloc_calls = 0;
+        std::vector<std::size_t> alloc_sizes;
+        std::vector<void*> dealloc_ptrs;
+        std::vector<WorkerReleaseOwner*> released;
+        WorkerReleaseOwner* decrement_in_alloc = nullptr;
+        WorkerVb0Object** mutate_begin_on_release = nullptr;
+        bool set_begin_null_on_release = false;
+        bool mutate_fields_in_dealloc = false;
+    };
+
+    auto alloc_cb = [](std::size_t bytes, void* ud) -> void* {
+        auto* env = static_cast<AllocEnv*>(ud);
+        env->alloc_sizes.push_back(bytes);
+        if (env->decrement_in_alloc != nullptr) {
+            --env->decrement_in_alloc->references;
+        }
+        if (env->fail_alloc) {
+            return nullptr;
+        }
+        return std::malloc(bytes);
+    };
+    auto dealloc_cb = [](void* ptr, void* ud) {
+        auto* env = static_cast<AllocEnv*>(ud);
+        env->dealloc_ptrs.push_back(ptr);
+        if (env->mutate_fields_in_dealloc && env->vec != nullptr) {
+            env->vec->begin = reinterpret_cast<WorkerVb0Object**>(0x100u);
+            env->vec->end = reinterpret_cast<WorkerVb0Object**>(0x200u);
+            env->vec->capacity_end = reinterpret_cast<WorkerVb0Object**>(0x300u);
+        }
+        std::free(ptr);
+    };
+    auto bad_alloc_cb = [](void* ud) { ++static_cast<AllocEnv*>(ud)->bad_alloc_calls; };
+    auto release_cb = [](WorkerReleaseOwner* owner, int flags, void* ud) {
+        auto* env = static_cast<AllocEnv*>(ud);
+        assert(flags == 1);
+        env->released.push_back(owner);
+        if (env->set_begin_null_on_release && env->vec != nullptr) {
+            env->vec->begin = nullptr;
+        } else if (env->mutate_begin_on_release != nullptr && env->vec != nullptr) {
+            env->vec->begin = env->mutate_begin_on_release;
+        }
+    };
+
+    // Case A: capacity overflow and allocation failure invoke on_bad_alloc without mutating vector.
+    {
+        WorkerViewPointerVector vec{};
+        AllocEnv env{};
+        env.vec = &vec;
+        WorkerViewVectorHooks hooks{alloc_cb, dealloc_cb, bad_alloc_cb, {release_cb, &env}, &env};
+
+        assert(!reallocate_worker_view_pointer_vector(vec, kWorkerViewVectorMaxCapacity + 1u, hooks));
+        assert(env.bad_alloc_calls == 1);
+        assert(env.alloc_sizes.empty());
+        assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+
+        env.fail_alloc = true;
+        assert(!reallocate_worker_view_pointer_vector(vec, 4u, hooks));
+        assert(env.bad_alloc_calls == 2);
+        assert(env.alloc_sizes.size() == 1u &&
+               env.alloc_sizes[0] == 4u * sizeof(WorkerVb0Object*));
+        assert(vec.begin == nullptr);
+    }
+
+    // Case B: grow, populate, reallocate with alloc-side refcount drop triggering destroy, shrink to 0.
+    {
+        Vb0Pair a{}, b{};
+        a.init(1u);
+        b.init(2u);
+
+        WorkerViewPointerVector vec{};
+        AllocEnv env{};
+        env.vec = &vec;
+        WorkerViewVectorHooks hooks{alloc_cb, dealloc_cb, bad_alloc_cb, {release_cb, &env}, &env};
+
+        assert(reallocate_worker_view_pointer_vector(vec, 3u, hooks));
+        assert(vec.begin != nullptr && vec.end == vec.begin && vec.capacity_end == vec.begin + 3);
+        vec.begin[0] = &a.obj;
+        vec.begin[1] = nullptr;
+        vec.begin[2] = &b.obj;
+        vec.end = vec.begin + 3;
+
+        // During next reallocate, alloc_cb drops a's refcount by 1 (1 -> 0 -> copy +1 -> destroy -1 => 0!).
+        WorkerVb0Object** old_buf = vec.begin;
+        env.decrement_in_alloc = &a.owner;
+        assert(reallocate_worker_view_pointer_vector(vec, 6u, hooks));
+        env.decrement_in_alloc = nullptr;
+        assert(vec.begin != old_buf);
+        assert(vec.end == vec.begin + 3);
+        assert(vec.capacity_end == vec.begin + 6);
+        assert(vec.begin[0] == &a.obj && vec.begin[1] == nullptr && vec.begin[2] == &b.obj);
+        assert(a.owner.references == 0u);
+        assert(b.owner.references == 2u);
+        assert(env.released.size() == 1u && env.released[0] == &a.owner);
+        assert(env.dealloc_ptrs.size() == 1u && env.dealloc_ptrs[0] == old_buf);
+
+        // Shrink empty vector to capacity 0.
+        a.owner.references = 1u;
+        vec.end = vec.begin;
+        WorkerVb0Object** buf2 = vec.begin;
+        assert(reallocate_worker_view_pointer_vector(vec, 0u, hooks));
+        assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+        assert(env.dealloc_ptrs.size() == 2u && env.dealloc_ptrs[1] == buf2);
+    }
+
+    // Case C: release_worker_view_pointer_vector_storage edge cases (source-2223).
+    {
+        // Null begin leaves end/capacity_end untouched and never calls deallocate.
+        WorkerViewPointerVector vec{};
+        vec.begin = nullptr;
+        vec.end = reinterpret_cast<WorkerVb0Object**>(0x1230u);
+        vec.capacity_end = reinterpret_cast<WorkerVb0Object**>(0x4560u);
+        AllocEnv env{};
+        env.vec = &vec;
+        WorkerViewVectorHooks hooks{alloc_cb, dealloc_cb, bad_alloc_cb, {release_cb, &env}, &env};
+        release_worker_view_pointer_vector_storage(vec, hooks);
+        assert(env.dealloc_ptrs.empty());
+        assert(vec.end == reinterpret_cast<WorkerVb0Object**>(0x1230u));
+        assert(vec.capacity_end == reinterpret_cast<WorkerVb0Object**>(0x4560u));
+
+        // Destroy callback mutates vec.begin to nullptr; deallocate receives nullptr;
+        // deallocate mutates vec fields; release clears all 3 to nullptr afterwards.
+        Vb0Pair x{};
+        x.init(1u);
+        WorkerVb0Object* backing[2] = {&x.obj, nullptr};
+        vec.begin = backing;
+        vec.end = backing + 2;
+        vec.capacity_end = backing + 1; // Intentionally before end; capacity is ignored!
+        env.set_begin_null_on_release = true;
+        env.mutate_fields_in_dealloc = true;
+        release_worker_view_pointer_vector_storage(vec, hooks);
+        assert(env.released.size() == 1u && env.released[0] == &x.owner);
+        assert(env.dealloc_ptrs.size() == 1u && env.dealloc_ptrs[0] == nullptr);
+        assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+    }
+
+    // Case D: default hooks (::operator new / ::operator delete) end-to-end.
+    {
+        Vb0Pair v{};
+        v.init(1u);
+        WorkerViewPointerVector vec{};
+        assert(reallocate_worker_view_pointer_vector(vec, 2u));
+        vec.begin[0] = &v.obj;
+        vec.end = vec.begin + 1;
+        assert(reallocate_worker_view_pointer_vector(vec, 4u));
+        assert(vec.end - vec.begin == 1 && vec.capacity_end - vec.begin == 4);
+        assert(v.owner.references == 1u);
+        release_worker_view_pointer_vector_storage(vec);
+        assert(v.owner.references == 0u);
+        assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+    }
+}
+
+// 25. worker-view-pivot-order (source-1553, VA 0x42C5C0)
+void test_worker_view_pivot_order() {
+    constexpr std::int32_t kMin = std::numeric_limits<std::int32_t>::min();
+    constexpr std::int32_t kMax = std::numeric_limits<std::int32_t>::max();
+
+    // Span == 40 (41 elements): only first, middle, last are ordered.
+    {
+        std::vector<WorkerViewSortItem> items(41u);
+        std::vector<WorkerViewSortItem*> ptrs(41u);
+        for (std::size_t i = 0; i < 41u; ++i) {
+            items[i].opaque[0] = static_cast<std::uint8_t>(i);
+            items[i].priority = static_cast<std::int32_t>(100 - i);
+            ptrs[i] = &items[i];
+        }
+        items[0].priority = kMax;
+        items[20].priority = 0;
+        items[40].priority = kMin;
+
+        worker_view_pivot_order(ptrs.data(), ptrs.data() + 20, ptrs.data() + 40);
+        assert(ptrs[0]->priority == kMin);
+        assert(ptrs[20]->priority == 0);
+        assert(ptrs[40]->priority == kMax);
+        // Non-sampled index 5 must remain untouched at span == 40.
+        assert(ptrs[5] == &items[5] && items[5].opaque[0] == 5u);
+    }
+
+    // Span == 41 (42 elements): Tukey's ninther with step = (41 + 1) / 8 = 5.
+    {
+        std::vector<WorkerViewSortItem> items(42u);
+        std::vector<WorkerViewSortItem*> ptrs(42u);
+        for (std::size_t i = 0; i < 42u; ++i) {
+            items[i].opaque[0x187] = static_cast<std::uint8_t>(i ^ 0x5au);
+            items[i].priority = static_cast<std::int32_t>(42 - i);
+            ptrs[i] = &items[i];
+        }
+        worker_view_pivot_order(ptrs.data(), ptrs.data() + 21, ptrs.data() + 41);
+        // After ninther: each triple is sorted and (first+5, mid, last-5) are sorted.
+        assert(ptrs[0]->priority <= ptrs[10]->priority);
+        assert(ptrs[5]->priority <= ptrs[21]->priority);
+        assert(ptrs[21]->priority <= ptrs[36]->priority);
+        // Unsampled index 1 remains untouched.
+        assert(ptrs[1] == &items[1] && items[1].opaque[0x187] == (1u ^ 0x5au));
+    }
+}
+
+// 26..30. worker-view-heap-push (source-1542), worker-view-heap-sift (source-1547),
+//         worker-view-heap-prepare (source-1549), worker-view-heap-finish (source-1546),
+//         and worker-view-pointer-small-sort (source-1535)
+void test_worker_view_heap_and_small_sort() {
+    constexpr std::int32_t kMin = std::numeric_limits<std::int32_t>::min();
+    constexpr std::int32_t kMax = std::numeric_limits<std::int32_t>::max();
+
+    // A. worker_view_heap_push with separate value slot and heap-aliased value slot.
+    {
+        WorkerViewSortItem items[5]{};
+        items[0].priority = 50;
+        items[1].priority = 30;
+        items[2].priority = 40;
+        items[3].priority = 10;
+        items[4].priority = 45;
+
+        WorkerViewSortItem* heap[4] = {&items[0], &items[1], &items[2], &items[3]};
+        WorkerViewSortItem* val = &items[4];
+        worker_view_heap_push(heap, 3, 0, &val);
+        // 45 rises past parent 30 (idx 1), stops below 50 (idx 0).
+        assert(heap[0] == &items[0] && heap[1] == &items[4] && heap[3] == &items[1]);
+
+        // Equal priority stops without moving parent.
+        WorkerViewSortItem eq{};
+        eq.priority = 50;
+        WorkerViewSortItem* eq_ptr = &eq;
+        worker_view_heap_push(heap, 1, 0, &eq_ptr);
+        assert(heap[0] == &items[0] && heap[1] == &eq);
+
+        // Aliased value slot: value points to heap[3], which gets overwritten on first move!
+        items[0].priority = 10;
+        items[1].priority = 20;
+        items[2].priority = 5;
+        items[3].priority = 30;
+        WorkerViewSortItem* aliased[4] = {&items[0], &items[1], &items[2], &items[3]};
+        // First step: parent=1 (20 < 30), writes aliased[3]=items[1](20), hole=1.
+        // Second step reloads *value == aliased[3] == items[1](20): parent=0 (10 < 20),
+        // writes aliased[1]=items[0](10), hole=0, then writes aliased[0]=*value (items[1]).
+        worker_view_heap_push(aliased, 3, 0, &aliased[3]);
+        assert(aliased[0] == &items[1]);
+        assert(aliased[1] == &items[0]);
+        assert(aliased[3] == &items[1]);
+    }
+
+    // B. worker_view_heap_sift chooses right child on equal priorities and handles child == length.
+    {
+        WorkerViewSortItem root{}, left{}, right{}, val_item{};
+        root.priority = 100;
+        left.priority = 50;
+        right.priority = 50;
+        val_item.priority = 10;
+
+        WorkerViewSortItem* heap[3] = {&root, &left, &right};
+        WorkerViewSortItem* val = &val_item;
+        worker_view_heap_sift(heap, 0, 3, &val);
+        // Equal children -> right child (idx 2) moves to root, val_item lands at idx 2.
+        assert(heap[0] == &right && heap[1] == &left && heap[2] == &val_item);
+
+        // Even length (2): child == length -> single left child moves up.
+        WorkerViewSortItem* heap2[2] = {&root, &left};
+        worker_view_heap_sift(heap2, 0, 2, &val);
+        assert(heap2[0] == &left && heap2[1] == &val_item);
+    }
+
+    // C. worker_view_heap_prepare + worker_view_heap_finish across sizes 0..37 with extremes/dups.
+    {
+        std::uint32_t rng = 0x12345678u;
+        auto next_key = [&rng]() -> std::int32_t {
+            rng = rng * 1664525u + 1013904223u;
+            switch (rng & 7u) {
+            case 0u:
+                return kMin;
+            case 1u:
+                return kMax;
+            case 2u:
+                return 0;
+            case 3u:
+                return -1;
+            default:
+                return static_cast<std::int32_t>(rng) >> 24;
+            }
+        };
+
+        for (std::size_t n = 0; n <= 37u; ++n) {
+            std::vector<WorkerViewSortItem> items(n);
+            std::vector<WorkerViewSortItem*> ptrs(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                items[i].opaque[0] = static_cast<std::uint8_t>(i);
+                items[i].priority = next_key();
+                ptrs[i] = &items[i];
+            }
+            worker_view_heap_prepare(ptrs.data(), ptrs.data() + n);
+            for (std::size_t i = 1; i < n; ++i) {
+                assert(ptrs[(i - 1u) / 2u]->priority >= ptrs[i]->priority);
+            }
+            worker_view_heap_finish(ptrs.data(), ptrs.data() + n, 0xdeadbeefu);
+            for (std::size_t i = 1; i < n; ++i) {
+                assert(ptrs[i - 1u]->priority <= ptrs[i]->priority);
+            }
+            for (std::size_t i = 0; i < n; ++i) {
+                assert(items[i].opaque[0] == static_cast<std::uint8_t>(i));
+            }
+        }
+    }
+
+    // D. worker_view_pointer_small_sort: empty, prepend-below-first, stability, signed extremes.
+    {
+        worker_view_pointer_small_sort(nullptr, nullptr);
+
+        WorkerViewSortItem items[8]{};
+        const std::int32_t keys[8] = {5, 1, 5, kMin, 0, 1, kMax, -1};
+        WorkerViewSortItem* ptrs[8]{};
+        for (std::size_t i = 0; i < 8u; ++i) {
+            items[i].opaque[0] = static_cast<std::uint8_t>(i);
+            items[i].priority = keys[i];
+            ptrs[i] = &items[i];
+        }
+        worker_view_pointer_small_sort(ptrs, ptrs + 8);
+        // Expected stable order: kMin(3), -1(7), 0(4), 1(1), 1(5), 5(0), 5(2), kMax(6).
+        const std::size_t expected_idx[8] = {3u, 7u, 4u, 1u, 5u, 0u, 2u, 6u};
+        for (std::size_t i = 0; i < 8u; ++i) {
+            assert(ptrs[i] == &items[expected_idx[i]]);
+            assert(ptrs[i]->opaque[0] == static_cast<std::uint8_t>(expected_idx[i]));
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1459,6 +2080,12 @@ int main() {
     test_construct_resource_name_handle();
     test_set_worker_resource_handle();
     test_update_worker_resource_states();
-    std::printf("test-worker: all 20 consolidated worker routines passed\n");
+    test_construct_worker_view();
+    test_release_worker_view();
+    test_copy_and_destroy_worker_view_pointer_range();
+    test_worker_view_pointer_vector_reallocate_and_release();
+    test_worker_view_pivot_order();
+    test_worker_view_heap_and_small_sort();
+    std::printf("test-worker: all 32 consolidated worker routines passed\n");
     return 0;
 }
