@@ -348,4 +348,317 @@ void stop_cleanup(WorkerQueueContext& ctx, const WorkerStopCleanupHooks& hooks) 
     ctx.cleaning = 0u;
 }
 
+const char* narrow_text_c_str(const InlineNarrowText& text) {
+    if (text.capacity >= 16u) {
+        const char* ptr = nullptr;
+        std::memcpy(&ptr, text.buffer, sizeof(ptr));
+        return ptr;
+    }
+    return reinterpret_cast<const char*>(text.buffer);
+}
+
+// Original VA 0x48DC50, RVA 0x8DC50 (15 bytes), source-237.
+std::uint32_t worker_dispatch(void* argument) {
+    return static_cast<WorkerRunnable*>(argument)->run();
+}
+
+// Original VA 0x48DBB0, RVA 0x8DBB0 (16 bytes), source-238.
+void destroy_worker_thread(WorkerThreadBase& worker, const WorkerLifecycleHooks& hooks) {
+    const std::uint32_t saved_handle = worker.handle;
+    worker.vtable = kWorkerBaseVtable;
+    if (hooks.close_handle) {
+        (void)hooks.close_handle(saved_handle, hooks.user_data);
+    }
+}
+
+// Original VA 0x48DB80, RVA 0x8DB80 (44 bytes), source-240.
+WorkerThreadBase* delete_worker_thread(WorkerThreadBase& worker,
+                                       std::uint32_t flags,
+                                       const WorkerLifecycleHooks& hooks) {
+    const std::uint32_t saved_handle = worker.handle;
+    worker.vtable = kWorkerBaseVtable;
+    if (hooks.close_handle) {
+        (void)hooks.close_handle(saved_handle, hooks.user_data);
+    }
+    if ((flags & 1u) != 0u && hooks.delete_storage) {
+        hooks.delete_storage(&worker, hooks.user_data);
+    }
+    return &worker;
+}
+
+// Original VA 0x48DBC0, RVA 0x8DBC0 (130 bytes), source-242.
+bool start_worker_thread(WorkerThreadBase& worker,
+                         bool suspended,
+                         const WorkerStartHooks& hooks) {
+    worker.handle = hooks.begin_thread
+                        ? hooks.begin_thread(nullptr,
+                                             0u,
+                                             hooks.entry,
+                                             &worker,
+                                             suspended ? kCreateSuspendedFlag : 0u,
+                                             &worker.thread_id,
+                                             hooks.user_data)
+                        : kInvalidThreadHandle;
+    // Preserve the original's -1 sentinel; zero is treated as success.
+    if (worker.handle == kInvalidThreadHandle) {
+        return false;
+    }
+    std::int32_t priority = 0;
+    if (worker.priority_mode == 0u) {
+        priority = -1;
+    } else if (worker.priority_mode == 2u) {
+        priority = 1;
+    }
+    if (hooks.set_thread_priority) {
+        (void)hooks.set_thread_priority(worker.handle, priority, hooks.user_data);
+    }
+    return true;
+}
+
+// Original VA 0x528120, RVA 0x127120, source-1972.
+ApplicationWorker* create_application_worker(ApplicationWorker& worker,
+                                             std::uint32_t owner_value,
+                                             const ApplicationWorkerHooks& hooks) {
+    worker.owner = owner_value;
+    worker.thread.vtable = kWorkerBaseVtable;
+    worker.thread.priority_mode = 1u;
+    worker.thread.handle = 0u;
+    worker.thread.thread_id = 0u;
+    worker.outer_vtable = kAppWorkerOuterVtable;
+    worker.thread.vtable = kAppWorkerInnerVtable;
+    worker.stop = 0u;
+    worker.completion_event = hooks.create_event
+                                  ? hooks.create_event(nullptr, 1, 0, nullptr, hooks.user_data)
+                                  : 0u;
+    worker.request_event = hooks.create_event
+                               ? hooks.create_event(nullptr, 1, 0, nullptr, hooks.user_data)
+                               : 0u;
+    worker.thread.handle = hooks.begin_thread
+                               ? hooks.begin_thread(nullptr,
+                                                    0u,
+                                                    hooks.entry,
+                                                    &worker.thread,
+                                                    0u,
+                                                    &worker.thread.thread_id,
+                                                    hooks.user_data)
+                               : kInvalidThreadHandle;
+    // Preserve the original's -1 sentinel; callback may have mutated priority_mode.
+    if (worker.thread.handle != kInvalidThreadHandle) {
+        std::int32_t priority = 0;
+        if (worker.thread.priority_mode == 0u) {
+            priority = -1;
+        } else if (worker.thread.priority_mode == 2u) {
+            priority = 1;
+        }
+        if (hooks.set_thread_priority) {
+            (void)hooks.set_thread_priority(worker.thread.handle, priority, hooks.user_data);
+        }
+    }
+    if (hooks.wait_for_single_object) {
+        (void)hooks.wait_for_single_object(worker.completion_event, kWaitInfinite, hooks.user_data);
+    }
+    return &worker;
+}
+
+// Original VA 0x4242E0, RVA 0x242E0 (150 bytes), source-410.
+WorkerState* construct_worker_state(WorkerState& state) {
+    for (std::size_t pair = 0; pair < 12u; ++pair) {
+        const std::size_t i = pair * 2u;
+        state.values[i] = 0.6f;
+        state.zero_words_a[i] = 0u;
+        state.zero_words_b[i] = 0u;
+        state.state_words[i] = 2u;
+        state.flag_bytes[pair * 3u] = 0u;
+        state.records[pair].words[0] = 0u;
+
+        state.values[i + 1u] = 0.6f;
+        state.zero_words_a[i + 1u] = 0u;
+        state.zero_words_b[i + 1u] = 0u;
+        state.state_words[i + 1u] = 2u;
+        state.flag_bytes[pair * 3u + 1u] = 0u;
+        state.records[pair].words[1] = 0u;
+
+        state.flag_bytes[pair * 3u + 2u] = 0u;
+        state.records[pair].words[2] = 0u;
+    }
+    return &state;
+}
+
+// Original VA 0x482BC0, RVA 0x82BC0, source-2000.
+WorkerEmbedded* construct_worker_embedded(WorkerEmbedded& embedded,
+                                          const WorkerEmbeddedHooks& hooks) {
+    auto set_identity = [](Matrix3x4& matrix) {
+        for (std::size_t i = 0; i < 12u; ++i) {
+            matrix.values[i] = (i == 0u || i == 4u || i == 8u) ? 1.0f : 0.0f;
+        }
+    };
+    embedded.vtable = kWorkerEmbeddedVtable;
+    set_identity(embedded.transform);
+    for (std::size_t i = 0; i < 7u; ++i) {
+        embedded.unknown_34[i] = 0u;
+    }
+    embedded.unknown_50 = 10.0f;
+    for (std::size_t i = 0; i < 3u; ++i) {
+        embedded.unknown_54[i] = 0u;
+    }
+    embedded.flags_60 = 1u;
+    for (std::size_t i = 0; i < 3u; ++i) {
+        embedded.unknown_64[i] = 0u;
+    }
+    set_identity(embedded.transform);
+    if (hooks.get_manager) {
+        WorkerEmbeddedManager* manager = hooks.get_manager(hooks.user_data);
+        if (manager != nullptr) {
+            if (hooks.append_worker) {
+                hooks.append_worker(&manager->workers, &embedded, hooks.user_data);
+            } else if (manager->workers.end != nullptr &&
+                       manager->workers.end < manager->workers.capacity_end) {
+                *manager->workers.end = &embedded;
+                ++manager->workers.end;
+            }
+        }
+    }
+    return &embedded;
+}
+
+// Original VA 0x418010, RVA 0x18010, source-1710.
+WorkerResourceNameHandle* construct_resource_name_handle(
+    WorkerResourceNameHandle& handle,
+    const char* name,
+    const WorkerResourceNameHandleHooks& hooks) {
+    handle.index = -1;
+    if (name == nullptr || name[0] == '\0') {
+        return &handle;
+    }
+
+    InlineNarrowText temporary{};
+    if (hooks.normalize_name) {
+        hooks.normalize_name(&temporary, name, hooks.user_data);
+    }
+
+    std::int32_t resolved = hooks.lookup_name
+                                ? hooks.lookup_name(narrow_text_c_str(temporary), hooks.user_data)
+                                : -1;
+    if (resolved < 0 && hooks.insert_name) {
+        // Recompute c_str() for insertion just as the original does.
+        resolved = hooks.insert_name(narrow_text_c_str(temporary), hooks.user_data);
+    }
+
+    handle.index = resolved;
+
+    if (hooks.get_pool) {
+        WorkerResourceNamePool* pool = hooks.get_pool(hooks.user_data);
+        if (pool != nullptr) {
+            const std::int32_t slot =
+                static_cast<std::int32_t>(pool->index_map[static_cast<std::ptrdiff_t>(resolved)]);
+            ++pool->records[static_cast<std::ptrdiff_t>(slot)].references;
+        }
+    }
+
+    if (temporary.capacity >= 16u && hooks.release_temporary) {
+        void* heap_pointer = nullptr;
+        std::memcpy(&heap_pointer, temporary.buffer, sizeof(heap_pointer));
+        hooks.release_temporary(heap_pointer, hooks.user_data);
+    }
+
+    return &handle;
+}
+
+// Original VA 0x43F140, RVA 0x3F140 (104 bytes), source-1903.
+void set_worker_resource_handle(WorkerManagedResource& resource,
+                                const WorkerResourceNameHandle& source,
+                                const WorkerResourceHandleSetHooks& hooks) {
+    std::int32_t old = resource.handle;
+    if (old != source.index) {
+        if (old >= 0 && hooks.get_pool) {
+            WorkerResourceNamePool* pool = hooks.get_pool(hooks.user_data);
+            if (pool != nullptr) {
+                const std::int32_t slot =
+                    static_cast<std::int32_t>(pool->index_map[static_cast<std::ptrdiff_t>(old)]);
+                WorkerResourceNameRecord& record =
+                    pool->records[static_cast<std::ptrdiff_t>(slot)];
+                --record.references; // Unsigned 32-bit wraparound matches i386.
+                if (record.references == 0u) {
+                    // Reload handle and re-fetch pool just as original does.
+                    old = resource.handle;
+                    WorkerResourceNamePool* remove_pool = hooks.get_pool(hooks.user_data);
+                    if (hooks.remove_handle) {
+                        hooks.remove_handle(remove_pool, old, hooks.user_data);
+                    }
+                }
+            }
+        }
+        // Reload source.index because remove_handle may have mutated it.
+        const std::int32_t next_handle = source.index;
+        resource.handle = next_handle;
+        if (next_handle >= 0 && hooks.get_pool) {
+            WorkerResourceNamePool* pool = hooks.get_pool(hooks.user_data);
+            if (pool != nullptr) {
+                const std::int32_t slot = static_cast<std::int32_t>(
+                    pool->index_map[static_cast<std::ptrdiff_t>(next_handle)]);
+                ++pool->records[static_cast<std::ptrdiff_t>(slot)].references;
+            }
+        }
+    }
+    if (hooks.mark_chain) {
+        hooks.mark_chain(&resource, hooks.user_data);
+    }
+}
+
+// Original VA 0x5C1060 (inlined in VA 0x59EFD0), source-1712.
+void commit_worker_resource_result(AsyncWorkerResource& resource, std::int32_t value) {
+    resource.saved_result = resource.result_source;
+    resource.completed = 1u;
+    resource.result = value;
+    resource.state = 0;
+}
+
+// Original VA 0x59EFD0, RVA 0x19DFD0 (222 bytes), source-1712.
+void update_worker_resource_states(AsyncWorkerResourceList& list,
+                                   const WorkerResourceStateUpdateHooks& hooks) {
+    auto element_count = [&list]() -> std::uint32_t {
+        return static_cast<std::uint32_t>(list.end - list.begin);
+    };
+    if (element_count() == 0u) {
+        return;
+    }
+
+    std::uint32_t index = 0u;
+    do {
+        AsyncWorkerResource* const item = list.begin[index];
+        const std::int32_t item_state = item->state;
+
+        if (item_state == 1) {
+            const std::int32_t query =
+                item->interface.vtable->query_state(&item->interface, item->interface.user_data);
+            if (query == 1) {
+                // Still waiting; leave state, result flags, and fields untouched.
+            } else if (query == 3) {
+                if (hooks.begin_transfer) {
+                    hooks.begin_transfer(item, hooks.user_data);
+                }
+                item->state = 2; // Written after begin_transfer returns.
+            } else {
+                const std::int32_t value =
+                    item->interface.vtable->result_code(&item->interface, item->interface.user_data);
+                commit_worker_resource_result(*item, value);
+            }
+        } else if (item_state == 2) {
+            const std::int32_t poll = item->interface.vtable->poll_transfer(
+                &item->interface, 0, item->interface.user_data);
+            if (poll == 2) {
+                const std::int32_t value =
+                    item->interface.vtable->result_code(&item->interface, item->interface.user_data);
+                commit_worker_resource_result(*item, value);
+            } else if (poll == 1) {
+                if (hooks.continue_transfer) {
+                    hooks.continue_transfer(item, hooks.user_data);
+                }
+            }
+        }
+
+        ++index;
+    } while (index < element_count());
+}
+
 } // namespace rr::recovered::worker

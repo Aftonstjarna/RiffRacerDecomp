@@ -1,17 +1,28 @@
 #pragma once
 // Consolidated Tier-3 behavioral recovery for Riff Racer first-party worker
-// request handoff, slot/record/reference lifecycle, queue dispatch, and
-// stop/prepare cleanup pipeline:
-//   - worker-request               (VA 0x4A1870, RVA 0xA1870, source-247)
-//   - worker-record-reset          (VA 0x4909E0, RVA 0x909E0, source-1164)
-//   - worker-slot-reset            (VA 0x490D30, RVA 0x90D30, source-1147)
-//   - worker-collect-slot          (VA 0x492610, RVA 0x92610, source-1988)
-//   - worker-flush-slot            (VA 0x492730, RVA 0x92730, source-1996)
-//   - worker-stop-cleanup          (VA 0x498E00, RVA 0x98E00, source-2013)
-//   - worker-prepare-cleanup       (VA 0x498F50, RVA 0x98F50, source-2005)
-//   - worker-queue-record-dispatch (VA 0x499120, RVA 0x99120, source-1243)
-//   - worker-reference-range-clear (VA 0x499710, RVA 0x99710, source-1163)
-//   - worker-record-range-clear    (VA 0x49A940, RVA 0x9A940, source-1125)
+// thread lifecycle, application/embedded/state construction, resource handle &
+// async state-machine management, request handoff, slot/record/reference
+// lifecycle, queue dispatch, and stop/prepare cleanup pipeline:
+//   - worker-resource-name-handle-construct (VA 0x418010, RVA 0x18010, source-1710)
+//   - worker-state-construct                (VA 0x4242E0, RVA 0x242E0, source-410)
+//   - worker-resource-handle-set            (VA 0x43F140, RVA 0x3F140, source-1903)
+//   - worker-embedded-construct             (VA 0x482BC0, RVA 0x82BC0, source-2000)
+//   - worker-delete                         (VA 0x48DB80, RVA 0x8DB80, source-240)
+//   - worker-destroy                        (VA 0x48DBB0, RVA 0x8DBB0, source-238)
+//   - worker-start                          (VA 0x48DBC0, RVA 0x8DBC0, source-242)
+//   - worker-dispatch                       (VA 0x48DC50, RVA 0x8DC50, source-237)
+//   - worker-record-reset                   (VA 0x4909E0, RVA 0x909E0, source-1164)
+//   - worker-slot-reset                     (VA 0x490D30, RVA 0x90D30, source-1147)
+//   - worker-collect-slot                   (VA 0x492610, RVA 0x92610, source-1988)
+//   - worker-flush-slot                     (VA 0x492730, RVA 0x92730, source-1996)
+//   - worker-stop-cleanup                   (VA 0x498E00, RVA 0x98E00, source-2013)
+//   - worker-prepare-cleanup                (VA 0x498F50, RVA 0x98F50, source-2005)
+//   - worker-queue-record-dispatch          (VA 0x499120, RVA 0x99120, source-1243)
+//   - worker-reference-range-clear          (VA 0x499710, RVA 0x99710, source-1163)
+//   - worker-record-range-clear             (VA 0x49A940, RVA 0x9A940, source-1125)
+//   - worker-request                        (VA 0x4A1870, RVA 0xA1870, source-247)
+//   - worker-thread-create                  (VA 0x528120, RVA 0x127120, source-1972)
+//   - worker-resource-state-update          (VA 0x59EFD0, RVA 0x19DFD0, source-1712)
 //
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -22,7 +33,14 @@ namespace rr::recovered::worker {
 
 // Verified 32-bit Game.exe constants and layout offsets (image base 0x400000).
 inline constexpr std::uint32_t kWaitInfinite = 0xffffffffu;
+inline constexpr std::uint32_t kInvalidThreadHandle = 0xffffffffu;
+inline constexpr std::uint32_t kCreateSuspendedFlag = 4u;
 inline constexpr std::uint32_t kUnitFloatBits = 0x3f800000u;
+inline constexpr std::uint32_t kWorkerBaseVtable = 0x009fbe20u;
+inline constexpr std::uint32_t kAppWorkerOuterVtable = 0x009fe654u;
+inline constexpr std::uint32_t kAppWorkerInnerVtable = 0x009fe644u;
+inline constexpr std::uint32_t kWorkerEmbeddedVtable = 0x009fb588u;
+inline constexpr std::uint32_t kWorkerResourceListVtable = 0x00a05a40u;
 inline constexpr std::uint8_t kRecordResetByte600 = 0x80u;
 inline constexpr std::uint32_t kWorkerSlotCount = 2u;
 inline constexpr std::uint32_t kWorkerRingCount = 3u;
@@ -426,5 +444,354 @@ void prepare_cleanup(WorkerQueueContext& ctx, const WorkerPrepareCleanupHooks& h
 /// RVA 0x98E00): runs prepare_cleanup, sets cleaning = 1, lazily creates registry,
 /// releases eligible resource references and marks pool chains, then clears cleaning = 0.
 void stop_cleanup(WorkerQueueContext& ctx, const WorkerStopCleanupHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Worker thread base lifecycle, application/embedded/state constructors,
+// resource-name handle management, and async resource state-machine update.
+// ---------------------------------------------------------------------------
+
+/// Abstract virtual dispatch target for worker_dispatch (VA 0x48DC50, source-237).
+/// Mirrors the original three-slot worker vtable (deleting_wrapper, start, run).
+class WorkerRunnable {
+public:
+    virtual ~WorkerRunnable() = default;
+    virtual WorkerRunnable* deleting_wrapper(std::uint32_t flags) = 0;
+    virtual bool start(bool suspended) = 0;
+    virtual std::uint32_t run() = 0;
+};
+
+/// Base 16-byte worker thread prefix shared by worker-destroy (VA 0x48DBB0),
+/// worker-delete (VA 0x48DB80), worker-start (VA 0x48DBC0), and embedded at +0x08
+/// inside ApplicationWorker (VA 0x528120).
+struct WorkerThreadBase {
+    std::uint32_t vtable = 0;        // original +0x00 (base vtable 0x009fbe20)
+    std::uint32_t priority_mode = 0; // original +0x04 (0=low, 1=normal, 2=high, others normal)
+    std::uint32_t handle = 0;        // original +0x08
+    std::uint32_t thread_id = 0;     // original +0x0c
+};
+static_assert(sizeof(WorkerThreadBase) == 16u, "WorkerThreadBase size mismatch");
+static_assert(offsetof(WorkerThreadBase, handle) == 8u, "WorkerThreadBase handle offset mismatch");
+
+/// Explicit hooks for destroy_worker_thread (VA 0x48DBB0) and delete_worker_thread (VA 0x48DB80).
+struct WorkerLifecycleHooks {
+    std::int32_t (*close_handle)(std::uint32_t handle, void* user_data) = nullptr;
+    void (*delete_storage)(void* object, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+using WorkerThreadEntryFn = std::uint32_t (*)(void* argument);
+
+/// Explicit OS/CRT hooks for start_worker_thread (VA 0x48DBC0, source-242).
+struct WorkerStartHooks {
+    std::uint32_t (*begin_thread)(void* security,
+                                  std::uint32_t stack_size,
+                                  WorkerThreadEntryFn entry,
+                                  void* arglist,
+                                  std::uint32_t initflag,
+                                  std::uint32_t* thrdaddr,
+                                  void* user_data) = nullptr;
+    std::int32_t (*set_thread_priority)(std::uint32_t handle,
+                                        std::int32_t priority,
+                                        void* user_data) = nullptr;
+    WorkerThreadEntryFn entry = nullptr;
+    void* user_data = nullptr;
+};
+
+/// 0x2c-byte application worker constructed and started by create_application_worker
+/// (VA 0x528120, RVA 0x127120, source-1972). Fields +0x20, +0x24, and trailing
+/// padding are deliberately untouched by construction.
+struct ApplicationWorker {
+    std::uint32_t outer_vtable = 0;     // +0x00 (0x009fe654)
+    std::uint32_t owner = 0;            // +0x04 opaque caller argument
+    WorkerThreadBase thread{};          // +0x08..+0x17 (vtable 0x009fbe20 -> 0x009fe644)
+    std::uint32_t request_event = 0;    // +0x18
+    std::uint32_t completion_event = 0; // +0x1c
+    std::uint32_t field_20 = 0;         // +0x20 untouched
+    std::uint32_t field_24 = 0;         // +0x24 untouched
+    std::uint8_t stop = 0;              // +0x28
+    std::uint8_t padding[3]{};          // +0x29..+0x2b untouched
+};
+static_assert(sizeof(ApplicationWorker) == 0x2cu, "ApplicationWorker size mismatch");
+static_assert(offsetof(ApplicationWorker, thread) == 0x08u,
+              "ApplicationWorker thread offset mismatch");
+static_assert(offsetof(ApplicationWorker, request_event) == 0x18u,
+              "ApplicationWorker request_event offset mismatch");
+static_assert(offsetof(ApplicationWorker, completion_event) == 0x1cu,
+              "ApplicationWorker completion_event offset mismatch");
+static_assert(offsetof(ApplicationWorker, stop) == 0x28u,
+              "ApplicationWorker stop offset mismatch");
+
+/// Explicit OS/CRT hooks for create_application_worker (VA 0x528120, source-1972).
+struct ApplicationWorkerHooks {
+    std::uint32_t (*create_event)(void* security,
+                                  std::int32_t manual_reset,
+                                  std::int32_t initial_state,
+                                  const char* name,
+                                  void* user_data) = nullptr;
+    std::uint32_t (*begin_thread)(void* security,
+                                  std::uint32_t stack_size,
+                                  WorkerThreadEntryFn entry,
+                                  void* arglist,
+                                  std::uint32_t initflag,
+                                  std::uint32_t* thrdaddr,
+                                  void* user_data) = nullptr;
+    std::int32_t (*set_thread_priority)(std::uint32_t handle,
+                                        std::int32_t priority,
+                                        void* user_data) = nullptr;
+    std::uint32_t (*wait_for_single_object)(std::uint32_t handle,
+                                            std::uint32_t timeout_ms,
+                                            void* user_data) = nullptr;
+    WorkerThreadEntryFn entry = nullptr;
+    void* user_data = nullptr;
+};
+
+/// 12-byte record entry inside WorkerState (VA 0x4242E0, source-410).
+struct WorkerStateRecord {
+    std::uint32_t words[3]{};
+};
+
+/// 0x234-byte worker state object initialized pairwise by construct_worker_state
+/// (VA 0x4242E0, RVA 0x242E0, source-410).
+struct WorkerState {
+    float values[24]{};               // +0x000: IEEE binary32 0x3f19999a (0.6f)
+    std::uint32_t zero_words_a[24]{}; // +0x060
+    std::uint32_t zero_words_b[24]{}; // +0x0c0
+    std::uint32_t state_words[24]{};  // +0x120: 2u
+    std::uint8_t flag_bytes[36]{};    // +0x180
+    WorkerStateRecord records[12]{};  // +0x1a4
+};
+static_assert(sizeof(WorkerState) == 0x234u, "WorkerState size mismatch");
+static_assert(offsetof(WorkerState, zero_words_a) == 0x60u, "WorkerState zero_words_a offset");
+static_assert(offsetof(WorkerState, zero_words_b) == 0xc0u, "WorkerState zero_words_b offset");
+static_assert(offsetof(WorkerState, state_words) == 0x120u, "WorkerState state_words offset");
+static_assert(offsetof(WorkerState, flag_bytes) == 0x180u, "WorkerState flag_bytes offset");
+static_assert(offsetof(WorkerState, records) == 0x1a4u, "WorkerState records offset");
+
+/// 0x70-byte embedded worker object constructed by construct_worker_embedded
+/// (VA 0x482BC0, RVA 0x82BC0, source-2000). Reuses Matrix3x4 from common/types.hpp.
+struct WorkerEmbedded {
+    std::uint32_t vtable = 0;       // +0x00 (0x009fb588)
+    Matrix3x4 transform{};          // +0x04..+0x33 (3x3 identity + zero translation)
+    std::uint32_t unknown_34[7]{};  // +0x34..+0x4f
+    float unknown_50 = 0.0f;        // +0x50 (10.0f)
+    std::uint32_t unknown_54[3]{};  // +0x54..+0x5f
+    std::uint16_t flags_60 = 0;     // +0x60 (1; bytes +0x62..+0x63 untouched)
+    std::uint16_t untouched_62 = 0; // +0x62..+0x63 preserved across construction
+    std::uint32_t unknown_64[3]{};  // +0x64..+0x6f
+};
+static_assert(sizeof(WorkerEmbedded) == 0x70u, "WorkerEmbedded size mismatch");
+static_assert(offsetof(WorkerEmbedded, transform) == 0x04u, "WorkerEmbedded transform offset");
+static_assert(offsetof(WorkerEmbedded, unknown_50) == 0x50u, "WorkerEmbedded unknown_50 offset");
+static_assert(offsetof(WorkerEmbedded, flags_60) == 0x60u, "WorkerEmbedded flags_60 offset");
+static_assert(offsetof(WorkerEmbedded, unknown_64) == 0x64u, "WorkerEmbedded unknown_64 offset");
+
+/// Vector of registered WorkerEmbedded* pointers inside WorkerEmbeddedManager.
+struct WorkerEmbeddedVector {
+    WorkerEmbedded** begin = nullptr;
+    WorkerEmbedded** end = nullptr;
+    WorkerEmbedded** capacity_end = nullptr;
+};
+
+/// Manager registering WorkerEmbedded instances (original global 0xc0d424).
+struct WorkerEmbeddedManager {
+    std::uint32_t unknown_00 = 0;
+    WorkerEmbeddedVector workers{};
+};
+
+/// Explicit hooks for construct_worker_embedded (VA 0x482BC0, source-2000).
+struct WorkerEmbeddedHooks {
+    WorkerEmbeddedManager* (*get_manager)(void* user_data) = nullptr;
+    void (*append_worker)(WorkerEmbeddedVector* vector,
+                          WorkerEmbedded* worker,
+                          void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// 8-byte record in the worker resource-name manager pool (VAs 0x418010, 0x43F140).
+struct WorkerResourceNameRecord {
+    std::int32_t pool_offset = 0;
+    std::uint32_t references = 0;
+};
+static_assert(sizeof(WorkerResourceNameRecord) == 8u, "WorkerResourceNameRecord size mismatch");
+
+/// Portable representation of the resource-name manager pool (original singleton +4)
+/// used by construct_resource_name_handle (VA 0x418010) and set_worker_resource_handle
+/// (VA 0x43F140).
+struct WorkerResourceNamePool {
+    std::int16_t* index_map = nullptr;                 // handle -> dense record index
+    std::int16_t* index_map_end = nullptr;
+    std::int16_t* index_map_capacity = nullptr;
+    std::int16_t* record_index_map = nullptr;          // dense -> handle
+    std::int16_t* record_index_map_end = nullptr;
+    std::int16_t* record_index_map_capacity = nullptr;
+    std::uint16_t* free_records = nullptr;
+    std::uint16_t* free_records_end = nullptr;
+    std::uint16_t* free_records_capacity = nullptr;
+    WorkerResourceNameRecord* records = nullptr;
+    WorkerResourceNameRecord* records_end = nullptr;
+    WorkerResourceNameRecord* records_capacity = nullptr;
+    std::int16_t live_count = 0;
+    std::int16_t max_count = 0;
+    std::int16_t high_water = 0;
+    std::int16_t free_count = 0;
+};
+
+/// 4-byte resource-name handle (VA 0x418010, source-1710; VA 0x43F140, source-1903).
+struct WorkerResourceNameHandle {
+    std::int32_t index = -1;
+};
+static_assert(sizeof(WorkerResourceNameHandle) == 4u, "WorkerResourceNameHandle size mismatch");
+
+/// Explicit dependency hooks for construct_resource_name_handle (VA 0x418010, source-1710).
+/// Uses InlineNarrowText from common/types.hpp for the normalized temporary string;
+/// when capacity >= 16, the first sizeof(void*) bytes of buffer hold the heap pointer.
+struct WorkerResourceNameHandleHooks {
+    void (*normalize_name)(InlineNarrowText* output, const char* name, void* user_data) = nullptr;
+    std::int32_t (*lookup_name)(const char* normalized_name, void* user_data) = nullptr;
+    std::int32_t (*insert_name)(const char* normalized_name, void* user_data) = nullptr;
+    WorkerResourceNamePool* (*get_pool)(void* user_data) = nullptr;
+    void (*release_temporary)(void* heap_pointer, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Resource object owning a resource-name handle at original +0x24 and chain link
+/// at original +0x0c (VA 0x43F140, source-1903).
+struct WorkerManagedResource {
+    std::uint8_t unknown_00[12]{};
+    WorkerManagedResource* next = nullptr; // original +0x0c
+    std::uint8_t unknown_10[20]{};
+    std::int32_t handle = -1;              // original +0x24
+};
+
+/// Explicit hooks for set_worker_resource_handle (VA 0x43F140, source-1903).
+struct WorkerResourceHandleSetHooks {
+    WorkerResourceNamePool* (*get_pool)(void* user_data) = nullptr;
+    void (*remove_handle)(WorkerResourceNamePool* pool,
+                          std::int32_t handle,
+                          void* user_data) = nullptr;
+    void (*mark_chain)(WorkerManagedResource* resource, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct AsyncResourceInterface;
+
+/// Virtual interface callbacks for AsyncWorkerResource (VA 0x59EFD0, source-1712).
+struct AsyncResourceInterfaceVtable {
+    std::int32_t (*query_state)(AsyncResourceInterface* iface, void* user_data) = nullptr;   // slot +0x08
+    std::int32_t (*poll_transfer)(AsyncResourceInterface* iface,
+                                  std::int32_t arg,
+                                  void* user_data) = nullptr;                                // slot +0x20
+    std::int32_t (*result_code)(AsyncResourceInterface* iface, void* user_data) = nullptr;   // slot +0x38
+};
+
+struct AsyncResourceInterface {
+    const AsyncResourceInterfaceVtable* vtable = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Portable representation of the 0xf4-byte async worker resource updated by
+/// update_worker_resource_states (VA 0x59EFD0, source-1712) and completed by
+/// commit_worker_resource_result (VA 0x5C1060).
+struct AsyncWorkerResource {
+    std::uint32_t main_vtable = 0;         // original +0x00
+    std::uint32_t unknown_04 = 0;          // original +0x04
+    AsyncResourceInterface interface{};    // original +0x08
+    std::uint8_t unknown_0c_to_63[0x58]{}; // original +0x0c..+0x63
+    std::int32_t state = 0;                // original +0x64 (1 and 2 handled)
+    std::uint8_t unknown_68_to_bf[0x58]{}; // original +0x68..+0xbf
+    std::uint32_t result_source = 0;       // original +0xc0
+    std::uint32_t saved_result = 0;        // original +0xc4
+    std::uint8_t unknown_c8_to_cf[8]{};    // original +0xc8..+0xcf
+    std::uint8_t completed = 0;            // original +0xd0
+    std::uint8_t unknown_d1_to_d3[3]{};    // original +0xd1..+0xd3
+    std::int32_t result = 0;               // original +0xd4
+    std::uint32_t unknown_d8 = 0;          // original +0xd8
+    InlineNarrowText tail_string{};        // original +0xdc..+0xf3
+};
+
+/// Dynamic list of AsyncWorkerResource* pointers (original global 0xc0055c, VA 0x59EFD0).
+struct AsyncWorkerResourceList {
+    std::uint32_t vtable = kWorkerResourceListVtable; // original +0x00
+    AsyncWorkerResource** begin = nullptr;            // original +0x04
+    AsyncWorkerResource** end = nullptr;              // original +0x08
+    AsyncWorkerResource** capacity = nullptr;         // original +0x0c
+};
+
+/// Explicit helper hooks for update_worker_resource_states (VA 0x59EFD0, source-1712).
+struct WorkerResourceStateUpdateHooks {
+    void (*begin_transfer)(AsyncWorkerResource* resource, void* user_data) = nullptr;    // VA 0x5c1790
+    void (*continue_transfer)(AsyncWorkerResource* resource, void* user_data) = nullptr; // VA 0x5c1d70
+    void* user_data = nullptr;
+};
+
+/// Helper reading a C-string view from InlineNarrowText (inline buffer when
+/// capacity < 16, stored pointer when capacity >= 16).
+const char* narrow_text_c_str(const InlineNarrowText& text);
+
+/// Worker thread virtual dispatch entry (original VA 0x48DC50, RVA 0x8DC50, source-237).
+/// Forwards `argument` as a WorkerRunnable* to `run()` and returns its result unchanged.
+std::uint32_t worker_dispatch(void* argument);
+
+/// Worker non-deleting destructor body (original VA 0x48DBB0, RVA 0x8DBB0, source-238).
+/// Snapshots handle, resets vtable to kWorkerBaseVtable, and calls close_handle;
+/// never frees, waits, or clears handle.
+void destroy_worker_thread(WorkerThreadBase& worker, const WorkerLifecycleHooks& hooks = {});
+
+/// Worker scalar deleting destructor (original VA 0x48DB80, RVA 0x8DB80, source-240).
+/// Snapshots handle, resets vtable to kWorkerBaseVtable, calls close_handle,
+/// frees storage if `(flags & 1u) != 0u`, and returns `&worker`.
+WorkerThreadBase* delete_worker_thread(WorkerThreadBase& worker,
+                                       std::uint32_t flags,
+                                       const WorkerLifecycleHooks& hooks = {});
+
+/// Starts a worker thread (original VA 0x48DBC0, RVA 0x8DBC0, source-242).
+/// Preserves the original -1 sentinel (0 is treated as success) and priority mapping
+/// (0 -> -1, 2 -> +1, others -> 0).
+bool start_worker_thread(WorkerThreadBase& worker,
+                         bool suspended,
+                         const WorkerStartHooks& hooks = {});
+
+/// Constructs and starts an ApplicationWorker (original VA 0x528120, RVA 0x127120,
+/// source-1972). Creates completion and request events, spawns the thread passing
+/// `&worker.thread`, conditionally sets thread priority, waits on completion_event,
+/// and returns `&worker`.
+ApplicationWorker* create_application_worker(ApplicationWorker& worker,
+                                             std::uint32_t owner_value,
+                                             const ApplicationWorkerHooks& hooks = {});
+
+/// Initializes a 0x234-byte WorkerState pairwise (original VA 0x4242E0, RVA 0x242E0,
+/// source-410) and returns `&state`.
+WorkerState* construct_worker_state(WorkerState& state);
+
+/// Constructs a 0x70-byte WorkerEmbedded (original VA 0x482BC0, RVA 0x82BC0, source-2000),
+/// leaving `untouched_62` unmodified, registers `&embedded` in the manager's worker vector,
+/// and returns `&embedded`.
+WorkerEmbedded* construct_worker_embedded(WorkerEmbedded& embedded,
+                                          const WorkerEmbeddedHooks& hooks = {});
+
+/// Constructs a 4-byte WorkerResourceNameHandle (original VA 0x418010, RVA 0x18010,
+/// source-1710): sets index = -1; returns early on null/empty name; normalizes,
+/// looks up (inserting on any negative result), increments mapped record refcount,
+/// releases heap temporary if capacity >= 16, and returns `&handle`.
+WorkerResourceNameHandle* construct_resource_name_handle(
+    WorkerResourceNameHandle& handle,
+    const char* name,
+    const WorkerResourceNameHandleHooks& hooks = {});
+
+/// Updates a managed resource's handle (original VA 0x43F140, RVA 0x3F140, source-1903):
+/// releases old handle (removing on refcount == 0 with reloaded handle/pool), reloads
+/// and assigns new handle, retains new handle if >= 0, and unconditionally calls mark_chain.
+void set_worker_resource_handle(WorkerManagedResource& resource,
+                                const WorkerResourceNameHandle& source,
+                                const WorkerResourceHandleSetHooks& hooks = {});
+
+/// Shared completion block (original VA 0x5C1060, inlined in VA 0x59EFD0):
+/// copies result_source to saved_result, sets completed = 1, stores result, resets state = 0.
+void commit_worker_resource_result(AsyncWorkerResource& resource, std::int32_t value);
+
+/// Advances a dynamic vector of AsyncWorkerResource* objects through states 1 and 2
+/// (original VA 0x59EFD0, RVA 0x19DFD0, source-1712), re-reading begin/end each iteration.
+void update_worker_resource_states(AsyncWorkerResourceList& list,
+                                   const WorkerResourceStateUpdateHooks& hooks = {});
 
 } // namespace rr::recovered::worker

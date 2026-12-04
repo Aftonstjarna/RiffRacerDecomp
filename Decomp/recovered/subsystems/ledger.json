@@ -264,18 +264,28 @@
       "test_binary": "test-worker",
       "oracle_verified": true,
       "provenance": [
+        "Decomp/recovered/batches/source-237",
+        "Decomp/recovered/batches/source-238",
+        "Decomp/recovered/batches/source-240",
+        "Decomp/recovered/batches/source-242",
         "Decomp/recovered/batches/source-247",
+        "Decomp/recovered/batches/source-410",
         "Decomp/recovered/batches/source-1125",
         "Decomp/recovered/batches/source-1147",
         "Decomp/recovered/batches/source-1163",
         "Decomp/recovered/batches/source-1164",
         "Decomp/recovered/batches/source-1243",
+        "Decomp/recovered/batches/source-1710",
+        "Decomp/recovered/batches/source-1712",
+        "Decomp/recovered/batches/source-1903",
+        "Decomp/recovered/batches/source-1972",
         "Decomp/recovered/batches/source-1988",
         "Decomp/recovered/batches/source-1996",
+        "Decomp/recovered/batches/source-2000",
         "Decomp/recovered/batches/source-2005",
         "Decomp/recovered/batches/source-2013"
       ],
-      "notes": "Consolidates 10 oracle-verified first-party worker routines: worker_request, clear_record_range, reset_worker_slot, clear_reference_range, reset_worker_record, dispatch_queue_record, collect_slot, flush_slot, prepare_cleanup, and stop_cleanup."
+      "notes": "Consolidates 20 oracle-verified first-party worker routines: worker_dispatch, destroy_worker_thread, delete_worker_thread, start_worker_thread, create_application_worker, construct_worker_state, construct_worker_embedded, construct_resource_name_handle, set_worker_resource_handle, update_worker_resource_states (+ commit_worker_resource_result), worker_request, clear_record_range, reset_worker_slot, clear_reference_range, reset_worker_record, dispatch_queue_record, collect_slot, flush_slot, prepare_cleanup, and stop_cleanup."
     }
   },
   "legacy_batches_audit": {

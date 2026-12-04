@@ -806,6 +806,638 @@ void test_prepare_and_stop_cleanup_linked() {
     }
 }
 
+// 11. worker-dispatch (source-237, VA 0x48DC50)
+void test_worker_dispatch() {
+    class MockWorker final : public WorkerRunnable {
+    public:
+        std::uint32_t expected_return = 0;
+        int run_calls = 0;
+        WorkerRunnable* deleting_wrapper(std::uint32_t) override { return this; }
+        bool start(bool) override { return true; }
+        std::uint32_t run() override {
+            ++run_calls;
+            return expected_return;
+        }
+    };
+
+    const std::uint32_t codes[] = {0u, 1u, 0x12345678u, 0xffffffffu};
+    for (std::uint32_t code : codes) {
+        MockWorker mock{};
+        mock.expected_return = code;
+        const std::uint32_t result = worker_dispatch(static_cast<WorkerRunnable*>(&mock));
+        assert(result == code);
+        assert(mock.run_calls == 1);
+    }
+}
+
+// 12 & 13. worker-destroy (source-238, VA 0x48DBB0) & worker-delete (source-240, VA 0x48DB80)
+void test_destroy_and_delete_worker_thread() {
+    struct Env {
+        WorkerThreadBase* worker = nullptr;
+        std::vector<std::string> log;
+        std::uint32_t closed_handle = 0;
+        void* deleted_ptr = nullptr;
+    };
+
+    auto close_cb = [](std::uint32_t handle, void* ud) -> std::int32_t {
+        auto* e = static_cast<Env*>(ud);
+        // vtable must already be reset to kWorkerBaseVtable before CloseHandle.
+        assert(e->worker->vtable == kWorkerBaseVtable);
+        e->closed_handle = handle;
+        e->log.push_back("close:" + std::to_string(handle));
+        // Mutating worker.handle inside callback proves original snapshotted handle before reset.
+        return 0;
+    };
+    auto delete_cb = [](void* ptr, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->deleted_ptr = ptr;
+        e->log.push_back("delete");
+    };
+
+    // destroy_worker_thread never calls delete_storage and never clears handle/priority/thread_id.
+    {
+        WorkerThreadBase w{0x12345678u, 2u, 0x4444u, 0x9999u};
+        Env env{&w, {}, 0u, nullptr};
+        destroy_worker_thread(w, WorkerLifecycleHooks{close_cb, delete_cb, &env});
+        assert(w.vtable == kWorkerBaseVtable);
+        assert(w.priority_mode == 2u);
+        assert(w.handle == 0x4444u);
+        assert(w.thread_id == 0x9999u);
+        assert(env.closed_handle == 0x4444u);
+        assert(env.deleted_ptr == nullptr);
+        assert(env.log.size() == 1u && env.log[0] == "close:17476");
+    }
+
+    // delete_worker_thread: flags even (bit 0 == 0) does NOT delete; flags odd (bit 0 == 1) deletes.
+    for (std::uint32_t flags : {0u, 2u, 0xfffffffeu, 1u, 3u, 0xffffffffu}) {
+        WorkerThreadBase w{0xdeadbeefu, 1u, 0x7777u, 0x8888u};
+        Env env{&w, {}, 0u, nullptr};
+        WorkerThreadBase* ret =
+            delete_worker_thread(w, flags, WorkerLifecycleHooks{close_cb, delete_cb, &env});
+        assert(ret == &w);
+        assert(w.vtable == kWorkerBaseVtable);
+        assert(w.handle == 0x7777u);
+        assert(env.closed_handle == 0x7777u);
+        if ((flags & 1u) != 0u) {
+            assert(env.deleted_ptr == &w);
+            assert(env.log.size() == 2u && env.log[1] == "delete");
+        } else {
+            assert(env.deleted_ptr == nullptr);
+            assert(env.log.size() == 1u);
+        }
+    }
+}
+
+// 14. worker-start (source-242, VA 0x48DBC0)
+void test_start_worker_thread() {
+    struct Env {
+        std::uint32_t next_handle = 0;
+        std::uint32_t next_tid = 0x5555u;
+        std::uint32_t mutate_priority_mode = 0xffffffffu;
+        std::uint32_t observed_initflag = 0;
+        WorkerThreadEntryFn observed_entry = nullptr;
+        void* observed_arglist = nullptr;
+        int set_priority_calls = 0;
+        std::int32_t observed_priority = 99;
+    };
+
+    auto begin_cb = [](void* sec, std::uint32_t stack, WorkerThreadEntryFn entry,
+                       void* arglist, std::uint32_t initflag, std::uint32_t* tid,
+                       void* ud) -> std::uint32_t {
+        auto* e = static_cast<Env*>(ud);
+        assert(sec == nullptr && stack == 0u);
+        e->observed_entry = entry;
+        e->observed_arglist = arglist;
+        e->observed_initflag = initflag;
+        *tid = e->next_tid;
+        if (e->mutate_priority_mode != 0xffffffffu) {
+            static_cast<WorkerThreadBase*>(arglist)->priority_mode = e->mutate_priority_mode;
+        }
+        return e->next_handle;
+    };
+    auto prio_cb = [](std::uint32_t, std::int32_t prio, void* ud) -> std::int32_t {
+        auto* e = static_cast<Env*>(ud);
+        ++e->set_priority_calls;
+        e->observed_priority = prio;
+        return 0; // Ignored failure return!
+    };
+
+    // Case A: -1 sentinel returns false and skips SetThreadPriority.
+    {
+        WorkerThreadBase w{kWorkerBaseVtable, 2u, 0x1111u, 0u};
+        Env env{};
+        env.next_handle = kInvalidThreadHandle;
+        env.next_tid = 0xaaaa1111u;
+        WorkerStartHooks hooks{begin_cb, prio_cb, &worker_dispatch, &env};
+        assert(!start_worker_thread(w, true, hooks));
+        assert(w.handle == kInvalidThreadHandle);
+        assert(w.thread_id == 0xaaaa1111u);
+        assert(env.observed_initflag == kCreateSuspendedFlag);
+        assert(env.observed_entry == &worker_dispatch);
+        assert(env.observed_arglist == &w);
+        assert(env.set_priority_calls == 0);
+    }
+
+    // Case B: handle == 0 is treated as success; priority_mode mapping 0->-1, 1->0, 2->+1, 7->0.
+    const std::pair<std::uint32_t, std::int32_t> modes[] = {
+        {0u, -1}, {1u, 0}, {2u, 1}, {7u, 0},
+    };
+    for (const auto& mp : modes) {
+        WorkerThreadBase w{kWorkerBaseVtable, 99u, 0x1111u, 0u};
+        Env env{};
+        env.next_handle = 0u; // Zero handle still succeeds!
+        env.mutate_priority_mode = mp.first;
+        WorkerStartHooks hooks{begin_cb, prio_cb, &worker_dispatch, &env};
+        assert(start_worker_thread(w, false, hooks));
+        assert(w.handle == 0u);
+        assert(env.observed_initflag == 0u);
+        assert(env.set_priority_calls == 1);
+        assert(env.observed_priority == mp.second);
+    }
+}
+
+// 15. worker-thread-create (source-1972, VA 0x528120)
+void test_create_application_worker() {
+    struct Env {
+        std::vector<std::string> log;
+        std::uint32_t next_events[2]{0x101u, 0x102u};
+        std::size_t event_idx = 0;
+        std::uint32_t next_handle = 0x201u;
+        std::uint32_t mutate_priority = 0xffffffffu;
+        std::int32_t observed_priority = 99;
+        void* observed_arglist = nullptr;
+    };
+
+    auto create_ev = [](void* sec, std::int32_t manual, std::int32_t initial,
+                        const char* name, void* ud) -> std::uint32_t {
+        auto* e = static_cast<Env*>(ud);
+        assert(sec == nullptr && manual == 1 && initial == 0 && name == nullptr);
+        const std::uint32_t h = e->next_events[e->event_idx++];
+        e->log.push_back("create_event:" + std::to_string(h));
+        return h;
+    };
+    auto begin_cb = [](void* sec, std::uint32_t stack, WorkerThreadEntryFn entry,
+                       void* arglist, std::uint32_t initflag, std::uint32_t* tid,
+                       void* ud) -> std::uint32_t {
+        auto* e = static_cast<Env*>(ud);
+        assert(sec == nullptr && stack == 0u && initflag == 0u && entry == &worker_dispatch);
+        e->observed_arglist = arglist;
+        *tid = 0x3333u;
+        if (e->mutate_priority != 0xffffffffu) {
+            static_cast<WorkerThreadBase*>(arglist)->priority_mode = e->mutate_priority;
+        }
+        e->log.push_back("begin_thread");
+        return e->next_handle;
+    };
+    auto prio_cb = [](std::uint32_t h, std::int32_t prio, void* ud) -> std::int32_t {
+        auto* e = static_cast<Env*>(ud);
+        e->observed_priority = prio;
+        e->log.push_back("set_priority:" + std::to_string(h) + ":" + std::to_string(prio));
+        return 1;
+    };
+    auto wait_cb = [](std::uint32_t h, std::uint32_t timeout, void* ud) -> std::uint32_t {
+        auto* e = static_cast<Env*>(ud);
+        assert(timeout == kWaitInfinite);
+        e->log.push_back("wait:" + std::to_string(h));
+        return 0u;
+    };
+
+    // Case A: normal start, verify order, embedded &worker.thread arg, untouched fields.
+    {
+        ApplicationWorker w{};
+        w.field_20 = 0x11223344u;
+        w.field_24 = 0x55667788u;
+        w.stop = 0xffu;
+        w.padding[0] = 0xa1u;
+        w.padding[1] = 0xa2u;
+        w.padding[2] = 0xa3u;
+
+        Env env{};
+        env.mutate_priority = 2u; // high -> +1
+        ApplicationWorkerHooks hooks{create_ev, begin_cb, prio_cb, wait_cb, &worker_dispatch, &env};
+        ApplicationWorker* ret = create_application_worker(w, 0xfedcba98u, hooks);
+        assert(ret == &w);
+        assert(w.outer_vtable == kAppWorkerOuterVtable);
+        assert(w.owner == 0xfedcba98u);
+        assert(w.thread.vtable == kAppWorkerInnerVtable);
+        assert(w.thread.priority_mode == 2u);
+        assert(w.thread.handle == 0x201u);
+        assert(w.thread.thread_id == 0x3333u);
+        assert(w.completion_event == 0x101u);
+        assert(w.request_event == 0x102u);
+        assert(w.stop == 0u);
+        assert(w.field_20 == 0x11223344u);
+        assert(w.field_24 == 0x55667788u);
+        assert(w.padding[0] == 0xa1u && w.padding[1] == 0xa2u && w.padding[2] == 0xa3u);
+        assert(env.observed_arglist == &w.thread);
+        assert(env.log.size() == 5u);
+        assert(env.log[0] == "create_event:257");
+        assert(env.log[1] == "create_event:258");
+        assert(env.log[2] == "begin_thread");
+        assert(env.log[3] == "set_priority:513:1");
+        assert(env.log[4] == "wait:257");
+    }
+
+    // Case B: thread_handle == -1 skips set_priority but STILL waits on completion_event.
+    {
+        ApplicationWorker w{};
+        Env env{};
+        env.next_handle = kInvalidThreadHandle;
+        ApplicationWorkerHooks hooks{create_ev, begin_cb, prio_cb, wait_cb, &worker_dispatch, &env};
+        create_application_worker(w, 0u, hooks);
+        assert(env.log.size() == 4u);
+        assert(env.log[2] == "begin_thread");
+        assert(env.log[3] == "wait:257");
+    }
+}
+
+// 16. worker-state-construct (source-410, VA 0x4242E0)
+void test_construct_worker_state() {
+    WorkerState st{};
+    std::memset(static_cast<void*>(&st), 0xcd, sizeof(st));
+    WorkerState* ret = construct_worker_state(st);
+    assert(ret == &st);
+    for (std::size_t i = 0; i < 24u; ++i) {
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &st.values[i], sizeof(bits));
+        assert(bits == 0x3f19999au); // Exact IEEE binary32 0.6f
+        assert(st.zero_words_a[i] == 0u);
+        assert(st.zero_words_b[i] == 0u);
+        assert(st.state_words[i] == 2u);
+    }
+    for (std::uint8_t b : st.flag_bytes) {
+        assert(b == 0u);
+    }
+    for (const WorkerStateRecord& r : st.records) {
+        assert(r.words[0] == 0u && r.words[1] == 0u && r.words[2] == 0u);
+    }
+}
+
+// 17. worker-embedded-construct (source-2000, VA 0x482BC0)
+void test_construct_worker_embedded() {
+    WorkerEmbedded emb{};
+    std::memset(static_cast<void*>(&emb), 0xaa, sizeof(emb));
+    emb.untouched_62 = 0xbeefu;
+
+    WorkerEmbedded* backing[4]{};
+    WorkerEmbeddedManager mgr{};
+    mgr.workers = WorkerEmbeddedVector{backing, backing, backing + 4};
+
+    struct Env {
+        WorkerEmbeddedManager* mgr = nullptr;
+        int get_calls = 0;
+        int append_calls = 0;
+    } env{&mgr, 0, 0};
+
+    auto get_mgr = [](void* ud) -> WorkerEmbeddedManager* {
+        auto* e = static_cast<Env*>(ud);
+        ++e->get_calls;
+        return e->mgr;
+    };
+    auto append_cb = [](WorkerEmbeddedVector* vec, WorkerEmbedded* w, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        ++e->append_calls;
+        assert(w->vtable == kWorkerEmbeddedVtable);
+        *vec->end++ = w;
+    };
+
+    WorkerEmbedded* ret = construct_worker_embedded(
+        emb, WorkerEmbeddedHooks{get_mgr, append_cb, &env});
+    assert(ret == &emb);
+    assert(emb.vtable == kWorkerEmbeddedVtable);
+    for (std::size_t i = 0; i < 12u; ++i) {
+        assert(emb.transform.values[i] == ((i == 0u || i == 4u || i == 8u) ? 1.0f : 0.0f));
+    }
+    for (std::uint32_t w : emb.unknown_34) assert(w == 0u);
+    assert(emb.unknown_50 == 10.0f);
+    for (std::uint32_t w : emb.unknown_54) assert(w == 0u);
+    assert(emb.flags_60 == 1u);
+    assert(emb.untouched_62 == 0xbeefu); // Preserved!
+    for (std::uint32_t w : emb.unknown_64) assert(w == 0u);
+    assert(env.get_calls == 1 && env.append_calls == 1);
+    assert(mgr.workers.end == backing + 1 && backing[0] == &emb);
+}
+
+// 18. worker-resource-name-handle-construct (source-1710, VA 0x418010)
+void test_construct_resource_name_handle() {
+    struct Env {
+        WorkerResourceNamePool* pool = nullptr;
+        std::vector<std::string> log;
+        std::int32_t lookup_result = -1;
+        std::int32_t insert_result = 0;
+        std::uint32_t temp_capacity = 15u;
+        char heap_buf[64]{};
+        void* released_ptr = nullptr;
+        int normalize_calls = 0;
+    };
+
+    auto normalize_cb = [](rr::recovered::InlineNarrowText* out, const char* name, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        ++e->normalize_calls;
+        e->log.push_back(std::string("norm:") + name);
+        const std::size_t len = std::strlen(name);
+        out->length = static_cast<std::uint32_t>(len);
+        out->capacity = e->temp_capacity;
+        if (e->temp_capacity >= 16u) {
+            std::memcpy(e->heap_buf, name, len + 1u);
+            char* ptr = e->heap_buf;
+            std::memcpy(out->buffer, &ptr, sizeof(ptr));
+        } else {
+            std::memcpy(out->buffer, name, len + 1u);
+        }
+    };
+    auto lookup_cb = [](const char* norm, void* ud) -> std::int32_t {
+        auto* e = static_cast<Env*>(ud);
+        e->log.push_back(std::string("lookup:") + norm);
+        return e->lookup_result;
+    };
+    auto insert_cb = [](const char* norm, void* ud) -> std::int32_t {
+        auto* e = static_cast<Env*>(ud);
+        e->log.push_back(std::string("insert:") + norm);
+        return e->insert_result;
+    };
+    auto get_pool_cb = [](void* ud) -> WorkerResourceNamePool* {
+        auto* e = static_cast<Env*>(ud);
+        e->log.push_back("get_pool");
+        return e->pool;
+    };
+    auto release_cb = [](void* ptr, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->released_ptr = ptr;
+        e->log.push_back("release_temp");
+    };
+
+    std::int16_t map_storage[8] = {-1, 0, 1, 2, 0, 0, 0, 0};
+    WorkerResourceNameRecord rec_storage[6]{};
+    rec_storage[0].references = 10u; // slot -1 (when records = &rec_storage[1])
+    rec_storage[1].references = 5u;  // slot 0
+    rec_storage[2].references = 0xffffffffu; // slot 1 (tests wraparound -> 0)
+    rec_storage[3].references = 2u;  // slot 2
+
+    WorkerResourceNamePool pool{};
+    pool.index_map = &map_storage[1]; // Allows index -1 safely!
+    pool.records = &rec_storage[1];   // Allows slot -1 safely!
+
+    // Case A: null and empty names return early with index = -1 and zero callbacks.
+    {
+        Env env{&pool, {}, 0, 0, 15u, {}, nullptr, 0};
+        WorkerResourceNameHandleHooks hooks{
+            normalize_cb, lookup_cb, insert_cb, get_pool_cb, release_cb, &env};
+        WorkerResourceNameHandle h1{42};
+        assert(construct_resource_name_handle(h1, nullptr, hooks) == &h1);
+        assert(h1.index == -1);
+        WorkerResourceNameHandle h2{99};
+        assert(construct_resource_name_handle(h2, "", hooks) == &h2);
+        assert(h2.index == -1);
+        assert(env.normalize_calls == 0 && env.log.empty());
+    }
+
+    // Case B: lookup hit with SSO (capacity == 15 -> NO release_temp), wraparound refcount.
+    {
+        Env env{&pool, {}, 1, 99, 15u, {}, nullptr, 0};
+        WorkerResourceNameHandleHooks hooks{
+            normalize_cb, lookup_cb, insert_cb, get_pool_cb, release_cb, &env};
+        WorkerResourceNameHandle h{-9};
+        construct_resource_name_handle(h, "short_name", hooks);
+        assert(h.index == 1);
+        assert(rec_storage[2].references == 0u); // 0xffffffff + 1 wraps to 0
+        assert(env.released_ptr == nullptr);
+        assert(env.log.size() == 3u);
+        assert(env.log[0] == "norm:short_name");
+        assert(env.log[1] == "lookup:short_name");
+        assert(env.log[2] == "get_pool");
+    }
+
+    // Case C: lookup miss (< 0, e.g. -5) falls through to insert, heap temporary (capacity == 16) released.
+    {
+        Env env{&pool, {}, -5, 2, 16u, {}, nullptr, 0};
+        WorkerResourceNameHandleHooks hooks{
+            normalize_cb, lookup_cb, insert_cb, get_pool_cb, release_cb, &env};
+        WorkerResourceNameHandle h{};
+        construct_resource_name_handle(h, "longer_resource_name_0123", hooks);
+        assert(h.index == 2);
+        assert(rec_storage[3].references == 3u);
+        assert(env.released_ptr == env.heap_buf);
+        assert(env.log.size() == 5u);
+        assert(env.log[2] == "insert:longer_resource_name_0123");
+        assert(env.log[3] == "get_pool");
+        assert(env.log[4] == "release_temp");
+    }
+
+    // Case D: negative insert result (-1) and negative int16 slot (-1) handled portably.
+    {
+        Env env{&pool, {}, -1, -1, 15u, {}, nullptr, 0};
+        WorkerResourceNameHandleHooks hooks{
+            normalize_cb, lookup_cb, insert_cb, get_pool_cb, release_cb, &env};
+        WorkerResourceNameHandle h{};
+        construct_resource_name_handle(h, "neg", hooks);
+        assert(h.index == -1);
+        assert(rec_storage[0].references == 11u);
+    }
+}
+
+// 19. worker-resource-handle-set (source-1903, VA 0x43F140)
+void test_set_worker_resource_handle() {
+    struct Env {
+        WorkerResourceNamePool* pool = nullptr;
+        WorkerManagedResource* resource = nullptr;
+        WorkerResourceNameHandle* source = nullptr;
+        int get_calls = 0;
+        int remove_calls = 0;
+        std::int32_t removed_handle = -999;
+        int mark_calls = 0;
+        bool mutate_source_in_remove = false;
+        std::int32_t mutated_source_value = -1;
+    };
+
+    auto get_pool_cb = [](void* ud) -> WorkerResourceNamePool* {
+        auto* e = static_cast<Env*>(ud);
+        ++e->get_calls;
+        return e->pool;
+    };
+    auto remove_cb = [](WorkerResourceNamePool*, std::int32_t h, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        ++e->remove_calls;
+        e->removed_handle = h;
+        if (e->mutate_source_in_remove) {
+            e->source->index = e->mutated_source_value;
+        }
+    };
+    auto mark_cb = [](WorkerManagedResource* res, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        assert(res == e->resource);
+        ++e->mark_calls;
+    };
+
+    std::int16_t map[4] = {0, 1, 2, 3};
+    WorkerResourceNameRecord recs[4]{};
+    WorkerResourceNamePool pool{};
+    pool.index_map = map;
+    pool.records = recs;
+
+    // Case A: unchanged handle -> zero pool calls, still calls mark_chain once.
+    {
+        WorkerManagedResource res{};
+        res.handle = 1;
+        recs[1].references = 3u;
+        WorkerResourceNameHandle src{1};
+        Env env{&pool, &res, &src, 0, 0, -999, 0, false, -1};
+        set_worker_resource_handle(
+            res, src, WorkerResourceHandleSetHooks{get_pool_cb, remove_cb, mark_cb, &env});
+        assert(env.get_calls == 0 && env.remove_calls == 0 && env.mark_calls == 1);
+        assert(recs[1].references == 3u);
+    }
+
+    // Case B: old drops 1->0 triggers remove_handle (2nd get_pool), remove mutates source to handle 2 (3rd get_pool).
+    {
+        WorkerManagedResource res{};
+        res.handle = 0;
+        recs[0].references = 1u;
+        recs[1].references = 5u;
+        recs[2].references = 7u;
+        WorkerResourceNameHandle src{1};
+        Env env{&pool, &res, &src, 0, 0, -999, 0, true, 2};
+        set_worker_resource_handle(
+            res, src, WorkerResourceHandleSetHooks{get_pool_cb, remove_cb, mark_cb, &env});
+        assert(env.get_calls == 3);
+        assert(env.remove_calls == 1 && env.removed_handle == 0);
+        assert(env.mark_calls == 1);
+        assert(res.handle == 2); // Reloaded mutated source!
+        assert(recs[0].references == 0u);
+        assert(recs[1].references == 5u);
+        assert(recs[2].references == 8u);
+    }
+
+    // Case C: wraparound 0 -> 0xffffffff does NOT trigger remove_handle; negative new handle skips retain.
+    {
+        WorkerManagedResource res{};
+        res.handle = 0;
+        recs[0].references = 0u;
+        WorkerResourceNameHandle src{-1};
+        Env env{&pool, &res, &src, 0, 0, -999, 0, false, -1};
+        set_worker_resource_handle(
+            res, src, WorkerResourceHandleSetHooks{get_pool_cb, remove_cb, mark_cb, &env});
+        assert(env.get_calls == 1 && env.remove_calls == 0 && env.mark_calls == 1);
+        assert(res.handle == -1);
+        assert(recs[0].references == 0xffffffffu);
+    }
+}
+
+// 20. worker-resource-state-update (source-1712, VA 0x59EFD0 + VA 0x5C1060)
+void test_update_worker_resource_states() {
+    struct ItemBehavior {
+        std::int32_t query_ret = 0;
+        std::int32_t poll_ret = 0;
+        std::int32_t result_ret = 0;
+        int query_calls = 0;
+        int poll_calls = 0;
+        int result_calls = 0;
+        AsyncWorkerResourceList* list_to_grow = nullptr;
+        AsyncWorkerResource* extra_item = nullptr;
+    };
+
+    auto query_fn = [](AsyncResourceInterface*, void* ud) -> std::int32_t {
+        auto* b = static_cast<ItemBehavior*>(ud);
+        ++b->query_calls;
+        return b->query_ret;
+    };
+    auto poll_fn = [](AsyncResourceInterface*, std::int32_t arg, void* ud) -> std::int32_t {
+        assert(arg == 0);
+        auto* b = static_cast<ItemBehavior*>(ud);
+        ++b->poll_calls;
+        if (b->list_to_grow && b->extra_item) {
+            *b->list_to_grow->end++ = b->extra_item;
+            b->extra_item = nullptr;
+        }
+        return b->poll_ret;
+    };
+    auto result_fn = [](AsyncResourceInterface*, void* ud) -> std::int32_t {
+        auto* b = static_cast<ItemBehavior*>(ud);
+        ++b->result_calls;
+        return b->result_ret;
+    };
+
+    const AsyncResourceInterfaceVtable vtbl{query_fn, poll_fn, result_fn};
+
+    struct HooksEnv {
+        std::vector<std::string> log;
+    } henv{};
+
+    auto begin_cb = [](AsyncWorkerResource* r, void* ud) {
+        // Must still be state 1 during begin_transfer; caller sets state = 2 afterward!
+        assert(r->state == 1);
+        static_cast<HooksEnv*>(ud)->log.push_back("begin_transfer");
+    };
+    auto cont_cb = [](AsyncWorkerResource* r, void* ud) {
+        assert(r->state == 2);
+        r->state = 42; // Helper owns state transition.
+        static_cast<HooksEnv*>(ud)->log.push_back("continue_transfer");
+    };
+
+    // Empty list does nothing.
+    {
+        AsyncWorkerResource* arr[1]{};
+        AsyncWorkerResourceList empty{kWorkerResourceListVtable, arr, arr, arr + 1};
+        update_worker_resource_states(
+            empty, WorkerResourceStateUpdateHooks{begin_cb, cont_cb, &henv});
+        assert(henv.log.empty());
+    }
+
+    // Exercise all transitions + dynamic growth during iteration.
+    AsyncWorkerResource items[7]{};
+    ItemBehavior beh[7]{};
+    for (std::size_t i = 0; i < 7u; ++i) {
+        items[i].interface.vtable = &vtbl;
+        items[i].interface.user_data = &beh[i];
+        items[i].result_source = 0x100u + static_cast<std::uint32_t>(i);
+    }
+
+    // 0: state 1, query 1 -> stays state 1, untouched
+    items[0].state = 1;
+    beh[0].query_ret = 1;
+    // 1: state 1, query 3 -> begin_transfer, then state = 2
+    items[1].state = 1;
+    beh[1].query_ret = 3;
+    // 2: state 1, query 0 (other) -> result_code (-7) + commit_result -> state 0
+    items[2].state = 1;
+    beh[2].query_ret = 0;
+    beh[2].result_ret = -7;
+    // 3: state 2, poll 2 -> result_code (123) + commit_result -> state 0; also appends item[6]!
+    items[3].state = 2;
+    beh[3].poll_ret = 2;
+    beh[3].result_ret = 123;
+    // 4: state 2, poll 1 -> continue_transfer (sets state = 42)
+    items[4].state = 2;
+    beh[4].poll_ret = 1;
+    // 5: state 99 -> ignored
+    items[5].state = 99;
+    // 6: dynamically appended during item[3] poll; state 2, poll 9 -> unchanged
+    items[6].state = 2;
+    beh[6].poll_ret = 9;
+
+    AsyncWorkerResource* ptrs[8] = {
+        &items[0], &items[1], &items[2], &items[3], &items[4], &items[5], nullptr, nullptr};
+    AsyncWorkerResourceList list{kWorkerResourceListVtable, ptrs, ptrs + 6, ptrs + 8};
+    beh[3].list_to_grow = &list;
+    beh[3].extra_item = &items[6];
+
+    update_worker_resource_states(list, WorkerResourceStateUpdateHooks{begin_cb, cont_cb, &henv});
+
+    assert(list.end == ptrs + 7);
+    assert(items[0].state == 1 && items[0].completed == 0u && beh[0].query_calls == 1);
+    assert(items[1].state == 2 && items[1].completed == 0u && beh[1].query_calls == 1);
+    assert(items[2].state == 0 && items[2].completed == 1u && items[2].result == -7 &&
+           items[2].saved_result == 0x102u);
+    assert(items[3].state == 0 && items[3].completed == 1u && items[3].result == 123 &&
+           items[3].saved_result == 0x103u);
+    assert(items[4].state == 42 && items[4].completed == 0u);
+    assert(items[5].state == 99 && beh[5].query_calls == 0 && beh[5].poll_calls == 0);
+    assert(items[6].state == 2 && beh[6].poll_calls == 1 && items[6].completed == 0u);
+    assert(henv.log.size() == 2u);
+    assert(henv.log[0] == "begin_transfer");
+    assert(henv.log[1] == "continue_transfer");
+}
+
 } // namespace
 
 int main() {
@@ -818,6 +1450,15 @@ int main() {
     test_collect_slot();
     test_flush_slot();
     test_prepare_and_stop_cleanup_linked();
-    std::printf("test-worker: all 10 consolidated worker routines passed\n");
+    test_worker_dispatch();
+    test_destroy_and_delete_worker_thread();
+    test_start_worker_thread();
+    test_create_application_worker();
+    test_construct_worker_state();
+    test_construct_worker_embedded();
+    test_construct_resource_name_handle();
+    test_set_worker_resource_handle();
+    test_update_worker_resource_states();
+    std::printf("test-worker: all 20 consolidated worker routines passed\n");
     return 0;
 }

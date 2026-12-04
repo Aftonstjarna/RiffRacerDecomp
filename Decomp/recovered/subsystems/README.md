@@ -66,12 +66,18 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
    `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
    `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.
-10. **`worker/`** (`integrated`): consolidates 10 oracle-verified first-party
-    worker request, slot/record/reference lifecycle, queue dispatch, and
-    cleanup routines (`worker_request`, `clear_record_range`,
-    `reset_worker_slot`, `clear_reference_range`, `reset_worker_record`,
-    `dispatch_queue_record`, `collect_slot`, `flush_slot`, `prepare_cleanup`,
-    and `stop_cleanup`, `source-247`..`source-2013`).
+10. **`worker/`** (`integrated`): consolidates 20 oracle-verified first-party
+    worker thread lifecycle, application/embedded/state construction, resource
+    handle & async state-machine update, request handoff, slot/record/reference
+    lifecycle, queue dispatch, and cleanup routines (`worker_dispatch`,
+    `destroy_worker_thread`, `delete_worker_thread`, `start_worker_thread`,
+    `create_application_worker`, `construct_worker_state`,
+    `construct_worker_embedded`, `construct_resource_name_handle`,
+    `set_worker_resource_handle`, `update_worker_resource_states`,
+    `worker_request`, `clear_record_range`, `reset_worker_slot`,
+    `clear_reference_range`, `reset_worker_record`, `dispatch_queue_record`,
+    `collect_slot`, `flush_slot`, `prepare_cleanup`, and `stop_cleanup`,
+    `source-237`..`source-2013`).
 11. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
     prioritize first-party `ga*` / `el*` / `ws*` code over third-party libraries
     (Bullet, Lua, MSVC STL, mpg123), and require genuine `original_*` /
