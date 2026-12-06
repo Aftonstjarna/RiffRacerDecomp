@@ -1106,6 +1106,498 @@ void test_audio_resample_output_count() {
     assert(audio_resample_output_count(&decoder, 6) == -32765);
 }
 
+void test_audio_buffer_adjust_and_advance_position() {
+    constexpr std::int32_t kInt32Min = std::numeric_limits<std::int32_t>::min();
+
+    // Null guards (advance rejects negative amounts without dereferencing decoder).
+    assert(audio_buffer_adjust_position(nullptr, 0) == -1);
+    assert(audio_buffer_adjust_position(nullptr, -1) == -1);
+    assert(audio_buffer_advance_position(nullptr, -1) == -1);
+    assert(audio_buffer_advance_position(nullptr, kInt32Min) == -1);
+    assert(audio_buffer_advance_position(nullptr, 0) == -1);
+
+    auto run_adjust = [](std::uint32_t end,
+                         std::uint32_t pos,
+                         std::uint32_t saved,
+                         std::uint32_t base,
+                         std::int32_t amount,
+                         std::int32_t expected_status,
+                         std::uint32_t expected_pos) {
+        AudioDecoder decoder{};
+        std::memset(static_cast<void*>(&decoder), 0xA5, sizeof(decoder));
+        decoder.buffer.buffered_bytes = end;
+        decoder.buffer.position = pos;
+        decoder.buffer.checkpoint = saved;
+        decoder.buffer.committed_base = base;
+        const std::int32_t got = audio_buffer_adjust_position(&decoder, amount);
+        assert(got == expected_status);
+        assert(decoder.buffer.position == expected_pos);
+        assert(decoder.buffer.buffered_bytes == end);
+        assert(decoder.buffer.checkpoint == saved);
+        assert(decoder.buffer.committed_base == base);
+        assert(decoder.buffer.head == 0xA5A5A5A5u);
+        assert(decoder.buffer.unknown_18 == 0xA5A5A5A5u);
+    };
+
+    // Exact oracle cases from source-929.
+    run_adjust(100u, 20u, 7u, 0u, 5, 0, 15u);
+    run_adjust(100u, 20u, 7u, 0u, 21, -1, 20u);
+    run_adjust(100u, 20u, 7u, 0u, 20, 0, 0u);
+    run_adjust(100u, 20u, 7u, 0u, -80, 0, 100u);
+    run_adjust(100u, 20u, 7u, 0u, -81, -1, 7u);
+    run_adjust(100u, 20u, 7u, 0u, kInt32Min, -1, 20u);
+    run_adjust(100u, 20u, 7u, 0x7fffffffu, -1, -1, 21u);
+    run_adjust(0x80000000u, 0x7fffffffu, 7u, 0u, -1, -1, 0x80000000u);
+    run_adjust(0u, 0xffffffffu, 7u, 0u, -1, 0, 0u);
+    run_adjust(100u, 0xffffffffu, 7u, 0u, 0, -1, 0xffffffffu);
+
+    auto run_advance = [](std::uint32_t end,
+                          std::uint32_t pos,
+                          std::uint32_t saved,
+                          std::uint32_t base,
+                          std::int32_t amount,
+                          std::int32_t expected_result,
+                          std::uint32_t expected_pos) {
+        AudioDecoder decoder{};
+        std::memset(static_cast<void*>(&decoder), 0x5A, sizeof(decoder));
+        decoder.buffer.buffered_bytes = end;
+        decoder.buffer.position = pos;
+        decoder.buffer.checkpoint = saved;
+        decoder.buffer.committed_base = base;
+        const std::int32_t got = audio_buffer_advance_position(&decoder, amount);
+        assert(got == expected_result);
+        assert(decoder.buffer.position == expected_pos);
+        assert(decoder.buffer.buffered_bytes == end);
+        assert(decoder.buffer.checkpoint == saved);
+        assert(decoder.buffer.committed_base == base);
+        assert(decoder.buffer.head == 0x5A5A5A5Au);
+        assert(decoder.buffer.unknown_18 == 0x5A5A5A5Au);
+    };
+
+    // Exact oracle cases from source-930.
+    run_advance(100u, 20u, 7u, 1000u, 5, 1025, 25u);
+    run_advance(100u, 20u, 7u, 0u, 80, 100, 100u);
+    run_advance(100u, 20u, 7u, 0u, 81, kStreamReadExactMismatchStatus, 7u);
+    run_advance(100u, 20u, 7u, 0u, 0, 20, 20u);
+    run_advance(100u, 20u, 7u, 0u, -1, -1, 20u);
+    run_advance(100u, 20u, 7u, 0u, kInt32Min, -1, 20u);
+    run_advance(0x80000000u, 0x7fffffffu, 7u, 100u, 1, kInt32Min, 0x80000000u);
+    run_advance(0u, 0xffffffffu, 7u, 100u, 1, 100, 0u);
+    run_advance(0x80000000u, 0u, 7u, 0u, 0, kStreamReadExactMismatchStatus, 7u);
+    run_advance(100u, 20u, 7u, 0x7fffffffu, 1, kInt32Min + 20, 21u);
+}
+
+struct ChunkCopyAuditEnv {
+    std::vector<std::size_t> sizes;
+};
+
+void* hook_chunk_copy(void* dst, const void* src, std::size_t bytes, void* user_data) {
+    auto* env = static_cast<ChunkCopyAuditEnv*>(user_data);
+    env->sizes.push_back(bytes);
+    if (bytes > 0u) {
+        std::memcpy(dst, src, bytes);
+    }
+    return dst;
+}
+
+struct ExactOverrideEnv {
+    int calls = 0;
+    AudioChunkBuffer* seen_buffer = nullptr;
+    void* seen_dst = nullptr;
+    std::int32_t seen_count = 0;
+    std::int32_t return_value = 0;
+};
+
+std::int32_t hook_read_range_override(AudioChunkBuffer* buffer,
+                                      void* destination,
+                                      std::int32_t count,
+                                      void* user_data) {
+    auto* env = static_cast<ExactOverrideEnv*>(user_data);
+    ++env->calls;
+    env->seen_buffer = buffer;
+    env->seen_dst = destination;
+    env->seen_count = count;
+    return env->return_value;
+}
+
+void test_audio_buffer_read_range_and_exact_callback() {
+    assert(audio_buffer_read_range(nullptr, nullptr, 4) == kStreamReadExactMismatchStatus);
+    assert(audio_buffered_read_exact_callback(nullptr, nullptr, 4) == -1);
+
+    std::uint8_t data[32]{};
+    for (std::size_t i = 0u; i < sizeof(data); ++i) {
+        data[i] = static_cast<std::uint8_t>(i * 7u + 3u);
+    }
+
+    // 4 chunks: lengths 5, 0 (empty intermediate), 7, 3 -> total 15 bytes.
+    AudioChunk nodes[4]{
+        {data, 5, 8, nullptr},
+        {data + 8, 0, 8, nullptr},
+        {data + 16, 7, 8, nullptr},
+        {data + 24, 3, 8, nullptr},
+    };
+    nodes[0].next = &nodes[1];
+    nodes[1].next = &nodes[2];
+    nodes[2].next = &nodes[3];
+
+    // Multi-chunk read crossing the 0-length middle chunk, auditing copy sizes.
+    AudioChunkBuffer buf{&nodes[0], &nodes[3], 15, 2, 99, {11u, 22u, 33u, 44u, 55u}};
+    std::uint8_t out[32]{};
+    std::memset(out, 0xCD, sizeof(out));
+    ChunkCopyAuditEnv audit{};
+    AudioBufferCopyHooks copy_hooks{&hook_chunk_copy, &audit};
+
+    const std::int32_t got = audio_buffer_read_range(&buf, out, 11, copy_hooks);
+    assert(got == 11);
+    assert(buf.cursor == 13);
+    assert(buf.first == &nodes[0] && buf.last == &nodes[3] && buf.length == 15 &&
+           buf.saved_cursor == 99);
+    assert(buf.other[0] == 11u && buf.other[4] == 55u);
+    // 3 bytes from chunk 0, 0 bytes from empty chunk 1, 7 bytes from chunk 2, 1 byte from chunk 3.
+    assert(audit.sizes == (std::vector<std::size_t>{3u, 0u, 7u, 1u}));
+    assert(std::memcmp(out, data + 2, 3u) == 0);
+    assert(std::memcmp(out + 3, data + 16, 7u) == 0);
+    assert(out[10] == data[24]);
+    assert(out[11] == 0xCDu);
+
+    // Insufficient bytes restores saved_cursor and returns -10 without copying.
+    audit.sizes.clear();
+    std::memset(out, 0xCD, sizeof(out));
+    assert(audio_buffer_read_range(&buf, out, 3, copy_hooks) == kStreamReadExactMismatchStatus);
+    assert(buf.cursor == 99);
+    assert(audit.sizes.empty());
+    assert(out[0] == 0xCDu);
+
+    // Huge signed request fails with -10 and restores negative saved_cursor literally.
+    buf.cursor = 3;
+    buf.saved_cursor = -9;
+    assert(audio_buffer_read_range(&buf, out, std::numeric_limits<std::int32_t>::max(), copy_hooks) ==
+           kStreamReadExactMismatchStatus);
+    assert(buf.cursor == -9);
+    assert(audit.sizes.empty());
+
+    // Nonpositive count returns 0 without moving cursor or copying.
+    buf.cursor = 4;
+    assert(audio_buffer_read_range(&buf, out, 0, copy_hooks) == 0);
+    assert(audio_buffer_read_range(&buf, out, -3, copy_hooks) == 0);
+    assert(buf.cursor == 4);
+    assert(audit.sizes.empty());
+
+    // Linked exact-read callback via BufferedAudioStream (default delegates to audio_buffer_read_range).
+    auto stream = std::make_unique<BufferedAudioStream>();
+    std::memset(stream->opaque_prefix, 0xA7, sizeof(stream->opaque_prefix));
+    stream->buffer = AudioChunkBuffer{&nodes[0], &nodes[3], 15, 0, 2, {11u, 22u, 33u, 44u, 55u}};
+
+    // Exact read succeeds and returns count.
+    std::memset(out, 0xCD, sizeof(out));
+    assert(audio_buffered_read_exact_callback(stream.get(), out, 15) == 15);
+    assert(stream->buffer.cursor == 15);
+    assert(std::memcmp(out, data, 5u) == 0);
+    assert(std::memcmp(out + 5, data + 16, 7u) == 0);
+    assert(std::memcmp(out + 12, data + 24, 3u) == 0);
+    assert(stream->opaque_prefix[0] == 0xA7u &&
+           stream->opaque_prefix[sizeof(stream->opaque_prefix) - 1u] == 0xA7u);
+
+    // Insufficient bytes preserves -10 and restores saved_cursor.
+    stream->buffer.cursor = 10;
+    stream->buffer.saved_cursor = 2;
+    assert(audio_buffered_read_exact_callback(stream.get(), out, 6) == kStreamReadExactMismatchStatus);
+    assert(stream->buffer.cursor == 2);
+
+    // Negative count when length - cursor >= count -> read_range returns 0 != count -> maps to -1.
+    stream->buffer.cursor = 4;
+    assert(audio_buffered_read_exact_callback(stream.get(), out, -2) == -1);
+    assert(audio_buffered_read_exact_callback(stream.get(), out, std::numeric_limits<std::int32_t>::min()) == -1);
+    assert(stream->buffer.cursor == 4);
+
+    // Truncated chain causes short read: returns -1 and preserves cursor advancement (no rollback).
+    AudioChunk short_node{data, 5, 8, nullptr};
+    stream->buffer = AudioChunkBuffer{&short_node, &short_node, 15, 1, 0, {}};
+    std::memset(out, 0xCD, sizeof(out));
+    assert(audio_buffered_read_exact_callback(stream.get(), out, 8) == -1);
+    assert(stream->buffer.cursor == 5); // Advanced by 4 copied bytes, not rolled back.
+    assert(std::memcmp(out, data + 1, 4u) == 0);
+    assert(out[4] == 0xCDu);
+
+    // Custom read_range hook override verifies exact/negative/short mapping directly.
+    ExactOverrideEnv override_env{};
+    BufferedReadExactHooks exact_hooks{&hook_read_range_override, {}, &override_env};
+    override_env.return_value = -7;
+    assert(audio_buffered_read_exact_callback(stream.get(), out, 4, exact_hooks) == -7);
+    assert(override_env.calls == 1 && override_env.seen_buffer == &stream->buffer &&
+           override_env.seen_dst == out && override_env.seen_count == 4);
+    override_env.return_value = 3;
+    assert(audio_buffered_read_exact_callback(stream.get(), out, 4, exact_hooks) == -1);
+    override_env.return_value = 4;
+    assert(audio_buffered_read_exact_callback(stream.get(), out, 4, exact_hooks) == 4);
+}
+
+struct InputDispatchTestEnv {
+    int calls = 0;
+    int selected = 0; // 1 = default, 2 = alternate
+    void* seen_context = nullptr;
+    void* seen_buffer = nullptr;
+    std::int32_t seen_count = 0;
+    std::int32_t return_value = 0;
+    AudioDecoder* mutate_decoder = nullptr;
+};
+
+std::int32_t hook_default_input_read(void* context,
+                                     void* buffer,
+                                     std::int32_t count,
+                                     void* user_data) {
+    auto* env = static_cast<InputDispatchTestEnv*>(user_data);
+    ++env->calls;
+    env->selected = 1;
+    env->seen_context = context;
+    env->seen_buffer = buffer;
+    env->seen_count = count;
+    if (env->mutate_decoder != nullptr) {
+        env->mutate_decoder->stream_flags ^= 0xffffffffu;
+    }
+    return env->return_value;
+}
+
+std::int32_t hook_alternate_input_read(void* context,
+                                       void* buffer,
+                                       std::int32_t count,
+                                       void* user_data) {
+    auto* env = static_cast<InputDispatchTestEnv*>(user_data);
+    ++env->calls;
+    env->selected = 2;
+    env->seen_context = context;
+    env->seen_buffer = buffer;
+    env->seen_count = count;
+    return env->return_value;
+}
+
+void test_audio_input_read_dispatch() {
+    InputDispatchTestEnv env{};
+    int default_ctx = 1;
+    int alternate_ctx = 2;
+    AudioInputDispatchHooks hooks{
+        &default_ctx,
+        &alternate_ctx,
+        &hook_alternate_input_read,
+        &hook_default_input_read,
+        &env};
+
+    assert(audio_input_read_dispatch(nullptr, nullptr, 16, hooks) == -1);
+    assert(env.calls == 0);
+
+    AudioDecoder decoder{};
+    std::uint8_t buf[8]{};
+
+    // Flag bit 0x40 clear -> default path even when alternate_read is null and other bits are set.
+    decoder.stream_flags = 0xffffffbfu;
+    hooks.alternate_read = nullptr;
+    env.return_value = 17;
+    assert(audio_input_read_dispatch(&decoder, buf, 32, hooks) == 17);
+    assert(env.calls == 1 && env.selected == 1 && env.seen_context == &default_ctx &&
+           env.seen_buffer == buf && env.seen_count == 32);
+
+    // Flag bit 0x40 set with null alternate_read -> -1 without calling default_read.
+    decoder.stream_flags = kStreamFlagAlternateInput;
+    env.calls = 0;
+    assert(audio_input_read_dispatch(&decoder, buf, 32, hooks) == -1);
+    assert(env.calls == 0);
+
+    // Flag bit 0x40 set with alternate_read present -> alternate path even when default_read is null.
+    hooks.alternate_read = &hook_alternate_input_read;
+    hooks.default_read = nullptr;
+    env.return_value = std::numeric_limits<std::int32_t>::min();
+    assert(audio_input_read_dispatch(&decoder, nullptr, -5, hooks) ==
+           std::numeric_limits<std::int32_t>::min());
+    assert(env.calls == 1 && env.selected == 2 && env.seen_context == &alternate_ctx &&
+           env.seen_buffer == nullptr && env.seen_count == -5);
+
+    // Callback-induced mutations on decoder survive untouched.
+    hooks.default_read = &hook_default_input_read;
+    decoder.stream_flags = 0x12345600u;
+    env.mutate_decoder = &decoder;
+    env.return_value = 0;
+    assert(audio_input_read_dispatch(&decoder, buf, 0, hooks) == 0);
+    assert(decoder.stream_flags == ~0x12345600u);
+}
+
+struct InputLoopTestEnv {
+    struct Visit {
+        std::uintptr_t destination;
+        std::int32_t remaining;
+        std::uint32_t position_before;
+        std::uint32_t flags_before;
+        int which;
+    };
+    std::vector<Visit> visits;
+    std::vector<std::int32_t> script;
+    bool write_buffer = true;
+    bool toggle_suppress_flag = false;
+    bool switch_to_second = false;
+    bool use_second = false;
+};
+
+std::int32_t hook_loop_read_common(AudioDecoder* decoder,
+                                   void* destination,
+                                   std::int32_t remaining,
+                                   void* user_data,
+                                   int which) {
+    auto* env = static_cast<InputLoopTestEnv*>(user_data);
+    const std::size_t idx = env->visits.size();
+    env->visits.push_back({reinterpret_cast<std::uintptr_t>(destination),
+                           remaining,
+                           decoder->cached_position,
+                           decoder->stream_flags,
+                           which});
+    if (env->write_buffer && remaining > 0) {
+        *static_cast<std::uint8_t*>(destination) = static_cast<std::uint8_t>(0x30u + idx);
+    }
+    if (env->toggle_suppress_flag) {
+        decoder->stream_flags ^= kStreamFlagSuppressPositionAccounting;
+    }
+    if (env->switch_to_second) {
+        env->use_second = true;
+    }
+    return idx < env->script.size() ? env->script[idx] : 0;
+}
+
+std::int32_t hook_loop_primary(AudioDecoder* decoder,
+                               void* destination,
+                               std::int32_t remaining,
+                               void* user_data) {
+    return hook_loop_read_common(decoder, destination, remaining, user_data, 1);
+}
+
+std::int32_t hook_loop_secondary(AudioDecoder* decoder,
+                                 void* destination,
+                                 std::int32_t remaining,
+                                 void* user_data) {
+    return hook_loop_read_common(decoder, destination, remaining, user_data, 2);
+}
+
+AudioInputReadFn hook_resolve_loop_read(const AudioDecoder*, void* user_data) {
+    auto* env = static_cast<InputLoopTestEnv*>(user_data);
+    return env->use_second ? &hook_loop_secondary : &hook_loop_primary;
+}
+
+struct LinkedInputEnv {
+    const std::uint8_t* payload = nullptr;
+    std::size_t length = 0u;
+    std::size_t offset = 0u;
+    std::size_t max_chunk = 3u;
+};
+
+std::int32_t hook_linked_backend_read(void* context,
+                                      void* buffer,
+                                      std::int32_t count,
+                                      void*) {
+    auto* env = static_cast<LinkedInputEnv*>(context);
+    if (env->offset >= env->length || count <= 0) {
+        return 0;
+    }
+    const std::size_t left = env->length - env->offset;
+    std::size_t take = static_cast<std::size_t>(count);
+    if (take > left) {
+        take = left;
+    }
+    if (take > env->max_chunk) {
+        take = env->max_chunk;
+    }
+    std::memcpy(buffer, env->payload + env->offset, take);
+    env->offset += take;
+    return static_cast<std::int32_t>(take);
+}
+
+std::int32_t hook_loop_via_dispatch(AudioDecoder* decoder,
+                                    void* buffer,
+                                    std::int32_t count,
+                                    void* user_data) {
+    const auto* dispatch_hooks = static_cast<const AudioInputDispatchHooks*>(user_data);
+    return audio_input_read_dispatch(decoder, buffer, count, *dispatch_hooks);
+}
+
+void test_audio_input_read_loop() {
+    InputLoopTestEnv env{};
+    AudioInputReadLoopHooks hooks{nullptr, &hook_resolve_loop_read, &env};
+
+    // Nonpositive counts exit early without dereferencing decoder or buffer.
+    assert(audio_input_read_loop(nullptr, nullptr, 0, hooks) == 0);
+    assert(audio_input_read_loop(nullptr, nullptr, -1, hooks) == 0);
+    assert(audio_input_read_loop(nullptr, nullptr, std::numeric_limits<std::int32_t>::min(), hooks) == 0);
+    assert(env.visits.empty());
+
+    // Multi-chunk read with EOF, callback swap, post-callback flag toggle, and position wrap.
+    AudioDecoder decoder{};
+    decoder.cached_position = 0xfffffffdu;
+    decoder.stream_flags = kStreamFlagSuppressPositionAccounting; // First call toggles bit 0x08 off!
+    std::uint8_t buffer[32]{};
+    std::memset(buffer, 0xEE, sizeof(buffer));
+
+    env.script = {2, 3, 0};
+    env.toggle_suppress_flag = true;
+    env.switch_to_second = true;
+    const std::int32_t got = audio_input_read_loop(&decoder, buffer, 10, hooks);
+    assert(got == 5);
+    assert(env.visits.size() == 3u);
+    assert(env.visits[0].which == 1 && env.visits[0].remaining == 10 &&
+           env.visits[0].destination == reinterpret_cast<std::uintptr_t>(buffer));
+    // Call 1 toggled bit 0x08 clear -> position advanced from 0xfffffffd by 2 to 0xffffffff.
+    assert(env.visits[1].which == 2 && env.visits[1].remaining == 8 &&
+           env.visits[1].destination == reinterpret_cast<std::uintptr_t>(buffer + 2) &&
+           env.visits[1].position_before == 0xffffffffu);
+    // Call 2 toggled bit 0x08 back on -> position stayed 0xffffffff.
+    assert(env.visits[2].which == 2 && env.visits[2].remaining == 5 &&
+           env.visits[2].destination == reinterpret_cast<std::uintptr_t>(buffer + 5) &&
+           env.visits[2].position_before == 0xffffffffu);
+    assert(decoder.cached_position == 0xffffffffu);
+    assert(buffer[0] == 0x30u && buffer[2] == 0x31u && buffer[5] == 0x32u);
+
+    // Negative callback status maps to -1 immediately without accounting.
+    env = InputLoopTestEnv{};
+    env.script = {2, -57};
+    decoder.cached_position = 100u;
+    decoder.stream_flags = 0u;
+    assert(audio_input_read_loop(&decoder, buffer, 10, hooks) == -1);
+    assert(env.visits.size() == 2u);
+    assert(decoder.cached_position == 102u);
+
+    // Oversized / exact-exceeding total terminates once signed(total) >= count.
+    env = InputLoopTestEnv{};
+    env.script = {3, 3, 3, 3};
+    decoder.cached_position = 0u;
+    decoder.stream_flags = 0u;
+    assert(audio_input_read_loop(&decoder, buffer, 10, hooks) == 12);
+    assert(env.visits.size() == 4u);
+    assert(decoder.cached_position == 12u);
+
+    // Signed 32-bit total wraparound with opaque non-dereferenced address (from source-953).
+    env = InputLoopTestEnv{};
+    env.write_buffer = false;
+    env.script = {2147483646, 5, 0};
+    decoder.cached_position = 10u;
+    decoder.stream_flags = 0u;
+    void* const opaque_dest = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0xf0000000u));
+    assert(audio_input_read_loop(&decoder, opaque_dest, 2147483647, hooks) == -2147483645);
+    assert(env.visits.size() == 3u);
+    assert(env.visits[2].remaining == -4); // (2147483647 - 2147483651) in 32-bit two's complement.
+
+    // Integrated loop -> dispatch -> backend reader chain.
+    const std::uint8_t source_bytes[8] = {10, 20, 30, 40, 50, 60, 70, 80};
+    LinkedInputEnv linked_env{source_bytes, sizeof(source_bytes), 0u, 3u};
+    AudioInputDispatchHooks dispatch_hooks{
+        nullptr,
+        &linked_env,
+        &hook_linked_backend_read,
+        nullptr,
+        nullptr};
+    AudioInputReadLoopHooks linked_loop_hooks{&hook_loop_via_dispatch, nullptr, &dispatch_hooks};
+    decoder.cached_position = 50u;
+    decoder.stream_flags = kStreamFlagAlternateInput; // Alternate path with position accounting enabled.
+    std::uint8_t out_bytes[8]{};
+    assert(audio_input_read_loop(&decoder, out_bytes, 8, linked_loop_hooks) == 8);
+    assert(std::memcmp(out_bytes, source_bytes, sizeof(source_bytes)) == 0);
+    assert(decoder.cached_position == 58u);
+}
+
 } // namespace
 
 int main() {
@@ -1123,6 +1615,10 @@ int main() {
     test_metadata_state_init_and_clear_decoder_metadata();
     test_audio_stereo_callback_bridge();
     test_audio_resample_output_count();
+    test_audio_buffer_adjust_and_advance_position();
+    test_audio_buffer_read_range_and_exact_callback();
+    test_audio_input_read_dispatch();
+    test_audio_input_read_loop();
     std::printf("PASS: test-decode-worker\n");
     return 0;
 }

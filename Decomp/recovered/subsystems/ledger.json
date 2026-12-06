@@ -153,13 +153,19 @@
       "provenance": [
         "Decomp/recovered/batches/source-246",
         "Decomp/recovered/batches/source-250",
+        "Decomp/recovered/batches/source-929",
+        "Decomp/recovered/batches/source-930",
+        "Decomp/recovered/batches/source-931",
         "Decomp/recovered/batches/source-933",
         "Decomp/recovered/batches/source-934",
         "Decomp/recovered/batches/source-938",
         "Decomp/recovered/batches/source-939",
         "Decomp/recovered/batches/source-943",
         "Decomp/recovered/batches/source-944",
+        "Decomp/recovered/batches/source-946",
+        "Decomp/recovered/batches/source-953",
         "Decomp/recovered/batches/source-963",
+        "Decomp/recovered/batches/source-978",
         "Decomp/recovered/batches/source-983",
         "Decomp/recovered/batches/source-985",
         "Decomp/recovered/batches/source-1007",
@@ -172,7 +178,7 @@
         "Decomp/native/decode_worker_name_state_update.S",
         "Decomp/native/audio_unavailable_callback.S"
       ],
-      "notes": "Consolidates full DecodeWorkerThread ctor/cleanup/deleting-dtor lifecycle, unified 0x6FC8-byte AudioDecoder lifecycle/metadata/format-reset, audio memory seek/read callbacks, stream commit/query/read-exact/shift/append/backend-reset, stereo bridge, and Q15 resample output count."
+      "notes": "Consolidates full DecodeWorkerThread ctor/cleanup/deleting-dtor lifecycle, unified 0x6FC8-byte AudioDecoder lifecycle/metadata/format-reset, audio memory seek/read callbacks, stream commit/query/read-exact/shift/append/backend-reset, buffer position adjust/advance, linked chunk-buffer read-range and buffered exact-read callback, audio input read dispatch and accumulating read loop, stereo bridge, and Q15 resample output count."
     },
     "network": {
       "status": "integrated",

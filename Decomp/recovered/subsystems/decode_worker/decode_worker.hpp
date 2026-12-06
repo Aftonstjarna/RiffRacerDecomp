@@ -24,6 +24,8 @@ inline constexpr const char* kStreamAppendDiagnosticFormat =
     "\n[..\\SDK\\mpg123\\readers.c:%i] error: Failed to add buffer, return: %i\n";
 inline constexpr std::uint32_t kResampleInitialPhaseQ15 = 0x4000u;
 inline constexpr std::int32_t kResampleQ15Scale = 32768;
+inline constexpr std::uint32_t kStreamFlagSuppressPositionAccounting = 0x08u;
+inline constexpr std::uint32_t kStreamFlagAlternateInput = 0x40u;
 
 /// Partial layout of the decode worker thread object (VAs 0x48d6e0, 0x48d7d0, 0x48d800).
 /// unknown_4c[0] corresponds to +0x4c (primary text first byte) and
@@ -201,6 +203,73 @@ struct AudioMemoryState {
 
 struct AudioMemoryReadHooks {
     void* (*copy_bytes)(void* dst, const void* src, std::size_t bytes, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Linked chunk node for buffered audio stream reads (VA 0x58e0d0).
+/// Original 32-bit layout: data (+0x00), length (+0x04), capacity (+0x08), next (+0x0c).
+struct AudioChunk {
+    const std::uint8_t* data = nullptr;
+    std::int32_t length = 0;
+    std::int32_t capacity = 0;
+    AudioChunk* next = nullptr;
+};
+
+/// Portable native-pointer view of the embedded chunk buffer at AudioDecoder +0x6D7C
+/// (VAs 0x58e0d0, 0x58e2a0).
+struct AudioChunkBuffer {
+    AudioChunk* first = nullptr;
+    AudioChunk* last = nullptr;
+    std::int32_t length = 0;
+    std::int32_t cursor = 0;
+    std::int32_t saved_cursor = 0;
+    std::uint32_t other[5]{};
+};
+
+/// Portable wrapper embedding AudioChunkBuffer for buffered exact-read callbacks
+/// (VA 0x58e2a0; original 32-bit AudioDecoder places buffer at +0x6D7C).
+struct BufferedAudioStream {
+    std::uint8_t opaque_prefix[0x6D7C]{};
+    AudioChunkBuffer buffer{};
+};
+static_assert(sizeof(void*) != 4 || offsetof(BufferedAudioStream, buffer) == 0x6D7C,
+              "BufferedAudioStream 32-bit buffer offset");
+
+struct AudioBufferCopyHooks {
+    void* (*copy_bytes)(void* dst, const void* src, std::size_t bytes, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct BufferedReadExactHooks {
+    std::int32_t (*read_range)(AudioChunkBuffer* buffer,
+                               void* destination,
+                               std::int32_t count,
+                               void* user_data) = nullptr;
+    AudioBufferCopyHooks copy_hooks{};
+    void* user_data = nullptr;
+};
+
+using AudioInputBackendReadFn = std::int32_t (*)(void* context,
+                                                 void* buffer,
+                                                 std::int32_t count,
+                                                 void* user_data);
+
+struct AudioInputDispatchHooks {
+    void* default_context = nullptr;                  // original +0x6D48
+    void* alternate_context = nullptr;                // original +0x6D4C
+    AudioInputBackendReadFn alternate_read = nullptr; // original +0x6D64 (nullable)
+    AudioInputBackendReadFn default_read = nullptr;   // original +0x6D70
+    void* user_data = nullptr;
+};
+
+using AudioInputReadFn = std::int32_t (*)(AudioDecoder* decoder,
+                                          void* buffer,
+                                          std::int32_t count,
+                                          void* user_data);
+
+struct AudioInputReadLoopHooks {
+    AudioInputReadFn read = nullptr; // original +0x6D58
+    AudioInputReadFn (*resolve_read)(const AudioDecoder* decoder, void* user_data) = nullptr;
     void* user_data = nullptr;
 };
 
@@ -401,5 +470,44 @@ std::uint32_t audio_stereo_callback_bridge(std::uint32_t first_input,
 /// resample_chunk_input_limit starting at phase 0x4000 (original VA 0x5909e0).
 std::int32_t audio_resample_output_count(const AudioDecoder* decoder,
                                          std::int32_t input_count);
+
+/// Rewinds (amount >= 0) or advances (amount < 0) AudioDecoder::buffer.position
+/// with x86 32-bit wraparound and normalized 0 / -1 status (original VA 0x58e330).
+std::int32_t audio_buffer_adjust_position(AudioDecoder* decoder, std::int32_t amount);
+
+/// Advances AudioDecoder::buffer.position by nonnegative amount, restoring checkpoint
+/// and returning -10 on insufficient bytes or returning raw position / base+position
+/// (original VA 0x58e2d0).
+std::int32_t audio_buffer_advance_position(AudioDecoder* decoder, std::int32_t amount);
+
+/// Reads up to count bytes across a linked AudioChunkBuffer chain, restoring
+/// saved_cursor and returning -10 when (length - cursor) < count (original VA 0x58e0d0).
+std::int32_t audio_buffer_read_range(AudioChunkBuffer* buffer,
+                                     void* destination,
+                                     std::int32_t count,
+                                     const AudioBufferCopyHooks& hooks = {});
+
+/// Invokes audio_buffer_read_range (or hook override) on stream->buffer; preserves
+/// negative results and exact counts, mapping short reads to -1 without rollback
+/// (original VA 0x58e2a0).
+std::int32_t audio_buffered_read_exact_callback(BufferedAudioStream* stream,
+                                                void* destination,
+                                                std::int32_t count,
+                                                const BufferedReadExactHooks& hooks = {});
+
+/// Dispatches an audio input read to alternate_read (when stream_flags & 0x40,
+/// returning -1 if missing) or default_read (original VA 0x58d830).
+std::int32_t audio_input_read_dispatch(AudioDecoder* decoder,
+                                       void* buffer,
+                                       std::int32_t count,
+                                       const AudioInputDispatchHooks& hooks);
+
+/// Accumulating input read loop invoking the active reader callback until count
+/// bytes are read, EOF (0), or error (< 0 -> -1), updating cached_position when
+/// stream_flags bit 0x08 is clear (original VA 0x58d880).
+std::int32_t audio_input_read_loop(AudioDecoder* decoder,
+                                   void* buffer,
+                                   std::int32_t count,
+                                   const AudioInputReadLoopHooks& hooks);
 
 } // namespace rr::recovered::decode_worker

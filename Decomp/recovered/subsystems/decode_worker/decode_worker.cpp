@@ -1,6 +1,7 @@
 #include "decode_worker.hpp"
 
 #include <cstring>
+#include <limits>
 
 namespace rr::recovered::decode_worker {
 namespace {
@@ -10,6 +11,14 @@ std::int32_t signed_word(std::uint32_t bits) {
         return static_cast<std::int32_t>(bits);
     }
     return -1 - static_cast<std::int32_t>(~bits);
+}
+
+std::int32_t add32(std::int32_t a, std::int32_t b) {
+    return signed_word(static_cast<std::uint32_t>(a) + static_cast<std::uint32_t>(b));
+}
+
+std::int32_t sub32(std::int32_t a, std::int32_t b) {
+    return signed_word(static_cast<std::uint32_t>(a) - static_cast<std::uint32_t>(b));
 }
 
 StreamReadFn resolve_stream_read(const AudioDecoder* decoder,
@@ -503,6 +512,171 @@ std::int32_t audio_resample_output_count(const AudioDecoder* decoder,
         phase -= static_cast<std::uint32_t>(emitted) *
                  static_cast<std::uint32_t>(kResampleQ15Scale);
     } while (input_count > 0);
+    return signed_word(total);
+}
+
+std::int32_t audio_buffer_adjust_position(AudioDecoder* decoder, std::int32_t amount) {
+    if (decoder == nullptr) {
+        return -1;
+    }
+    AudioBuffer32& buf = decoder->buffer;
+    if (amount >= 0) {
+        if (amount > signed_word(buf.position)) {
+            return -1;
+        }
+        buf.position -= static_cast<std::uint32_t>(amount);
+        return (buf.position & 0x80000000u) != 0u ? -1 : 0;
+    }
+    if (amount == std::numeric_limits<std::int32_t>::min()) {
+        return -1;
+    }
+    const std::uint32_t advance = static_cast<std::uint32_t>(-amount);
+    const std::uint32_t available = buf.buffered_bytes - buf.position;
+    if (signed_word(available) < static_cast<std::int32_t>(advance)) {
+        buf.position = buf.checkpoint;
+        return -1;
+    }
+    buf.position += advance;
+    if ((buf.position & 0x80000000u) != 0u) {
+        return -1;
+    }
+    return ((buf.committed_base + buf.position) & 0x80000000u) != 0u ? -1 : 0;
+}
+
+std::int32_t audio_buffer_advance_position(AudioDecoder* decoder, std::int32_t amount) {
+    if (amount < 0) {
+        return -1; // Original rejects negative amounts without dereferencing state.
+    }
+    if (decoder == nullptr) {
+        return -1;
+    }
+    AudioBuffer32& buf = decoder->buffer;
+    const std::uint32_t available = buf.buffered_bytes - buf.position;
+    if (signed_word(available) < amount) {
+        buf.position = buf.checkpoint;
+        return kStreamReadExactMismatchStatus;
+    }
+    buf.position += static_cast<std::uint32_t>(amount);
+    if ((buf.position & 0x80000000u) != 0u) {
+        return signed_word(buf.position);
+    }
+    return signed_word(buf.committed_base + buf.position);
+}
+
+std::int32_t audio_buffer_read_range(AudioChunkBuffer* buffer,
+                                     void* destination,
+                                     std::int32_t count,
+                                     const AudioBufferCopyHooks& hooks) {
+    if (buffer == nullptr) {
+        return kStreamReadExactMismatchStatus;
+    }
+    AudioChunk* chunk = buffer->first;
+    std::int32_t base = 0;
+    const std::int32_t initial_cursor = buffer->cursor;
+    if (sub32(buffer->length, initial_cursor) < count) {
+        buffer->cursor = buffer->saved_cursor;
+        return kStreamReadExactMismatchStatus;
+    }
+    while (chunk != nullptr) {
+        const std::int32_t end = add32(base, chunk->length);
+        if (end > initial_cursor) {
+            break;
+        }
+        base = end;
+        chunk = chunk->next;
+    }
+    std::int32_t copied = 0;
+    while (copied < count && chunk != nullptr) {
+        const std::int32_t offset = sub32(buffer->cursor, base);
+        std::int32_t amount = sub32(count, copied);
+        const std::int32_t available = sub32(chunk->length, offset);
+        if (amount > available) {
+            amount = available;
+        }
+        void* const dst = static_cast<std::uint8_t*>(destination) + copied;
+        const void* const src = chunk->data + offset;
+        const std::size_t copy_len = static_cast<std::size_t>(amount);
+        if (hooks.copy_bytes != nullptr) {
+            hooks.copy_bytes(dst, src, copy_len, hooks.user_data);
+        } else if (copy_len > 0u) {
+            std::memcpy(dst, src, copy_len);
+        }
+        copied = add32(copied, amount);
+        buffer->cursor = add32(buffer->cursor, amount);
+        base = add32(base, chunk->length);
+        chunk = chunk->next;
+    }
+    return copied;
+}
+
+std::int32_t audio_buffered_read_exact_callback(BufferedAudioStream* stream,
+                                                void* destination,
+                                                std::int32_t count,
+                                                const BufferedReadExactHooks& hooks) {
+    if (stream == nullptr) {
+        return -1;
+    }
+    const std::int32_t result =
+        hooks.read_range != nullptr
+            ? hooks.read_range(&stream->buffer, destination, count, hooks.user_data)
+            : audio_buffer_read_range(&stream->buffer, destination, count, hooks.copy_hooks);
+    if (result < 0 || result == count) {
+        return result;
+    }
+    return -1;
+}
+
+std::int32_t audio_input_read_dispatch(AudioDecoder* decoder,
+                                       void* buffer,
+                                       std::int32_t count,
+                                       const AudioInputDispatchHooks& hooks) {
+    if (decoder == nullptr) {
+        return -1;
+    }
+    if ((decoder->stream_flags & kStreamFlagAlternateInput) != 0u) {
+        if (hooks.alternate_read == nullptr) {
+            return -1;
+        }
+        return hooks.alternate_read(hooks.alternate_context, buffer, count, hooks.user_data);
+    }
+    if (hooks.default_read == nullptr) {
+        return -1;
+    }
+    return hooks.default_read(hooks.default_context, buffer, count, hooks.user_data);
+}
+
+std::int32_t audio_input_read_loop(AudioDecoder* decoder,
+                                   void* buffer,
+                                   std::int32_t count,
+                                   const AudioInputReadLoopHooks& hooks) {
+    std::uint32_t total = 0u;
+    while (signed_word(total) < count && count > 0) {
+        if (decoder == nullptr) {
+            return -1;
+        }
+        const AudioInputReadFn read_fn =
+            hooks.resolve_read != nullptr ? hooks.resolve_read(decoder, hooks.user_data)
+                                          : hooks.read;
+        if (read_fn == nullptr) {
+            return -1;
+        }
+        void* const destination = reinterpret_cast<void*>(
+            reinterpret_cast<std::uintptr_t>(buffer) + total);
+        const std::int32_t remaining =
+            signed_word(static_cast<std::uint32_t>(count) - total);
+        const std::int32_t got = read_fn(decoder, destination, remaining, hooks.user_data);
+        if (got < 0) {
+            return -1;
+        }
+        if (got == 0) {
+            break;
+        }
+        // Re-read stream_flags after callback; bit 0x08 suppresses position accounting.
+        if ((decoder->stream_flags & kStreamFlagSuppressPositionAccounting) == 0u) {
+            decoder->cached_position += static_cast<std::uint32_t>(got);
+        }
+        total += static_cast<std::uint32_t>(got);
+    }
     return signed_word(total);
 }
 

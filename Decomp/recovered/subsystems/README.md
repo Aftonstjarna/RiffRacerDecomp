@@ -50,8 +50,14 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    lifecycle (`create_audio_decoder`, `reset_format_state`,
    `get_name_buffers`, `update_name_state`, `clear_decoder_metadata`,
    `audio_unavailable_callback`), audio memory seek/read callbacks, stream
-   commit/query/read-exact/shift/append/backend-reset, stereo bridge, and Q15
-   resample output count (`source-246`..`source-2240`).
+   commit/query/read-exact/shift/append/backend-reset, buffer position
+   adjust/advance (`audio_buffer_adjust_position`,
+   `audio_buffer_advance_position`), linked chunk-buffer range read & buffered
+   exact-read callback (`audio_buffer_read_range`,
+   `audio_buffered_read_exact_callback`), audio input read dispatch &
+   accumulating read loop (`audio_input_read_dispatch`,
+   `audio_input_read_loop`), stereo bridge, and Q15 resample output count
+   (`source-246`..`source-2240`).
 6. **`network/`** (`integrated`): `WsNetworkCloudStorage`, `WsNetworkHTTP`,
    `HttpConnection` reset, HTTP response string erase / request header append,
    cloud device select, `ApplicationService` ctor, and the four
