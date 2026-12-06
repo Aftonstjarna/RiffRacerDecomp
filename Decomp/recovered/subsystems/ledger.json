@@ -312,9 +312,17 @@
         "Decomp/recovered/batches/source-2172",
         "Decomp/recovered/batches/source-2174",
         "Decomp/recovered/batches/source-2189",
-        "Decomp/recovered/batches/source-2245"
+        "Decomp/recovered/batches/source-2245",
+        "Decomp/native/ui_sprite_set_handle_134.S",
+        "Decomp/native/ui_sprite_set_handle_138.S",
+        "Decomp/native/ui_sprite_update_property.S",
+        "Decomp/native/ui_sprite_construct.S",
+        "Decomp/native/ui_sprite_create.S",
+        "Decomp/native/ui_create_button_sprite.S",
+        "Decomp/native/ui_sprite_definition_apply.S",
+        "Decomp/native/ui_item_set_colour.S"
       ],
-      "notes": "Consolidates 18 oracle-verified UI, sprite-record, and viewport routines: anchor_coordinates, update_layout, set_sprite_frame, set_focus_id, item_set_scale, set_visual_colour, forward_text_colour, assign_handle, update_visual_handle_{1c,18}, set_sprite_handle_13c, append_owned_record, ensure_record20_spare, release_sprite_record_range, copy_sprite_record_range, reserve_sprite_records, ensure_content_vector_spare (+ ensure_pointer_vector32_spare), and viewport_add_content."
+      "notes": "Consolidates 26 UI, sprite-record, and viewport routines (18 oracle-verified batches plus 8 native Decomp/native/ui_*.S routines): anchor_coordinates, update_layout, set_sprite_frame, set_focus_id, item_set_scale, set_visual_colour, forward_text_colour, assign_handle, update_visual_handle_{1c,18}, set_sprite_handle_{134,138,13c} (+ set_item_handle_{134,138,13c}), update_item_property, construct_ui_item, create_sprite, create_button_sprite, apply_sprite_definition, item_set_colour, append_owned_record, ensure_record20_spare, release_sprite_record_range, copy_sprite_record_range, reserve_sprite_records, ensure_content_vector_spare (+ ensure_pointer_vector32_spare), and viewport_add_content."
     },
     "input_font": {
       "status": "integrated",

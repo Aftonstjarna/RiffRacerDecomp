@@ -366,7 +366,9 @@ void update_visual_handle_18(UiVisual& visual,
     }
 }
 
-void set_sprite_handle_13c(UiSprite& sprite,
+namespace {
+
+void set_named_handle_slot(UiHandle& slot,
                            const UiHandle& source,
                            const UiSpriteHandleHooks& hooks) {
     const std::int32_t index = source.value;
@@ -384,19 +386,57 @@ void set_sprite_handle_13c(UiSprite& sprite,
 
     if (end != text) {
         if (hooks.assign_handle_override != nullptr) {
-            hooks.assign_handle_override(sprite.handle_13c, source, hooks.user_data);
+            hooks.assign_handle_override(slot, source, hooks.user_data);
         } else {
-            assign_handle_with_callbacks(sprite.handle_13c,
+            assign_handle_with_callbacks(slot,
                                          source,
                                          hooks.get_pool,
                                          hooks.remove_handle,
                                          hooks.user_data);
         }
-    } else if (sprite.handle_13c.value >= 0) {
+    } else if (slot.value >= 0) {
         release_old_handle_if_nonnegative(
-            sprite.handle_13c, hooks.get_pool, hooks.remove_handle, hooks.user_data);
-        sprite.handle_13c.value = -1;
+            slot, hooks.get_pool, hooks.remove_handle, hooks.user_data);
+        slot.value = -1;
     }
+}
+
+} // namespace
+
+void set_sprite_handle_134(UiSprite& sprite,
+                           const UiHandle& source,
+                           const UiSpriteHandleHooks& hooks) {
+    set_named_handle_slot(sprite.handle_134, source, hooks);
+}
+
+void set_sprite_handle_138(UiSprite& sprite,
+                           const UiHandle& source,
+                           const UiSpriteHandleHooks& hooks) {
+    set_named_handle_slot(sprite.handle_138, source, hooks);
+}
+
+void set_sprite_handle_13c(UiSprite& sprite,
+                           const UiHandle& source,
+                           const UiSpriteHandleHooks& hooks) {
+    set_named_handle_slot(sprite.handle_13c, source, hooks);
+}
+
+void set_item_handle_134(UiItem& item,
+                         const UiHandle& source,
+                         const UiSpriteHandleHooks& hooks) {
+    set_named_handle_slot(item.handle_134, source, hooks);
+}
+
+void set_item_handle_138(UiItem& item,
+                         const UiHandle& source,
+                         const UiSpriteHandleHooks& hooks) {
+    set_named_handle_slot(item.handle_138, source, hooks);
+}
+
+void set_item_handle_13c(UiItem& item,
+                         const UiHandle& source,
+                         const UiSpriteHandleHooks& hooks) {
+    set_named_handle_slot(item.handle_13c, source, hooks);
 }
 
 void append_owned_record(UiOwnedRecords& records,
@@ -439,6 +479,7 @@ void append_owned_record(UiOwnedRecords& records,
         destination->word8 = source->word8;
         destination->word12 = source->word12;
         destination->flag16 = source->flag16;
+        destination->definition = source->definition;
     }
 
     records.end = reinterpret_cast<UiOwnedRecord*>(
@@ -532,6 +573,7 @@ UiOwnedRecord* copy_sprite_record_range(const UiOwnedRecord* first,
             dst->word8 = first->word8;
             dst->word12 = first->word12;
             dst->flag16 = first->flag16;
+            dst->definition = first->definition;
         }
         ++first;
         // Integer address step preserves null-destination single-step behavior.
@@ -673,6 +715,357 @@ void viewport_add_content(UiViewport& viewport,
     viewport.content.end = reinterpret_cast<void**>(
         reinterpret_cast<std::uintptr_t>(viewport.content.end) + sizeof(void*));
     release_ref_object(value, hooks.destroy_base, hooks.user_data);
+}
+
+void update_item_property(UiItem& item,
+                          std::uint32_t new_anchor,
+                          const UiItemPropertyHooks& hooks) {
+    if (item.anchor == new_anchor) {
+        return;
+    }
+
+    void* const owner = item.owner_1c;
+    item.anchor = new_anchor;
+
+    if (owner != nullptr) {
+        retain_ref_object(owner, hooks.retain_object, hooks.user_data);
+        if (hooks.notify_slot_50 != nullptr) {
+            hooks.notify_slot_50(&item, hooks.user_data);
+        }
+    }
+
+    if (hooks.notify_slot_74 != nullptr) {
+        hooks.notify_slot_74(&item, hooks.user_data);
+    }
+
+    if (owner != nullptr) {
+        retain_ref_object(owner, hooks.retain_object, hooks.user_data);
+        if (hooks.notify_slot_4c != nullptr) {
+            hooks.notify_slot_4c(&item, owner, hooks.user_data);
+        }
+        release_ref_object(owner, hooks.destroy_base, hooks.user_data);
+    }
+}
+
+UiItem* construct_ui_item(UiItem& item,
+                          float x,
+                          float y,
+                          float width,
+                          float height,
+                          std::uint32_t id,
+                          std::uint32_t field_0c,
+                          const UiItemConstructHooks& hooks) {
+    item.vtable_address = kUiItemVtableAddress;
+    item.word_04 = 0u;
+    item.id = id;
+    item.field_0c = field_0c;
+    item.state = 0u;
+    item.word_14 = 0u;
+    item.parent = nullptr;
+    item.owner_1c = nullptr;
+    item.x = x;
+    item.y = y;
+    item.result_x = x;
+    item.result_y = y;
+    item.width = width;
+    item.height = height;
+    item.anchor = 0u;
+    item.word_3c = 1u;
+    item.button_id_40 = 0u;
+    item.word_44 = 0u;
+    item.word_48 = 1u;
+    item.word_4c = -1;
+    item.word_50 = 0u;
+
+    for (std::size_t i = 0; i < 4u; ++i) {
+        item.colour[i] = 1.0f;
+        item.colour_64[i] = 1.0f;
+        item.colour_74[i] = 1.0f;
+        item.colour_84[i] = 1.0f;
+    }
+    item.word_94 = 0u;
+    item.word_98 = 0u;
+
+    item.scale_x = 1.0f;
+    item.scale_y = 1.0f;
+    item.scale_b4[0] = 1.0f;
+    item.scale_b4[1] = 1.0f;
+    item.word_bc = 0u;
+    item.word_c0 = 0u;
+    item.base_x = 1.0f;
+    item.base_y = 1.0f;
+    item.word_cc = 0u;
+    item.byte_d0 = 0u;
+    for (std::uint32_t& w : item.words_d4) {
+        w = 0u;
+    }
+    item.factor_x = 1.0f;
+    item.factor_y = 1.0f;
+    item.word_ec = 0u;
+    item.word_f0 = 0u;
+    item.rotation = 0.0f;
+    for (std::uint32_t& w : item.words_f8) {
+        w = 0u;
+    }
+    item.byte_110 = 0u;
+    for (std::uint32_t& w : item.words_114) {
+        w = 0u;
+    }
+    item.handle_134.value = -1;
+    item.handle_138.value = -1;
+    item.handle_13c.value = -1;
+    for (std::uint32_t& w : item.words_140) {
+        w = 0u;
+    }
+    item.pair_158[0] = -1.0f;
+    item.pair_158[1] = -1.0f;
+    item.word_160 = 0u;
+    item.word_164 = 0u;
+    item.word_168 = -1;
+    item.word_16c = 0u;
+    item.dirty_flags = 0u;
+
+    // Preserve upper 16 bits of flags and bit 7 of byte +0x175; set bit 1 of +0x175
+    // and set byte +0x174 to 0x4f before reserving records.
+    const std::uint32_t preserved_upper = item.flags & 0xffff0000u;
+    const std::uint32_t byte175 = (((item.flags >> 8u) & 0x82u) | 0x02u) << 8u;
+    item.flags = preserved_upper | byte175 | kUiItemConstructInitialFlagsLow;
+
+    item.children_begin = nullptr;
+    item.children_end = nullptr;
+    item.children_capacity_end = nullptr;
+    item.records = UiOwnedRecords{};
+    item.alternate_eligible = 0u;
+    for (std::int32_t& s : item.slot_9c) {
+        s = -1;
+    }
+
+    const std::ptrdiff_t capacity = item.records.capacity_end - item.records.begin;
+    if (static_cast<std::size_t>(capacity) < kUiItemConstructInitialRecordCapacity) {
+        if (hooks.reserve_records != nullptr) {
+            hooks.reserve_records(
+                item.records, kUiItemConstructInitialRecordCapacity, hooks.user_data);
+        } else {
+            reserve_sprite_records(
+                item.records, kUiItemConstructInitialRecordCapacity, hooks.reserve_hooks);
+        }
+    }
+
+    // Clear bit 6 of byte +0x174 (0x4f -> 0x0f).
+    item.flags &= ~0x00000040u;
+    item.word_ec = hooks.default_word_ec;
+    item.word_f0 = hooks.default_word_f0;
+    return &item;
+}
+
+UiItem* create_sprite(const UiSpriteManager& manager,
+                      std::uint32_t definition_index,
+                      const AnchorCoordinates* position,
+                      std::uint32_t anchor,
+                      std::uint32_t item_id,
+                      const UiSpriteCreateHooks& hooks) {
+    const UiSpriteDefinition* const definition =
+        (definition_index < manager.definition_count)
+            ? (manager.definitions + definition_index)
+            : manager.definitions;
+
+    UiItem* const item = (hooks.allocate_item != nullptr)
+                             ? hooks.allocate_item(hooks.user_data)
+                             : new (std::nothrow) UiItem{};
+    if (item == nullptr) {
+        return nullptr;
+    }
+
+    construct_ui_item(*item,
+                      position->x,
+                      position->y,
+                      definition->width,
+                      definition->height,
+                      item_id,
+                      0u,
+                      hooks.construct_hooks);
+
+    set_item_handle_134(*item, manager.default_handle_134, hooks.handle_hooks);
+    set_item_handle_138(*item, manager.default_handle_138, hooks.handle_hooks);
+    set_item_handle_13c(*item, manager.default_handle_13c, hooks.handle_hooks);
+    update_item_property(*item, anchor, hooks.property_hooks);
+
+    // Clear focus bits 1..2 (&= 0xf9 on byte +0x174).
+    item->flags &= ~kUiItemFlagFocusMask;
+
+    UiOwnedRecord record{};
+    record.object = nullptr;
+    record.word4 = 0u;
+    record.word8 = 0u;
+    record.word12 = 0u;
+    record.flag16 = 0u;
+    record.definition = definition;
+    append_owned_record(item->records, &record, hooks.append_hooks);
+
+    release_ref_object(record.object, hooks.destroy_base, hooks.user_data);
+    return item;
+}
+
+UiItem* create_button_sprite(const UiSpriteManager& manager,
+                             std::uint32_t definition_index,
+                             std::uint32_t item_id,
+                             std::uint32_t button_id_40,
+                             const AnchorCoordinates* position,
+                             std::uint32_t anchor,
+                             const UiButtonSpriteHooks& hooks) {
+    UiItem* const item =
+        (hooks.create_sprite_override != nullptr)
+            ? hooks.create_sprite_override(
+                  manager, definition_index, position, anchor, item_id, hooks.user_data)
+            : create_sprite(manager, definition_index, position, anchor, item_id, hooks.create_hooks);
+    if (item != nullptr) {
+        item->flags |= kUiItemFlagFocusMask;
+        item->button_id_40 = button_id_40;
+    }
+    return item;
+}
+
+namespace {
+
+inline float bits_to_float(std::uint32_t bits) {
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+inline std::uint32_t pack_vertex_colour_channel(float channel) {
+    // Matches Game.exe VA 0x448500: mulss xmm0, [0xa067f0] (255.99f); cvttss2si eax, xmm0; movzx al.
+    const float scaled = channel * kUiVertexColourScale;
+    std::int32_t truncated = 0;
+    if (scaled >= -2147483648.0f && scaled < 2147483648.0f) {
+        truncated = static_cast<std::int32_t>(scaled);
+    }
+    return static_cast<std::uint32_t>(truncated) & 0xffu;
+}
+
+} // namespace
+
+void apply_sprite_definition(const UiSpriteDefinition& def,
+                             UiSprite* sprite,
+                             const UiSpriteDefinitionApplyHooks& hooks) {
+    if (hooks.update_handle_18 != nullptr) {
+        hooks.update_handle_18(*sprite, def.handle_18, hooks.user_data);
+    } else {
+        update_visual_handle_18(*sprite, def.handle_18, hooks.visual_handle_hooks);
+    }
+
+    if (hooks.update_handle_1c != nullptr) {
+        hooks.update_handle_1c(*sprite, def.handle_1c, hooks.user_data);
+    } else {
+        update_visual_handle_1c(*sprite, def.handle_1c, hooks.visual_handle_hooks);
+    }
+
+    if (def.is_animated != 0u) {
+        // comiss def.sub_rect_min[0], 0.0f; jb skip (skips when < 0.0f or NaN).
+        if (def.sub_rect_min[0] >= 0.0f && hooks.set_sub_rect != nullptr) {
+            hooks.set_sub_rect(sprite, def.sub_rect_min, def.sub_rect_max, hooks.user_data);
+        }
+
+        const std::uint32_t columns = def.raw_24;
+        const std::uint32_t rows = def.raw_28;
+        const float cols_f = static_cast<float>(static_cast<double>(columns));
+        const float rows_f = static_cast<float>(static_cast<double>(rows));
+
+        // comiss 0.0f, sprite->origin_u; jbe use_sub_rect
+        // Takes full [0,1] span iff origin_u < 0.0f; takes [origin, max] when origin_u >= 0.0f or NaN.
+        float height_span = 1.0f;
+        if (sprite->origin_u < 0.0f) {
+            sprite->frame_width = 1.0f / cols_f;
+            height_span = 1.0f;
+        } else {
+            sprite->frame_width = (sprite->max_u - sprite->origin_u) / cols_f;
+            height_span = sprite->max_v - sprite->origin_v;
+        }
+
+        sprite->columns = columns;
+        sprite->rows = rows;
+        const float frame_height = height_span / rows_f;
+        sprite->frame_height = frame_height;
+        sprite->size_x = sprite->frame_width;
+        sprite->size_y = frame_height;
+        sprite->flags |= (kUiVisualFlagFrameDirty | kUiVisualFlagSizeDirty);
+
+        if (hooks.set_frame != nullptr) {
+            hooks.set_frame(*sprite, def.raw_2c, 0u, hooks.user_data);
+        } else {
+            set_sprite_frame(*sprite, def.raw_2c, 0u);
+        }
+        sprite->anim_start_frame = def.raw_2c;
+        sprite->anim_end_frame = def.raw_30;
+        sprite->anim_rate = def.anim_rate;
+    } else {
+        const float u0 = bits_to_float(def.raw_24);
+        const float v0 = bits_to_float(def.raw_28);
+        const float u1 = bits_to_float(def.raw_2c);
+        const float v1 = bits_to_float(def.raw_30);
+
+        if (sprite->u0 != u0 || sprite->v0 != v0) {
+            sprite->flags |= kUiVisualFlagUv0Dirty;
+        }
+        std::memcpy(&sprite->u0, &def.raw_24, sizeof(sprite->u0));
+        std::memcpy(&sprite->v0, &def.raw_28, sizeof(sprite->v0));
+
+        if (sprite->u1 != u1 || sprite->v1 != v1) {
+            sprite->flags |= kUiVisualFlagUv1Dirty;
+        }
+        std::memcpy(&sprite->u1, &def.raw_2c, sizeof(sprite->u1));
+        std::memcpy(&sprite->v1, &def.raw_30, sizeof(sprite->v1));
+
+        const std::uint8_t uv_nonempty = (u0 != u1) ? 1u : 0u;
+        if (hooks.update_flag_bitmap != nullptr) {
+            hooks.update_flag_bitmap(sprite, uv_nonempty, hooks.user_data);
+        }
+
+        const float abs_dv = std::fabs(v1 - v0);
+        const float abs_du = std::fabs(u1 - u0);
+        sprite->size_x = abs_du;
+        sprite->flags |= kUiVisualFlagSizeDirty;
+        sprite->size_y = abs_dv;
+    }
+
+    if (def.flag_21 != 0u) {
+        sprite->flag_e3 = 1u;
+    }
+
+    if (sprite != nullptr) {
+        if (hooks.release_visual != nullptr) {
+            hooks.release_visual(sprite, hooks.user_data);
+        } else {
+            release_ref_object(sprite, hooks.destroy_base, hooks.user_data);
+        }
+    }
+}
+
+void item_set_colour(UiItem& item, const float* value) {
+    std::memcpy(item.colour, value, sizeof(item.colour));
+
+    for (UiOwnedRecord* entry = item.records.begin; entry != item.records.end; ++entry) {
+        auto* const visual = static_cast<UiVisual*>(entry->object);
+        if (visual == nullptr) {
+            continue;
+        }
+
+        if (visual->use_vertex_colours != 0u) {
+            const std::ptrdiff_t count = visual->vertices_end - visual->vertices_begin;
+            if (count > 0) {
+                const std::uint32_t packed =
+                    (pack_vertex_colour_channel(value[0]) << 24u) |
+                    (pack_vertex_colour_channel(value[1]) << 16u) |
+                    (pack_vertex_colour_channel(value[2]) << 8u) |
+                    pack_vertex_colour_channel(value[3]);
+                for (std::ptrdiff_t i = 0; i < count; ++i) {
+                    visual->vertices_begin[i].packed_colour = packed;
+                }
+            }
+        } else {
+            set_visual_colour(*visual, value);
+        }
+    }
 }
 
 } // namespace rr::recovered::ui

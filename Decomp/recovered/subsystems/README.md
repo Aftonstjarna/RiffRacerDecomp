@@ -117,15 +117,22 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `Decomp/native/physics_allocation_release.S` and
    `source-384`..`source-610`; completes `body-*`, `affine48-*`, `matrix-*`,
    `matrix48-*`, `matrix64-*`, and `vector3-*`).
-8. **`ui/`** (`integrated`): consolidates 18 oracle-verified UI, sprite-record,
-   and viewport routines (`anchor_coordinates`, `update_layout`,
-   `set_sprite_frame`, `set_focus_id`, `item_set_scale`, `set_visual_colour`,
-   `forward_text_colour`, `assign_handle`, `update_visual_handle_{1c,18}`,
-   `set_sprite_handle_13c`, `append_owned_record`, `ensure_record20_spare`,
+8. **`ui/`** (`integrated`): consolidates 26 UI, sprite-record, and viewport
+   routines (`anchor_coordinates`, `update_layout`, `set_sprite_frame`,
+   `set_focus_id`, `item_set_scale`, `set_visual_colour`, `forward_text_colour`,
+   `assign_handle`, `update_visual_handle_{1c,18}`,
+   `set_sprite_handle_{134,138,13c}` / `set_item_handle_{134,138,13c}`,
+   `update_item_property`, `construct_ui_item`, `create_sprite`,
+   `create_button_sprite`, `apply_sprite_definition`, `item_set_colour`,
+   `append_owned_record`, `ensure_record20_spare`,
    `release_sprite_record_range`, `copy_sprite_record_range`,
    `reserve_sprite_records`, `ensure_content_vector_spare` /
-   `ensure_pointer_vector32_spare`, and `viewport_add_content`,
-   `source-1586`..`source-2245`).
+   `ensure_pointer_vector32_spare`, and `viewport_add_content`;
+   `source-1586`..`source-2245` plus `Decomp/native/ui_sprite_set_handle_134.S`,
+   `ui_sprite_set_handle_138.S`, `ui_sprite_update_property.S`,
+   `ui_sprite_construct.S`, `ui_sprite_create.S`, `ui_create_button_sprite.S`,
+   `ui_sprite_definition_apply.S`, and `ui_item_set_colour.S`; completes all
+   non-limit `Decomp/native/ui_*.S` routines).
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
    `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
    `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.

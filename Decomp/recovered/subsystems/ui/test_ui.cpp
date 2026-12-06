@@ -1308,6 +1308,599 @@ void test_viewport_add_content() {
     }
 }
 
+struct HandlePoolEnv {
+    std::int16_t handle_to_dense[4]{0, 1, 2, 3};
+    UiPoolRecord records[4]{};
+    UiResourcePool pool{};
+    char arena[64]{};
+    std::vector<std::int32_t> removed_handles;
+};
+
+UiResourcePool* handle_env_get_pool(void* user_data) {
+    return &static_cast<HandlePoolEnv*>(user_data)->pool;
+}
+
+const char* handle_env_get_arena(void* user_data) {
+    return static_cast<HandlePoolEnv*>(user_data)->arena;
+}
+
+void handle_env_remove(UiResourcePool&, std::int32_t handle, void* user_data) {
+    static_cast<HandlePoolEnv*>(user_data)->removed_handles.push_back(handle);
+}
+
+void setup_handle_pool_env(HandlePoolEnv& env) {
+    // arena + 4 + 0 = "", arena + 4 + 4 = "matA", arena + 4 + 12 = "matB"
+    std::memset(env.arena, 0, sizeof(env.arena));
+    env.arena[4] = '\0';
+    std::memcpy(env.arena + 8, "matA", 5);
+    std::memcpy(env.arena + 16, "matB", 5);
+
+    env.records[0] = UiPoolRecord{0u, 2u};  // empty name
+    env.records[1] = UiPoolRecord{4u, 1u};  // "matA"
+    env.records[2] = UiPoolRecord{12u, 3u}; // "matB"
+    env.pool.handle_to_dense = env.handle_to_dense;
+    env.pool.records = env.records;
+}
+
+// 19 & 20. ui_sprite_set_handle_134 / ui_sprite_set_handle_138 (VAs 0x41f7e0, 0x41f880)
+void test_set_sprite_handles_134_138() {
+    HandlePoolEnv env{};
+    setup_handle_pool_env(env);
+    UiSpriteHandleHooks hooks{};
+    hooks.get_pool = &handle_env_get_pool;
+    hooks.remove_handle = &handle_env_remove;
+    hooks.get_arena_base = &handle_env_get_arena;
+    hooks.user_data = &env;
+
+    UiSprite sprite{};
+    sprite.handle_134.value = -1;
+    sprite.handle_138.value = -1;
+
+    // Assign nonempty "matA" (handle 1) to +0x134 and "matB" (handle 2) to +0x138.
+    set_sprite_handle_134(sprite, UiHandle{1}, hooks);
+    set_sprite_handle_138(sprite, UiHandle{2}, hooks);
+    assert(sprite.handle_134.value == 1);
+    assert(sprite.handle_138.value == 2);
+    assert(env.records[1].references == 2u);
+    assert(env.records[2].references == 4u);
+
+    // Assigning empty-named handle (0) releases +0x134 and sets -1; negative source releases +0x138.
+    env.records[1].references = 1u; // decrement hits 0 -> remove_handle(1)
+    set_sprite_handle_134(sprite, UiHandle{0}, hooks);
+    assert(sprite.handle_134.value == -1);
+    assert(env.records[1].references == 0u);
+    assert(env.removed_handles.size() == 1u && env.removed_handles[0] == 1);
+
+    set_sprite_handle_138(sprite, UiHandle{-1}, hooks);
+    assert(sprite.handle_138.value == -1);
+    assert(env.records[2].references == 3u);
+    assert(env.removed_handles.size() == 1u);
+
+    // Repeating empty clear on already -1 handle is a no-op.
+    set_sprite_handle_134(sprite, UiHandle{-1}, hooks);
+    assert(sprite.handle_134.value == -1 && env.removed_handles.size() == 1u);
+
+    // UiItem variants update +0x134/+0x138/+0x13c identically.
+    UiItem item{};
+    item.handle_134.value = -1;
+    item.handle_138.value = -1;
+    item.handle_13c.value = -1;
+    set_item_handle_134(item, UiHandle{2}, hooks);
+    set_item_handle_138(item, UiHandle{2}, hooks);
+    set_item_handle_13c(item, UiHandle{2}, hooks);
+    assert(item.handle_134.value == 2 && item.handle_138.value == 2 && item.handle_13c.value == 2);
+    assert(env.records[2].references == 6u);
+}
+
+struct PropertyEnv {
+    std::vector<int> order;
+    std::vector<std::uint32_t> observed_refs;
+    std::vector<void*> observed_owners;
+    std::vector<VirtualRefBase*> destroyed;
+    bool clear_owner_in_slot50 = false;
+    bool release_in_slot4c = true;
+};
+
+void prop_slot_50(UiItem* item, void* user_data) {
+    auto* env = static_cast<PropertyEnv*>(user_data);
+    env->order.push_back(50);
+    auto* holder = reinterpret_cast<VisualWithBase*>(item->owner_1c);
+    env->observed_refs.push_back(holder->base.ref_count);
+    if (env->clear_owner_in_slot50) {
+        item->owner_1c = nullptr;
+    }
+}
+
+void prop_slot_74(UiItem*, void* user_data) {
+    static_cast<PropertyEnv*>(user_data)->order.push_back(74);
+}
+
+void prop_slot_4c(UiItem*, void* owner_1c, void* user_data) {
+    auto* env = static_cast<PropertyEnv*>(user_data);
+    env->order.push_back(49); // 0x4c marker
+    env->observed_owners.push_back(owner_1c);
+    auto* holder = reinterpret_cast<VisualWithBase*>(owner_1c);
+    env->observed_refs.push_back(holder->base.ref_count);
+    if (env->release_in_slot4c) {
+        --holder->base.ref_count; // callee releases its by-value smart-ptr copy
+    }
+}
+
+void prop_destroy_base(VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+    assert(flags == 1u);
+    static_cast<PropertyEnv*>(user_data)->destroyed.push_back(base);
+}
+
+// 21. ui_sprite_update_property (VA 0x4482b0)
+void test_update_item_property() {
+    // Unchanged anchor: immediate return, no calls.
+    {
+        PropertyEnv env{};
+        UiItemPropertyHooks hooks{&prop_slot_50, &prop_slot_74, &prop_slot_4c, nullptr, &prop_destroy_base, &env};
+        UiItem item{};
+        item.anchor = 4u;
+        update_item_property(item, 4u, hooks);
+        assert(env.order.empty());
+    }
+
+    // Changed anchor with null owner_1c: only slot 0x74 runs.
+    {
+        PropertyEnv env{};
+        UiItemPropertyHooks hooks{&prop_slot_50, &prop_slot_74, &prop_slot_4c, nullptr, &prop_destroy_base, &env};
+        UiItem item{};
+        item.anchor = 1u;
+        item.owner_1c = nullptr;
+        update_item_property(item, 5u, hooks);
+        assert(item.anchor == 5u);
+        assert(env.order.size() == 1u && env.order[0] == 74);
+    }
+
+    // Changed anchor with non-null owner_1c: retains before slot 0x50, calls 0x50->0x74->retain+0x4c->release,
+    // even if slot 0x50 clears item.owner_1c, and triggers destroy_base when refcount drops to 0.
+    {
+        PropertyEnv env{};
+        env.clear_owner_in_slot50 = true;
+        env.release_in_slot4c = true;
+        UiItemPropertyHooks hooks{&prop_slot_50, &prop_slot_74, &prop_slot_4c, nullptr, &prop_destroy_base, &env};
+
+        VisualWithBase owner{};
+        std::ptrdiff_t vb[2]{};
+        init_visual_with_base(owner, vb);
+        owner.base.ref_count = 0u; // ++ -> 1 in slot50, ++ -> 2 in slot4c (-- -> 1), final release -> 0 -> destroy!
+
+        UiItem item{};
+        item.anchor = 0u;
+        item.owner_1c = &owner.visual;
+        update_item_property(item, 3u, hooks);
+
+        assert(item.anchor == 3u);
+        assert(item.owner_1c == nullptr);
+        assert(env.order.size() == 3u && env.order[0] == 50 && env.order[1] == 74 && env.order[2] == 49);
+        assert(env.observed_refs.size() == 2u && env.observed_refs[0] == 1u && env.observed_refs[1] == 2u);
+        assert(env.observed_owners.size() == 1u && env.observed_owners[0] == &owner.visual);
+        assert(owner.base.ref_count == 0u);
+        assert(env.destroyed.size() == 1u && env.destroyed[0] == &owner.base);
+    }
+}
+
+struct ConstructObserveEnv {
+    UiItem* item = nullptr;
+    std::uint32_t observed_flags_during_reserve = 0;
+    std::uint32_t observed_capacity_arg = 0;
+};
+
+bool construct_observe_reserve(UiOwnedRecords& records, std::uint32_t capacity, void* user_data) {
+    auto* env = static_cast<ConstructObserveEnv*>(user_data);
+    env->observed_flags_during_reserve = env->item->flags;
+    env->observed_capacity_arg = capacity;
+    return reserve_sprite_records(records, capacity);
+}
+
+// 22. ui_sprite_construct (VA 0x4431f0)
+void test_construct_ui_item() {
+    UiItem item{};
+    item.flags = 0xabcd8500u; // upper 16 bits + bit 7 of byte +0x175 preserved
+    item.alternate_eligible = 9u;
+    item.button_id_40 = 77u;
+
+    ConstructObserveEnv env{&item, 0u, 0u};
+    UiItemConstructHooks hooks{};
+    hooks.default_word_ec = 0x11223344u;
+    hooks.default_word_f0 = 0x55667788u;
+    hooks.reserve_records = &construct_observe_reserve;
+    hooks.user_data = &env;
+
+    UiItem* ret = construct_ui_item(item, 12.5f, -3.25f, 120.0f, 48.0f, 901u, 42u, hooks);
+    assert(ret == &item);
+    assert(env.observed_capacity_arg == 8u);
+    assert(env.observed_flags_during_reserve == 0xabcd824fu);
+    assert(item.flags == 0xabcd820fu);
+    assert(item.vtable_address == kUiItemVtableAddress);
+    assert(item.id == 901u && item.field_0c == 42u);
+    assert(item.x == 12.5f && item.y == -3.25f);
+    assert(item.result_x == 12.5f && item.result_y == -3.25f);
+    assert(item.width == 120.0f && item.height == 48.0f);
+    assert(item.anchor == 0u && item.word_3c == 1u && item.button_id_40 == 0u);
+    assert(item.word_48 == 1u && item.word_4c == -1);
+    for (int i = 0; i < 4; ++i) {
+        assert(item.colour[i] == 1.0f && item.colour_64[i] == 1.0f);
+        assert(item.colour_74[i] == 1.0f && item.colour_84[i] == 1.0f);
+        assert(item.slot_9c[i] == -1);
+    }
+    assert(item.scale_x == 1.0f && item.scale_y == 1.0f);
+    assert(item.scale_b4[0] == 1.0f && item.scale_b4[1] == 1.0f);
+    assert(item.base_x == 1.0f && item.base_y == 1.0f);
+    assert(item.factor_x == 1.0f && item.factor_y == 1.0f);
+    assert(item.handle_134.value == -1 && item.handle_138.value == -1 && item.handle_13c.value == -1);
+    assert(item.pair_158[0] == -1.0f && item.pair_158[1] == -1.0f && item.word_168 == -1);
+    assert(item.word_ec == 0x11223344u && item.word_f0 == 0x55667788u);
+    assert(item.alternate_eligible == 0u);
+    assert(item.records.begin != nullptr && item.records.end == item.records.begin);
+    assert(item.records.capacity_end - item.records.begin == 8);
+
+    ::operator delete(item.records.begin);
+
+    // Check bit 7 of byte +0x175 cleared when initially 0.
+    UiItem item2{};
+    item2.flags = 0x12347d00u;
+    construct_ui_item(item2, 0.0f, 0.0f, 1.0f, 1.0f, 1u);
+    assert(item2.flags == 0x1234020fu);
+    ::operator delete(item2.records.begin);
+}
+
+// 23 & 24. ui_sprite_create (VA 0x422030) & ui_create_button_sprite (VA 0x4222c0)
+void test_create_sprite_and_button_sprite() {
+    HandlePoolEnv pool_env{};
+    setup_handle_pool_env(pool_env);
+
+    UiSpriteDefinition defs[2]{};
+    defs[0].width = 64.0f;
+    defs[0].height = 32.0f;
+    defs[1].width = 200.0f;
+    defs[1].height = 80.0f;
+
+    UiSpriteManager mgr{};
+    mgr.definitions = defs;
+    mgr.definition_count = 2u;
+    mgr.default_handle_134.value = 1; // "matA"
+    mgr.default_handle_138.value = 2; // "matB"
+    mgr.default_handle_13c.value = 0; // "" -> leaves -1
+
+    PropertyEnv prop_env{};
+    UiSpriteCreateHooks create_hooks{};
+    create_hooks.construct_hooks.default_word_ec = 7u;
+    create_hooks.construct_hooks.default_word_f0 = 8u;
+    create_hooks.handle_hooks.get_pool = &handle_env_get_pool;
+    create_hooks.handle_hooks.remove_handle = &handle_env_remove;
+    create_hooks.handle_hooks.get_arena_base = &handle_env_get_arena;
+    create_hooks.handle_hooks.user_data = &pool_env;
+    create_hooks.property_hooks.notify_slot_74 = &prop_slot_74;
+    create_hooks.property_hooks.user_data = &prop_env;
+
+    // In-range definition index (1):
+    AnchorCoordinates pos{15.0f, 25.0f};
+    UiItem* sprite_item = create_sprite(mgr, 1u, &pos, 4u, 333u, create_hooks);
+    assert(sprite_item != nullptr);
+    assert(sprite_item->id == 333u);
+    assert(sprite_item->x == 15.0f && sprite_item->y == 25.0f);
+    assert(sprite_item->width == 200.0f && sprite_item->height == 80.0f);
+    assert(sprite_item->anchor == 4u);
+    assert(sprite_item->handle_134.value == 1 && sprite_item->handle_138.value == 2 &&
+           sprite_item->handle_13c.value == -1);
+    assert((sprite_item->flags & kUiItemFlagFocusMask) == 0u);
+    assert((sprite_item->flags & 0xffu) == 0x09u); // 0x0f & ~0x06
+    assert(sprite_item->records.end - sprite_item->records.begin == 1);
+    assert(sprite_item->records.begin[0].object == nullptr);
+    assert(sprite_item->records.begin[0].definition == &defs[1]);
+    assert(prop_env.order.size() == 1u && prop_env.order[0] == 74);
+
+    ::operator delete(sprite_item->records.begin);
+    delete sprite_item;
+
+    // Out-of-range definition index (99 >= 2) falls back to defs[0]; button sets focus bits 0x06 and button_id_40!
+    UiButtonSpriteHooks btn_hooks{};
+    btn_hooks.create_hooks = create_hooks;
+    AnchorCoordinates btn_pos{30.0f, 40.0f};
+    UiItem* btn = create_button_sprite(mgr, 99u, 444u, 0x12345678u, &btn_pos, 2u, btn_hooks);
+    assert(btn != nullptr);
+    assert(btn->id == 444u && btn->button_id_40 == 0x12345678u);
+    assert(btn->width == 64.0f && btn->height == 32.0f);
+    assert(btn->x == 30.0f && btn->y == 40.0f && btn->anchor == 2u);
+    assert((btn->flags & kUiItemFlagFocusMask) == kUiItemFlagFocusMask);
+    assert((btn->flags & 0xffu) == 0x0fu);
+    assert(btn->records.begin[0].definition == &defs[0]);
+
+    ::operator delete(btn->records.begin);
+    delete btn;
+}
+
+struct ApplyEnv {
+    int h18_calls = 0;
+    int h1c_calls = 0;
+    int sub_rect_calls = 0;
+    float sub_min[2]{};
+    float sub_max[2]{};
+    bool sub_rect_updates_sprite_uv = false;
+    int flag_bitmap_calls = 0;
+    std::uint8_t last_flag_bitmap = 0xffu;
+    std::vector<VirtualRefBase*> destroyed;
+};
+
+void apply_h18(UiVisual& vis, const UiHandle& src, void* user_data) {
+    vis.handle_18 = src;
+    vis.flags |= kUiVisualFlagHandle18Dirty;
+    ++static_cast<ApplyEnv*>(user_data)->h18_calls;
+}
+
+void apply_h1c(UiVisual& vis, const UiHandle& src, void* user_data) {
+    vis.handle_1c = src;
+    vis.flags |= kUiVisualFlagHandle1cDirty;
+    ++static_cast<ApplyEnv*>(user_data)->h1c_calls;
+}
+
+void apply_sub_rect(UiSprite* sprite, const float* min_uv, const float* max_uv, void* user_data) {
+    auto* env = static_cast<ApplyEnv*>(user_data);
+    ++env->sub_rect_calls;
+    env->sub_min[0] = min_uv[0];
+    env->sub_min[1] = min_uv[1];
+    env->sub_max[0] = max_uv[0];
+    env->sub_max[1] = max_uv[1];
+    if (env->sub_rect_updates_sprite_uv) {
+        sprite->origin_u = min_uv[0];
+        sprite->origin_v = min_uv[1];
+        sprite->max_u = max_uv[0];
+        sprite->max_v = max_uv[1];
+    }
+}
+
+void apply_flag_bitmap(UiSprite*, std::uint8_t enabled, void* user_data) {
+    auto* env = static_cast<ApplyEnv*>(user_data);
+    ++env->flag_bitmap_calls;
+    env->last_flag_bitmap = enabled;
+}
+
+void apply_destroy_base(VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+    assert(flags == 1u);
+    static_cast<ApplyEnv*>(user_data)->destroyed.push_back(base);
+}
+
+struct SpriteWithBase {
+    UiSprite sprite{};
+    VirtualRefBase base{};
+};
+
+void init_sprite_with_base(SpriteWithBase& holder, std::ptrdiff_t* vbtable_storage) {
+    vbtable_storage[0] = 0;
+    vbtable_storage[1] = static_cast<std::ptrdiff_t>(
+        reinterpret_cast<std::uint8_t*>(&holder.base) -
+        reinterpret_cast<std::uint8_t*>(&holder.sprite));
+    holder.sprite.vbtable = vbtable_storage;
+}
+
+// 25. ui_sprite_definition_apply (VA 0x48b8f0)
+void test_apply_sprite_definition() {
+    // Case A: animated sheet with negative origin_u (-1.0f) and negative sub_rect_min[0] (skips sub_rect).
+    {
+        ApplyEnv env{};
+        UiSpriteDefinitionApplyHooks hooks{};
+        hooks.update_handle_18 = &apply_h18;
+        hooks.update_handle_1c = &apply_h1c;
+        hooks.set_sub_rect = &apply_sub_rect;
+        hooks.destroy_base = &apply_destroy_base;
+        hooks.user_data = &env;
+
+        SpriteWithBase holder{};
+        std::ptrdiff_t vb[2]{};
+        init_sprite_with_base(holder, vb);
+        holder.base.ref_count = 2u;
+        holder.sprite.origin_u = -1.0f;
+        holder.sprite.origin_v = -1.0f;
+        holder.sprite.frame = 0xffffffffu;
+
+        UiSpriteDefinition def{};
+        def.handle_18.value = 5;
+        def.handle_1c.value = 6;
+        def.sub_rect_min[0] = -1.0f;
+        set_definition_animated(def, 4u, 2u, 3u, 7u, 12.5f);
+        def.flag_21 = 0u;
+
+        apply_sprite_definition(def, &holder.sprite, hooks);
+        assert(env.h18_calls == 1 && env.h1c_calls == 1 && env.sub_rect_calls == 0);
+        assert(holder.sprite.handle_18.value == 5 && holder.sprite.handle_1c.value == 6);
+        assert(holder.sprite.columns == 4u && holder.sprite.rows == 2u);
+        assert(approx_equal(holder.sprite.frame_width, 0.25f));
+        assert(approx_equal(holder.sprite.frame_height, 0.5f));
+        assert(approx_equal(holder.sprite.size_x, 0.25f) && approx_equal(holder.sprite.size_y, 0.5f));
+        assert(holder.sprite.frame == 3u);
+        assert(holder.sprite.anim_start_frame == 3u && holder.sprite.anim_end_frame == 7u);
+        assert(holder.sprite.anim_rate == 12.5f);
+        assert(holder.sprite.flag_e3 == 0u);
+        assert((holder.sprite.flags & (kUiVisualFlagFrameDirty | kUiVisualFlagSizeDirty)) ==
+               (kUiVisualFlagFrameDirty | kUiVisualFlagSizeDirty));
+        assert(holder.base.ref_count == 1u && env.destroyed.empty());
+    }
+
+    // Case B: animated sheet with sub_rect_min[0] >= 0.0f, flag_21 = 1, refcount drops to 0 -> destroy_base!
+    {
+        ApplyEnv env{};
+        env.sub_rect_updates_sprite_uv = true;
+        UiSpriteDefinitionApplyHooks hooks{};
+        hooks.update_handle_18 = &apply_h18;
+        hooks.update_handle_1c = &apply_h1c;
+        hooks.set_sub_rect = &apply_sub_rect;
+        hooks.destroy_base = &apply_destroy_base;
+        hooks.user_data = &env;
+
+        SpriteWithBase holder{};
+        std::ptrdiff_t vb[2]{};
+        init_sprite_with_base(holder, vb);
+        holder.base.ref_count = 1u;
+        holder.sprite.origin_u = -1.0f;
+        holder.sprite.frame = 0xffffffffu;
+
+        UiSpriteDefinition def{};
+        def.sub_rect_min[0] = 0.2f;
+        def.sub_rect_min[1] = 0.1f;
+        def.sub_rect_max[0] = 0.8f;
+        def.sub_rect_max[1] = 0.9f;
+        set_definition_animated(def, 3u, 4u, 1u, 11u, 24.0f);
+        def.flag_21 = 1u;
+
+        apply_sprite_definition(def, &holder.sprite, hooks);
+        assert(env.sub_rect_calls == 1);
+        assert(approx_equal(holder.sprite.frame_width, 0.2f));
+        assert(approx_equal(holder.sprite.frame_height, 0.2f));
+        assert(holder.sprite.flag_e3 == 1u);
+        assert(holder.base.ref_count == 0u && env.destroyed.size() == 1u && env.destroyed[0] == &holder.base);
+    }
+
+    // Case C: animated with NaN sub_rect_min[0] skips sub_rect; NaN origin_u uses [origin, max] branch (NaN).
+    {
+        ApplyEnv env{};
+        UiSpriteDefinitionApplyHooks hooks{};
+        hooks.update_handle_18 = &apply_h18;
+        hooks.update_handle_1c = &apply_h1c;
+        hooks.set_sub_rect = &apply_sub_rect;
+        hooks.user_data = &env;
+
+        SpriteWithBase holder{};
+        std::ptrdiff_t vb[2]{};
+        init_sprite_with_base(holder, vb);
+        holder.base.ref_count = 2u;
+        holder.sprite.origin_u = std::numeric_limits<float>::quiet_NaN();
+        holder.sprite.origin_v = 0.0f;
+        holder.sprite.max_u = 1.0f;
+        holder.sprite.max_v = 0.5f;
+
+        UiSpriteDefinition def{};
+        def.sub_rect_min[0] = std::numeric_limits<float>::quiet_NaN();
+        set_definition_animated(def, 2u, 2u, 0u, 3u, 1.0f);
+        apply_sprite_definition(def, &holder.sprite, hooks);
+        assert(env.sub_rect_calls == 0);
+        assert(std::isnan(holder.sprite.frame_width));
+        assert(approx_equal(holder.sprite.frame_height, 0.25f));
+    }
+
+    // Case D: static UV mode (unchanged u0/v0 vs changed u1/v1, reversed UV abs size, u0 == u1 vs u0 != u1).
+    {
+        ApplyEnv env{};
+        UiSpriteDefinitionApplyHooks hooks{};
+        hooks.update_handle_18 = &apply_h18;
+        hooks.update_handle_1c = &apply_h1c;
+        hooks.update_flag_bitmap = &apply_flag_bitmap;
+        hooks.user_data = &env;
+
+        SpriteWithBase holder{};
+        std::ptrdiff_t vb[2]{};
+        init_sprite_with_base(holder, vb);
+        holder.base.ref_count = 3u;
+        holder.sprite.u0 = 0.75f;
+        holder.sprite.v0 = 0.80f;
+        holder.sprite.u1 = 0.10f;
+        holder.sprite.v1 = 0.10f;
+
+        UiSpriteDefinition def{};
+        set_definition_static_uv(def, 0.75f, 0.80f, 0.25f, 0.30f); // u0/v0 same, u1/v1 changed
+        apply_sprite_definition(def, &holder.sprite, hooks);
+        assert((holder.sprite.flags & kUiVisualFlagUv0Dirty) == 0u);
+        assert((holder.sprite.flags & kUiVisualFlagUv1Dirty) != 0u);
+        assert((holder.sprite.flags & kUiVisualFlagSizeDirty) != 0u);
+        assert(env.flag_bitmap_calls == 1 && env.last_flag_bitmap == 1u);
+        assert(approx_equal(holder.sprite.size_x, 0.50f));
+        assert(approx_equal(holder.sprite.size_y, 0.50f));
+        assert(holder.base.ref_count == 2u);
+
+        // u0 == u1 passes enabled=0 to update_flag_bitmap.
+        holder.sprite.flags = 0u;
+        set_definition_static_uv(def, 0.5f, 0.2f, 0.5f, 0.9f);
+        apply_sprite_definition(def, &holder.sprite, hooks);
+        assert(env.flag_bitmap_calls == 2 && env.last_flag_bitmap == 0u);
+        assert((holder.sprite.flags & (kUiVisualFlagUv0Dirty | kUiVisualFlagUv1Dirty | kUiVisualFlagSizeDirty)) ==
+               (kUiVisualFlagUv0Dirty | kUiVisualFlagUv1Dirty | kUiVisualFlagSizeDirty));
+        assert(approx_equal(holder.sprite.size_x, 0.0f) && approx_equal(holder.sprite.size_y, 0.7f));
+    }
+}
+
+// 26. ui_item_set_colour (VA 0x448500)
+void test_item_set_colour() {
+    // Empty records list copies item.colour bit-for-bit.
+    {
+        UiItem item{};
+        const float col[4] = {-0.0f, 0.25f, 0.5f, 1.0f};
+        item_set_colour(item, col);
+        assert(float_bits(item.colour[0]) == 0x80000000u);
+        assert(item.colour[1] == 0.25f && item.colour[2] == 0.5f && item.colour[3] == 1.0f);
+    }
+
+    // Mixed records: null, unchanged visual, changed visual, and vertex-colour visual (255.99f packing).
+    {
+        UiVisual vis_unchanged{};
+        vis_unchanged.colour[0] = 1.0f;
+        vis_unchanged.colour[1] = 0.5f;
+        vis_unchanged.colour[2] = 0.9999f;
+        vis_unchanged.colour[3] = 0.0f;
+        vis_unchanged.flags = 0u;
+
+        UiVisual vis_changed{};
+        vis_changed.colour[0] = 0.0f;
+        vis_changed.flags = 0x10u;
+
+        UiVisualVertex36 verts[3]{};
+        for (int i = 0; i < 3; ++i) {
+            verts[i].prefix_words[0] = 0xaaaa0000u + static_cast<std::uint32_t>(i);
+            verts[i].prefix_words[1] = 0xbbbb0000u + static_cast<std::uint32_t>(i);
+            verts[i].packed_colour = 0xdeadbeefu;
+            verts[i].suffix_words[0] = 0xcccc0000u + static_cast<std::uint32_t>(i);
+            verts[i].suffix_words[5] = 0xdddd0000u + static_cast<std::uint32_t>(i);
+        }
+
+        UiVisual vis_vertex{};
+        vis_vertex.use_vertex_colours = 1u;
+        vis_vertex.vertices_begin = verts;
+        vis_vertex.vertices_end = verts + 3;
+        vis_vertex.flags = 0u;
+
+        UiOwnedRecord recs[4]{};
+        recs[0].object = nullptr;
+        recs[1].object = &vis_unchanged;
+        recs[2].object = &vis_changed;
+        recs[3].object = &vis_vertex;
+
+        UiItem item{};
+        item.records = {recs, recs + 4, recs + 4};
+
+        // 1.0f*255.99f -> 255 (0xff), 0.5f*255.99f -> 127 (0x7f),
+        // 0.9999f*255.99f -> 255.9644 -> 255 (0xff; distinguishes 255.99f from 255.0f!),
+        // 0.0f*255.99f -> 0 (0x00).
+        const float col[4] = {1.0f, 0.5f, 0.9999f, 0.0f};
+        item_set_colour(item, col);
+
+        assert(vis_unchanged.flags == 0u);
+        assert(vis_changed.flags == (0x10u | kUiVisualFlagColourDirty));
+        assert(vis_changed.colour[0] == 1.0f && vis_changed.colour[1] == 0.5f &&
+               vis_changed.colour[2] == 0.9999f && vis_changed.colour[3] == 0.0f);
+
+        assert(vis_vertex.flags == 0u); // vertex path does not set visual flag 0x100
+        for (int i = 0; i < 3; ++i) {
+            assert(verts[i].packed_colour == 0xff7fff00u);
+            assert(verts[i].prefix_words[0] == 0xaaaa0000u + static_cast<std::uint32_t>(i));
+            assert(verts[i].prefix_words[1] == 0xbbbb0000u + static_cast<std::uint32_t>(i));
+            assert(verts[i].suffix_words[0] == 0xcccc0000u + static_cast<std::uint32_t>(i));
+            assert(verts[i].suffix_words[5] == 0xdddd0000u + static_cast<std::uint32_t>(i));
+        }
+
+        // NaN/Inf channel packs to 0x00 without UB (matching x86 cvttss2si 0x80000000 -> low byte 0x00).
+        const float nan_col[4] = {
+            std::numeric_limits<float>::quiet_NaN(),
+            std::numeric_limits<float>::infinity(),
+            0.25f,
+            1.0f,
+        };
+        item_set_colour(item, nan_col);
+        assert(verts[0].packed_colour == 0x00003fffu); // 0.25*255.99=63.9975 -> 63 (0x3f), 1.0 -> 0xff
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1328,6 +1921,12 @@ int main() {
     test_reserve_sprite_records();
     test_ensure_pointer_vector_spare();
     test_viewport_add_content();
-    std::printf("PASS: test-ui (18 routines)\n");
+    test_set_sprite_handles_134_138();
+    test_update_item_property();
+    test_construct_ui_item();
+    test_create_sprite_and_button_sprite();
+    test_apply_sprite_definition();
+    test_item_set_colour();
+    std::printf("PASS: test-ui (26 routines)\n");
     return 0;
 }
