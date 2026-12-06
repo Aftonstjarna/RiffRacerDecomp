@@ -2724,6 +2724,476 @@ void test_worker_pair_vector_reallocate() {
     assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
 }
 
+// 29. Fixed-stride opaque worker record range transfer/construction helpers:
+//     record32-copy-construct-range   (source-736,  VA 0x520C40)
+//     worker-record40-range-transfer  (source-1341, VA 0x520A60)
+//     record56-range-transfer         (source-1332, VA 0x520AD0)
+//     worker-record64-range-construct (source-1325, VA 0x520B60)
+//     worker-record84-move-range      (source-1318, VA 0x520BB0)
+void test_worker_opaque_record_ranges() {
+    auto fill_pattern = [](std::uint8_t* buf, std::size_t n, std::uint32_t mul, std::uint32_t add) {
+        for (std::size_t i = 0u; i < n; ++i) {
+            buf[i] = static_cast<std::uint8_t>(i * mul + add);
+        }
+    };
+
+    // A. copy_worker_record32_range (VA 0x520C40, source-736)
+    {
+        std::uint8_t buf[512]{};
+        std::uint8_t ref[512]{};
+        fill_pattern(buf, sizeof(buf), 73u, 19u);
+        std::memcpy(ref, buf, sizeof(buf));
+
+        // Empty range and null destination.
+        assert(copy_worker_record32_range(buf + 16, buf + 16, buf + 200) == buf + 200);
+        assert(std::memcmp(buf, ref, sizeof(buf)) == 0);
+        assert(copy_worker_record32_range(nullptr, nullptr, reinterpret_cast<void*>(7u)) ==
+               reinterpret_cast<void*>(7u));
+        assert(copy_worker_record32_range(buf, buf + 32, nullptr) ==
+               reinterpret_cast<void*>(32u));
+
+        // Unaligned disjoint 3 records.
+        void* end_ptr = copy_worker_record32_range(buf + 13, buf + 13 + 3u * 32u, buf + 257);
+        assert(end_ptr == buf + 257 + 3u * 32u);
+        assert(std::memcmp(buf + 257, ref + 13, 3u * 32u) == 0);
+        assert(std::memcmp(buf, ref, 257u) == 0);
+        assert(std::memcmp(buf + 257 + 3u * 32u, ref + 257 + 3u * 32u,
+                           sizeof(buf) - (257u + 3u * 32u)) == 0);
+
+        // Forward overlap by 1 byte checks exact 16-byte then four 4-byte snapshots.
+        fill_pattern(buf, sizeof(buf), 37u, 11u);
+        std::memcpy(ref, buf, sizeof(buf));
+        void* ov = copy_worker_record32_range(buf + 80, buf + 80 + 32u, buf + 81);
+        assert(ov == buf + 81 + 32u);
+        // [81..96] gets original [80..95] (16-byte snapshot).
+        assert(std::memcmp(buf + 81, ref + 80, 16u) == 0);
+        // Next 4-byte word reads [96..99]: byte 96 was overwritten by ref[95]!
+        assert(buf[97] == ref[95]);
+        assert(buf[98] == ref[97] && buf[99] == ref[98] && buf[100] == ref[99]);
+        // Subsequent 4-byte word reads [100..103]: byte 100 was just overwritten by ref[99].
+        assert(buf[101] == ref[99]);
+    }
+
+    // B. transfer_worker_record40_range (VA 0x520A60, source-1341)
+    {
+        std::uint8_t buf[512]{};
+        std::uint8_t ref[512]{};
+        fill_pattern(buf, sizeof(buf), 73u, 19u);
+        std::memcpy(ref, buf, sizeof(buf));
+
+        assert(transfer_worker_record40_range(buf + 40, buf + 40, buf + 200) == buf + 200);
+        assert(transfer_worker_record40_range(nullptr, nullptr, reinterpret_cast<void*>(7u)) ==
+               reinterpret_cast<void*>(7u));
+        assert(transfer_worker_record40_range(buf, buf + 40, nullptr) ==
+               reinterpret_cast<void*>(40u));
+
+        void* end_ptr = transfer_worker_record40_range(buf + 41, buf + 41 + 3u * 40u, buf + 250);
+        assert(end_ptr == buf + 250 + 3u * 40u);
+        assert(std::memcmp(buf + 250, ref + 41, 3u * 40u) == 0);
+        assert(std::memcmp(buf, ref, 250u) == 0);
+
+        // Forward overlap by 16 bytes: bytes [96..111] become original [80..95],
+        // so the six trailing 4-byte words read [96..119] observing the updated [96..111].
+        fill_pattern(buf, sizeof(buf), 53u, 5u);
+        std::memcpy(ref, buf, sizeof(buf));
+        void* ov = transfer_worker_record40_range(buf + 80, buf + 120, buf + 96);
+        assert(ov == buf + 136);
+        assert(std::memcmp(buf + 96, ref + 80, 16u) == 0);
+        assert(std::memcmp(buf + 112, ref + 80, 16u) == 0);
+        assert(std::memcmp(buf + 128, ref + 80, 8u) == 0);
+    }
+
+    // C. transfer_worker_record56_range (VA 0x520AD0, source-1332)
+    {
+        std::uint8_t src[56u * 3u + 16u]{};
+        std::uint8_t dst[56u * 3u + 16u]{};
+        std::uint8_t dst_init[56u * 3u + 16u]{};
+        fill_pattern(src, sizeof(src), 37u, 9u);
+        fill_pattern(dst, sizeof(dst), 19u, 0x63u);
+        std::memcpy(dst_init, dst, sizeof(dst));
+
+        assert(transfer_worker_record56_range(src, src, dst) == dst);
+        assert(transfer_worker_record56_range(src, src + 56, nullptr) ==
+               reinterpret_cast<void*>(56u));
+
+        void* end_ptr = transfer_worker_record56_range(src + 5, src + 5 + 3u * 56u, dst + 7);
+        assert(end_ptr == dst + 7 + 3u * 56u);
+        for (std::size_t r = 0u; r < 3u; ++r) {
+            // Bytes [0..53] copied; trailing padding [54..55] preserved untouched.
+            assert(std::memcmp(dst + 7 + r * 56u, src + 5 + r * 56u, 54u) == 0);
+            assert(dst[7 + r * 56u + 54u] == dst_init[7 + r * 56u + 54u]);
+            assert(dst[7 + r * 56u + 55u] == dst_init[7 + r * 56u + 55u]);
+        }
+        assert(std::memcmp(dst, dst_init, 7u) == 0);
+    }
+
+    // D. construct_worker_record64_range (VA 0x520B60, source-1325)
+    {
+        std::uint8_t buf[640]{};
+        std::uint8_t ref[640]{};
+        fill_pattern(buf, sizeof(buf), 37u, 19u);
+        std::memcpy(ref, buf, sizeof(buf));
+
+        assert(construct_worker_record64_range(buf, buf, nullptr) == nullptr);
+        assert(construct_worker_record64_range(buf, buf + 64, nullptr) ==
+               reinterpret_cast<void*>(64u));
+
+        // Disjoint 2 records.
+        void* end_ptr = construct_worker_record64_range(buf + 128, buf + 128 + 128u, buf + 300);
+        assert(end_ptr == buf + 428);
+        assert(std::memcmp(buf + 300, ref + 128, 128u) == 0);
+
+        // Backward overlap (from = buf + 144, to = buf + 128):
+        // 1. to[0..15] (buf[128..143]) = old from[0..15] (ref[144..159])
+        // 2. to[16..63] (buf[144..191]) zeroed -> zeroes from[0..47] (buf[144..191])!
+        // 3. Three 16-byte tail snapshots read from[16..31]=0, from[32..47]=0, from[48..63]=ref[192..207].
+        fill_pattern(buf, sizeof(buf), 37u, 19u);
+        std::memcpy(ref, buf, sizeof(buf));
+        void* ov_back = construct_worker_record64_range(buf + 144, buf + 208, buf + 128);
+        assert(ov_back == buf + 192);
+        assert(std::memcmp(buf + 128, ref + 144, 16u) == 0);
+        for (std::size_t i = 144u; i < 176u; ++i) {
+            assert(buf[i] == 0u);
+        }
+        assert(std::memcmp(buf + 176, ref + 192, 16u) == 0);
+
+        // Forward overlap (from = buf + 128, to = buf + 144):
+        // 1. to[0..15] (buf[144..159]) = ref[128..143]
+        // 2. to[16..63] (buf[160..207]) zeroed
+        // 3. Snapshots cascade ref[128..143] across buf[160..175], [176..191], [192..207]!
+        fill_pattern(buf, sizeof(buf), 37u, 19u);
+        std::memcpy(ref, buf, sizeof(buf));
+        void* ov_fwd = construct_worker_record64_range(buf + 128, buf + 192, buf + 144);
+        assert(ov_fwd == buf + 208);
+        assert(std::memcmp(buf + 144, ref + 128, 16u) == 0);
+        assert(std::memcmp(buf + 160, ref + 128, 16u) == 0);
+        assert(std::memcmp(buf + 176, ref + 128, 16u) == 0);
+        assert(std::memcmp(buf + 192, ref + 128, 16u) == 0);
+    }
+
+    // E. move_worker_record84_range (VA 0x520BB0, source-1318)
+    {
+        std::uint8_t buf[600]{};
+        std::uint8_t ref[600]{};
+        fill_pattern(buf, sizeof(buf), 73u, 19u);
+        std::memcpy(ref, buf, sizeof(buf));
+
+        assert(move_worker_record84_range(buf, buf, nullptr) == nullptr);
+        assert(move_worker_record84_range(buf, buf + 84, nullptr) ==
+               reinterpret_cast<void*>(84u));
+
+        void* end_ptr = move_worker_record84_range(buf + 7, buf + 7 + 3u * 84u, buf + 300);
+        assert(end_ptr == buf + 300 + 3u * 84u);
+        assert(std::memcmp(buf + 300, ref + 7, 3u * 84u) == 0);
+        assert(std::memcmp(buf, ref, 300u) == 0);
+
+        // Forward overlap by 16 bytes: three 16-byte chunks propagate ref[20..35] through [36..83],
+        // and the nine 4-byte words continue from offset 48 (buf[68..103]).
+        fill_pattern(buf, sizeof(buf), 29u, 3u);
+        std::memcpy(ref, buf, sizeof(buf));
+        void* ov = move_worker_record84_range(buf + 20, buf + 104, buf + 36);
+        assert(ov == buf + 120);
+        assert(std::memcmp(buf + 36, ref + 20, 16u) == 0);
+        assert(std::memcmp(buf + 52, ref + 20, 16u) == 0);
+        assert(std::memcmp(buf + 68, ref + 20, 16u) == 0);
+        // Word at offset 48 reads buf[68..71] (= ref[20..23]) and writes buf[84..87].
+        assert(std::memcmp(buf + 84, ref + 20, 4u) == 0);
+    }
+}
+
+// 30. Fixed-stride opaque worker record vector reallocations:
+//     worker-record32-reallocate (source-1916, VA 0x520080)
+//     worker-record40-reallocate (source-1951, VA 0x51FC10)
+//     worker-record56-reallocate (source-1969, VA 0x51FD40)
+//     worker-record84-reallocate (source-1947, VA 0x51FF50)
+void test_worker_opaque_record_reallocations() {
+    struct Env {
+        std::uint8_t* new_buf = nullptr;
+        std::uint8_t* old_buf = nullptr;
+        std::uint8_t* const* vec_begin = nullptr;
+        std::uint8_t* const* vec_end = nullptr;
+        std::uint8_t* const* vec_cap = nullptr;
+        std::uint8_t* expected_begin = nullptr;
+        std::uint8_t* expected_end = nullptr;
+        std::uint8_t* expected_cap = nullptr;
+        std::size_t expected_copied_bytes = 0u;
+        std::size_t copied_stride = 0u;
+        std::size_t copied_active = 0u;
+        bool fail_alloc = false;
+        std::uint32_t last_alloc_bytes = 0u;
+        void* last_freed = nullptr;
+        int alloc_calls = 0;
+        int free_calls = 0;
+        int bad_alloc_calls = 0;
+        std::vector<int> events;
+    };
+
+    auto alloc_fn = [](std::uint32_t bytes, void* ud) -> void* {
+        auto* e = static_cast<Env*>(ud);
+        e->events.push_back(1);
+        ++e->alloc_calls;
+        e->last_alloc_bytes = bytes;
+        assert(*e->vec_begin == e->expected_begin);
+        assert(*e->vec_end == e->expected_end);
+        assert(*e->vec_cap == e->expected_cap);
+        return e->fail_alloc ? nullptr : e->new_buf;
+    };
+    auto free_fn = [](void* ptr, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->events.push_back(3);
+        ++e->free_calls;
+        e->last_freed = ptr;
+        // Container pointers must still hold the old values during deallocate,
+        // and copied bytes must already be visible in the replacement buffer.
+        assert(*e->vec_begin == e->expected_begin);
+        assert(*e->vec_end == e->expected_end);
+        assert(*e->vec_cap == e->expected_cap);
+        if (e->alloc_calls > 0 && !e->fail_alloc && e->expected_copied_bytes > 0u) {
+            for (std::size_t off = 0u; off < e->expected_copied_bytes; off += e->copied_stride) {
+                assert(std::memcmp(e->new_buf + off, e->old_buf + off, e->copied_active) == 0);
+            }
+        }
+    };
+    auto bad_alloc_fn = [](void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->events.push_back(2);
+        ++e->bad_alloc_calls;
+        assert(*e->vec_begin == e->expected_begin);
+        assert(*e->vec_end == e->expected_end);
+        assert(*e->vec_cap == e->expected_cap);
+    };
+
+    // A. WorkerRecord32Vector (VA 0x520080, source-1916)
+    {
+        std::uint8_t old_buf[256]{};
+        std::uint8_t new_buf[256]{};
+        for (std::size_t i = 0u; i < 256u; ++i) {
+            old_buf[i] = static_cast<std::uint8_t>(i * 37u + 19u);
+            new_buf[i] = static_cast<std::uint8_t>(i * 11u + 0x53u);
+        }
+
+        WorkerRecord32Vector vec{old_buf, old_buf + 2u * 32u, old_buf + 5u * 32u};
+        Env env{};
+        env.new_buf = new_buf;
+        env.old_buf = old_buf;
+        env.vec_begin = &vec.begin;
+        env.vec_end = &vec.end;
+        env.vec_cap = &vec.capacity_end;
+        env.expected_begin = vec.begin;
+        env.expected_end = vec.end;
+        env.expected_cap = vec.capacity_end;
+        env.expected_copied_bytes = 2u * 32u;
+        env.copied_stride = 32u;
+        env.copied_active = 32u;
+        WorkerRecordVectorHooks hooks{alloc_fn, free_fn, bad_alloc_fn, &env};
+
+        // Overflow guard (> 0x07ffffff) and max-capacity null allocation.
+        assert(!reallocate_worker_record32_vector(vec, kWorkerRecord32VectorMaxCapacity + 1u, hooks));
+        assert(env.alloc_calls == 0 && env.bad_alloc_calls == 1 && env.free_calls == 0);
+        assert(vec.begin == old_buf);
+
+        env.fail_alloc = true;
+        assert(!reallocate_worker_record32_vector(vec, kWorkerRecord32VectorMaxCapacity, hooks));
+        assert(env.alloc_calls == 1 && env.last_alloc_bytes == kWorkerRecord32VectorMaxCapacity * 32u);
+        assert(env.bad_alloc_calls == 2 && env.free_calls == 0);
+        assert(vec.begin == old_buf);
+
+        // Normal growth: 2 records -> capacity 4.
+        env.fail_alloc = false;
+        env.events.clear();
+        assert(reallocate_worker_record32_vector(vec, 4u, hooks));
+        assert(env.events.size() == 2u && env.events[0] == 1 && env.events[1] == 3);
+        assert(env.last_alloc_bytes == 4u * 32u && env.last_freed == old_buf);
+        assert(vec.begin == new_buf && vec.end == new_buf + 2u * 32u &&
+               vec.capacity_end == new_buf + 4u * 32u);
+        assert(std::memcmp(new_buf, old_buf, 2u * 32u) == 0);
+        // Untouched tail in new_buf.
+        for (std::size_t i = 2u * 32u; i < 256u; ++i) {
+            assert(new_buf[i] == static_cast<std::uint8_t>(i * 11u + 0x53u));
+        }
+
+        // Zero capacity on empty vector frees old storage and zeroes pointers.
+        vec.end = vec.begin;
+        env.expected_begin = vec.begin;
+        env.expected_end = vec.end;
+        env.expected_cap = vec.capacity_end;
+        env.expected_copied_bytes = 0u;
+        env.events.clear();
+        assert(reallocate_worker_record32_vector(vec, 0u, hooks));
+        assert(env.events.size() == 1u && env.events[0] == 3 && env.last_freed == new_buf);
+        assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+
+        // Default allocator path (null hooks).
+        WorkerRecord32Vector heap_vec{};
+        assert(reallocate_worker_record32_vector(heap_vec, 2u));
+        assert(heap_vec.begin != nullptr && heap_vec.end == heap_vec.begin &&
+               heap_vec.capacity_end == heap_vec.begin + 64u);
+        assert(reallocate_worker_record32_vector(heap_vec, 0u));
+        assert(heap_vec.begin == nullptr && heap_vec.end == nullptr && heap_vec.capacity_end == nullptr);
+    }
+
+    // B. WorkerRecord40Vector (VA 0x51FC10, source-1951)
+    {
+        std::uint8_t old_buf[256]{};
+        std::uint8_t new_buf[320]{};
+        for (std::size_t i = 0u; i < 256u; ++i) {
+            old_buf[i] = static_cast<std::uint8_t>(i * 37u + 11u);
+        }
+        for (std::size_t i = 0u; i < 320u; ++i) {
+            new_buf[i] = static_cast<std::uint8_t>(i * 19u + 7u);
+        }
+
+        WorkerRecord40Vector vec{old_buf + 8, old_buf + 8 + 3u * 40u, old_buf + 8 + 6u * 40u};
+        Env env{};
+        env.new_buf = new_buf + 8;
+        env.old_buf = old_buf + 8;
+        env.vec_begin = &vec.begin;
+        env.vec_end = &vec.end;
+        env.vec_cap = &vec.capacity_end;
+        env.expected_begin = vec.begin;
+        env.expected_end = vec.end;
+        env.expected_cap = vec.capacity_end;
+        env.expected_copied_bytes = 3u * 40u;
+        env.copied_stride = 40u;
+        env.copied_active = 40u;
+        WorkerRecordVectorHooks hooks{alloc_fn, free_fn, bad_alloc_fn, &env};
+
+        assert(!reallocate_worker_record40_vector(vec, kWorkerRecord40VectorMaxCapacity + 1u, hooks));
+        assert(env.alloc_calls == 0 && env.bad_alloc_calls == 1);
+        env.fail_alloc = true;
+        assert(!reallocate_worker_record40_vector(vec, kWorkerRecord40VectorMaxCapacity, hooks));
+        assert(env.alloc_calls == 1 && env.last_alloc_bytes == kWorkerRecord40VectorMaxCapacity * 40u);
+        assert(env.bad_alloc_calls == 2);
+
+        env.fail_alloc = false;
+        env.events.clear();
+        assert(reallocate_worker_record40_vector(vec, 5u, hooks));
+        assert(env.events.size() == 2u && env.events[0] == 1 && env.events[1] == 3);
+        assert(env.last_alloc_bytes == 5u * 40u && env.last_freed == old_buf + 8);
+        assert(vec.begin == new_buf + 8 && vec.end == new_buf + 8 + 3u * 40u &&
+               vec.capacity_end == new_buf + 8 + 5u * 40u);
+        assert(std::memcmp(new_buf + 8, old_buf + 8, 3u * 40u) == 0);
+        // Leading and trailing guard regions untouched.
+        for (std::size_t i = 0u; i < 8u; ++i) {
+            assert(new_buf[i] == static_cast<std::uint8_t>(i * 19u + 7u));
+        }
+        for (std::size_t i = 8u + 3u * 40u; i < 320u; ++i) {
+            assert(new_buf[i] == static_cast<std::uint8_t>(i * 19u + 7u));
+        }
+
+        // Single-record zero-capacity probe skips null write and advances end by 40.
+        vec.end = vec.begin + 40u;
+        env.expected_begin = vec.begin;
+        env.expected_end = vec.end;
+        env.expected_cap = vec.capacity_end;
+        env.expected_copied_bytes = 0u;
+        assert(reallocate_worker_record40_vector(vec, 0u, hooks));
+        assert(vec.begin == nullptr && vec.capacity_end == nullptr &&
+               reinterpret_cast<std::uintptr_t>(vec.end) == 40u);
+    }
+
+    // C. WorkerRecord56Vector (VA 0x51FD40, source-1969)
+    {
+        std::uint8_t old_buf[56u * 4u + 16u]{};
+        std::uint8_t new_buf[56u * 5u + 32u]{};
+        for (std::size_t i = 0u; i < sizeof(old_buf); ++i) {
+            old_buf[i] = static_cast<std::uint8_t>(i * 37u + 9u);
+        }
+        for (std::size_t i = 0u; i < sizeof(new_buf); ++i) {
+            new_buf[i] = static_cast<std::uint8_t>(i * 19u + 0x63u);
+        }
+
+        WorkerRecord56Vector vec{old_buf, old_buf + 3u * 56u, old_buf + 4u * 56u};
+        Env env{};
+        env.new_buf = new_buf;
+        env.old_buf = old_buf;
+        env.vec_begin = &vec.begin;
+        env.vec_end = &vec.end;
+        env.vec_cap = &vec.capacity_end;
+        env.expected_begin = vec.begin;
+        env.expected_end = vec.end;
+        env.expected_cap = vec.capacity_end;
+        env.expected_copied_bytes = 3u * 56u;
+        env.copied_stride = 56u;
+        env.copied_active = 54u; // Bytes [54..55] padding left untouched.
+        WorkerRecordVectorHooks hooks{alloc_fn, free_fn, bad_alloc_fn, &env};
+
+        assert(!reallocate_worker_record56_vector(vec, kWorkerRecord56VectorMaxCapacity + 1u, hooks));
+        assert(env.alloc_calls == 0 && env.bad_alloc_calls == 1);
+        env.fail_alloc = true;
+        assert(!reallocate_worker_record56_vector(vec, kWorkerRecord56VectorMaxCapacity, hooks));
+        assert(env.alloc_calls == 1 && env.last_alloc_bytes == kWorkerRecord56VectorMaxCapacity * 56u);
+        assert(env.bad_alloc_calls == 2);
+
+        env.fail_alloc = false;
+        env.events.clear();
+        assert(reallocate_worker_record56_vector(vec, 4u, hooks));
+        assert(env.events.size() == 2u && env.events[0] == 1 && env.events[1] == 3);
+        assert(env.last_alloc_bytes == 4u * 56u && env.last_freed == old_buf);
+        assert(vec.begin == new_buf && vec.end == new_buf + 3u * 56u &&
+               vec.capacity_end == new_buf + 4u * 56u);
+        for (std::size_t r = 0u; r < 3u; ++r) {
+            assert(std::memcmp(new_buf + r * 56u, old_buf + r * 56u, 54u) == 0);
+            assert(new_buf[r * 56u + 54u] == static_cast<std::uint8_t>((r * 56u + 54u) * 19u + 0x63u));
+            assert(new_buf[r * 56u + 55u] == static_cast<std::uint8_t>((r * 56u + 55u) * 19u + 0x63u));
+        }
+    }
+
+    // D. WorkerRecord84Vector (VA 0x51FF50, source-1947)
+    {
+        std::uint8_t old_buf[512]{};
+        std::uint8_t new_buf[512]{};
+        for (std::size_t i = 0u; i < 512u; ++i) {
+            old_buf[i] = static_cast<std::uint8_t>(i * 37u + 19u);
+            new_buf[i] = static_cast<std::uint8_t>(i * 11u + 0x53u);
+        }
+
+        WorkerRecord84Vector vec{old_buf, old_buf + 4u * 84u, old_buf + 5u * 84u};
+        Env env{};
+        env.new_buf = new_buf;
+        env.old_buf = old_buf;
+        env.vec_begin = &vec.begin;
+        env.vec_end = &vec.end;
+        env.vec_cap = &vec.capacity_end;
+        env.expected_begin = vec.begin;
+        env.expected_end = vec.end;
+        env.expected_cap = vec.capacity_end;
+        env.expected_copied_bytes = 4u * 84u;
+        env.copied_stride = 84u;
+        env.copied_active = 84u;
+        WorkerRecordVectorHooks hooks{alloc_fn, free_fn, bad_alloc_fn, &env};
+
+        assert(!reallocate_worker_record84_vector(vec, kWorkerRecord84VectorMaxCapacity + 1u, hooks));
+        assert(env.alloc_calls == 0 && env.bad_alloc_calls == 1);
+        env.fail_alloc = true;
+        assert(!reallocate_worker_record84_vector(vec, kWorkerRecord84VectorMaxCapacity, hooks));
+        assert(env.alloc_calls == 1 && env.last_alloc_bytes == kWorkerRecord84VectorMaxCapacity * 84u);
+        assert(env.bad_alloc_calls == 2);
+
+        env.fail_alloc = false;
+        env.events.clear();
+        assert(reallocate_worker_record84_vector(vec, 4u, hooks));
+        assert(env.events.size() == 2u && env.events[0] == 1 && env.events[1] == 3);
+        assert(env.last_alloc_bytes == 4u * 84u && env.last_freed == old_buf);
+        assert(vec.begin == new_buf && vec.end == new_buf + 4u * 84u &&
+               vec.capacity_end == new_buf + 4u * 84u);
+        assert(std::memcmp(new_buf, old_buf, 4u * 84u) == 0);
+        for (std::size_t i = 4u * 84u; i < 512u; ++i) {
+            assert(new_buf[i] == static_cast<std::uint8_t>(i * 11u + 0x53u));
+        }
+
+        // Single-record zero-capacity probe skips null write and advances end by 84.
+        vec.end = vec.begin + 84u;
+        env.expected_begin = vec.begin;
+        env.expected_end = vec.end;
+        env.expected_cap = vec.capacity_end;
+        env.expected_copied_bytes = 0u;
+        assert(reallocate_worker_record84_vector(vec, 0u, hooks));
+        assert(vec.begin == nullptr && vec.capacity_end == nullptr &&
+               reinterpret_cast<std::uintptr_t>(vec.end) == 84u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2755,6 +3225,8 @@ int main() {
     test_worker_narrow_string_helpers();
     test_worker_record12_lifecycle();
     test_worker_pair_vector_reallocate();
-    std::printf("test-worker: all 42 consolidated worker routines passed\n");
+    test_worker_opaque_record_ranges();
+    test_worker_opaque_record_reallocations();
+    std::printf("test-worker: all 51 consolidated worker routines passed\n");
     return 0;
 }

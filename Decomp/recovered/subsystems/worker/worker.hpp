@@ -42,6 +42,15 @@
 //   - worker-request                        (VA 0x4A1870, RVA 0xA1870, source-247)
 //   - worker-byte-vector-ensure-spare       (VA 0x519D50, RVA 0x119D50, source-1216)
 //   - worker-byte-vector-reallocate         (VA 0x51A450, RVA 0x11A450, source-1910)
+//   - worker-record40-reallocate            (VA 0x51FC10, RVA 0x11FC10, source-1951)
+//   - worker-record56-reallocate            (VA 0x51FD40, RVA 0x11FD40, source-1969)
+//   - worker-record84-reallocate            (VA 0x51FF50, RVA 0x11FF50, source-1947)
+//   - worker-record32-reallocate            (VA 0x520080, RVA 0x120080, source-1916)
+//   - worker-record40-range-transfer        (VA 0x520A60, RVA 0x120A60, source-1341)
+//   - record56-range-transfer               (VA 0x520AD0, RVA 0x120AD0, source-1332)
+//   - worker-record64-range-construct       (VA 0x520B60, RVA 0x120B60, source-1325)
+//   - worker-record84-move-range            (VA 0x520BB0, RVA 0x120BB0, source-1318)
+//   - record32-copy-construct-range         (VA 0x520C40, RVA 0x120C40, source-736)
 //   - worker-thread-create                  (VA 0x528120, RVA 0x127120, source-1972)
 //   - worker-resource-state-update          (VA 0x59EFD0, RVA 0x19DFD0, source-1712)
 //   - worker-byte-vector-append             (VA 0x5C20E0, RVA 0x1C20E0, source-1210)
@@ -77,6 +86,10 @@ inline constexpr float kWorkerViewAspect16x9 = 16.0f / 9.0f; // 0x3fe38e39
 inline constexpr std::uint32_t kWorkerViewVectorMaxCapacity = 0x3fffffffu;
 inline constexpr std::uint32_t kWorkerPairVectorMaxCapacity = 0x1fffffffu;
 inline constexpr std::uint32_t kWorkerRecord12VectorMaxCapacity = 0x15555555u;
+inline constexpr std::uint32_t kWorkerRecord32VectorMaxCapacity = 0x07ffffffu;
+inline constexpr std::uint32_t kWorkerRecord40VectorMaxCapacity = 0x06666666u;
+inline constexpr std::uint32_t kWorkerRecord56VectorMaxCapacity = 0x04924924u;
+inline constexpr std::uint32_t kWorkerRecord84VectorMaxCapacity = 0x030c30c3u;
 inline constexpr const char* kWorkerVectorTooLongMessage = "vector<T> too long";
 inline constexpr std::size_t kWorkerViewSortKeyOffset = 0x188u;
 inline constexpr std::uint8_t kRecordResetByte600 = 0x80u;
@@ -1209,5 +1222,139 @@ bool reallocate_worker_record12_vector(WorkerRecord12Vector& vector,
 bool reallocate_worker_pair_vector(WorkerPairVector& vector,
                                    std::uint32_t capacity,
                                    const WorkerPairVectorHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Fixed-stride opaque worker record range transfer/construction and vector
+// reallocation (32-, 40-, 56-, 64-, and 84-byte records; VAs 0x51FC10..0x520C8C).
+// ---------------------------------------------------------------------------
+
+/// Opaque 32-byte worker record (VAs 0x520080, 0x520C40; source-1916, source-736).
+struct WorkerRecord32 {
+    std::uint8_t bytes[32]{};
+};
+static_assert(sizeof(WorkerRecord32) == 32u, "WorkerRecord32 size mismatch");
+
+/// Opaque 40-byte worker record (VAs 0x51FC10, 0x520A60; source-1951, source-1341).
+struct WorkerRecord40 {
+    std::uint8_t bytes[40]{};
+};
+static_assert(sizeof(WorkerRecord40) == 40u, "WorkerRecord40 size mismatch");
+
+/// Opaque 56-byte worker record (VAs 0x51FD40, 0x520AD0; source-1969, source-1332).
+/// Range transfer copies bytes [0..53] and leaves trailing padding [54..55] untouched.
+struct WorkerRecord56 {
+    std::uint8_t bytes[56]{};
+};
+static_assert(sizeof(WorkerRecord56) == 56u, "WorkerRecord56 size mismatch");
+
+/// Opaque 64-byte worker record (VA 0x520B60, source-1325).
+/// Construction copies [0..15], zeroes destination [16..63], then copies [16..63]
+/// in three sequential 16-byte snapshots.
+struct WorkerRecord64 {
+    std::uint8_t bytes[64]{};
+};
+static_assert(sizeof(WorkerRecord64) == 64u, "WorkerRecord64 size mismatch");
+
+/// Opaque 84-byte worker record (VAs 0x51FF50, 0x520BB0; source-1947, source-1318).
+struct WorkerRecord84 {
+    std::uint8_t bytes[84]{};
+};
+static_assert(sizeof(WorkerRecord84) == 84u, "WorkerRecord84 size mismatch");
+
+/// Three-pointer dynamic vector of opaque 32-byte worker records (VA 0x520080, source-1916).
+struct WorkerRecord32Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+/// Three-pointer dynamic vector of opaque 40-byte worker records (VA 0x51FC10, source-1951).
+struct WorkerRecord40Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+/// Three-pointer dynamic vector of opaque 56-byte worker records (VA 0x51FD40, source-1969).
+struct WorkerRecord56Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+/// Three-pointer dynamic vector of opaque 84-byte worker records (VA 0x51FF50, source-1947).
+struct WorkerRecord84Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+/// Explicit operator-new, operator-delete, and std::_Xbad_alloc hooks for opaque
+/// fixed-stride worker record vector reallocations (VAs 0x51FC10, 0x51FD40,
+/// 0x51FF50, 0x520080). When allocate/deallocate are null, global operator new
+/// (nothrow) and operator delete are used.
+struct WorkerRecordVectorHooks {
+    void* (*allocate)(std::uint32_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Forward-copies a half-open range of 32-byte opaque records (original VA 0x520C40,
+/// RVA 0x120C40, source-736): 16-byte prefix followed by four 4-byte words per record,
+/// skipping writes when the destination cursor is null and advancing by 32 per record.
+void* copy_worker_record32_range(const void* begin, const void* end, void* destination);
+
+/// Forward-transfers a half-open range of 40-byte opaque records (original VA 0x520A60,
+/// RVA 0x120A60, source-1341): 16-byte prefix followed by six 4-byte words per record,
+/// skipping writes when the destination cursor is null and advancing by 40 per record.
+void* transfer_worker_record40_range(const void* begin, const void* end, void* destination);
+
+/// Forward-transfers a half-open range of 56-byte opaque records (original VA 0x520AD0,
+/// RVA 0x120AD0, source-1332): 16-byte prefix, nine 4-byte words, and bytes [52..53],
+/// leaving destination bytes [54..55] untouched; skips null cursor and advances by 56.
+void* transfer_worker_record56_range(const void* first, const void* last, void* destination);
+
+/// Forward-constructs a half-open range of 64-byte opaque records (original VA 0x520B60,
+/// RVA 0x120B60, source-1325): copies [0..15], zeroes destination [16..63], then copies
+/// [16..63] in three sequential 16-byte snapshots; skips null cursor and advances by 64.
+void* construct_worker_record64_range(const void* first, const void* last, void* destination);
+
+/// Forward-moves a half-open range of 84-byte opaque records (original VA 0x520BB0,
+/// RVA 0x120BB0, source-1318): three 16-byte blocks followed by nine 4-byte words per
+/// record, skipping writes when the destination cursor is null and advancing by 84.
+void* move_worker_record84_range(const void* begin, const void* end, void* destination);
+
+/// Reallocates a WorkerRecord32Vector to `capacity` records (original VA 0x520080,
+/// RVA 0x120080, source-1916): guards capacity > 0x07ffffff, allocates, copies via
+/// copy_worker_record32_range, reloads old begin/end, frees old storage, and updates
+/// end/capacity_end/begin. Returns false if on_bad_alloc returns without throwing.
+bool reallocate_worker_record32_vector(WorkerRecord32Vector& vector,
+                                       std::uint32_t capacity,
+                                       const WorkerRecordVectorHooks& hooks = {});
+
+/// Reallocates a WorkerRecord40Vector to `capacity` records (original VA 0x51FC10,
+/// RVA 0x11FC10, source-1951): guards capacity > 0x06666666, allocates, transfers via
+/// transfer_worker_record40_range, reloads old begin/end, frees old storage, and updates
+/// begin/capacity_end/end. Returns false if on_bad_alloc returns without throwing.
+bool reallocate_worker_record40_vector(WorkerRecord40Vector& vector,
+                                       std::uint32_t capacity,
+                                       const WorkerRecordVectorHooks& hooks = {});
+
+/// Reallocates a WorkerRecord56Vector to `capacity` records (original VA 0x51FD40,
+/// RVA 0x11FD40, source-1969): guards capacity > 0x04924924, allocates, transfers via
+/// transfer_worker_record56_range (preserving trailing 2-byte padding), reloads old
+/// begin/end, frees old storage, and updates begin/capacity_end/end.
+bool reallocate_worker_record56_vector(WorkerRecord56Vector& vector,
+                                       std::uint32_t capacity,
+                                       const WorkerRecordVectorHooks& hooks = {});
+
+/// Reallocates a WorkerRecord84Vector to `capacity` records (original VA 0x51FF50,
+/// RVA 0x11FF50, source-1947): guards capacity > 0x030c30c3, allocates, moves via
+/// move_worker_record84_range, reloads old begin/end, frees old storage, and updates
+/// begin/capacity_end/end. Returns false if on_bad_alloc returns without throwing.
+bool reallocate_worker_record84_vector(WorkerRecord84Vector& vector,
+                                       std::uint32_t capacity,
+                                       const WorkerRecordVectorHooks& hooks = {});
 
 } // namespace rr::recovered::worker
