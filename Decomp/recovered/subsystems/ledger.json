@@ -213,9 +213,21 @@
         "Decomp/native/resource_object_construct.S",
         "Decomp/native/resource_auxiliary_construct.S",
         "Decomp/native/resource_record_initialize.S",
-        "Decomp/native/resource_record_create.S"
+        "Decomp/native/resource_record_create.S",
+        "Decomp/native/worker_manager_singleton_get.S",
+        "Decomp/native/worker_resource_pool_get.S",
+        "Decomp/native/worker_resource_singleton_58_get.S",
+        "Decomp/native/worker_resource_singleton_58_f8_get.S",
+        "Decomp/native/worker_resource_singleton_417300_get.S",
+        "Decomp/native/worker_resource_singleton_e4_get.S",
+        "Decomp/native/worker_model_resource_get.S",
+        "Decomp/native/worker_animation_resource_singleton_get.S",
+        "Decomp/native/worker_resource_singleton_d0_get.S",
+        "Decomp/native/resource_handle_remove.S",
+        "Decomp/native/pointer_slot_release.S",
+        "Decomp/native/pointer_slot_zero_construct.S"
       ],
-      "notes": "Consolidates ResourceInstance/ResourceBase lifecycle, ResourceManager construct/singleton/insertion/name-pool/index/bitmap/record helpers (construct_resource_manager, get_texture_resource_manager, insert_instance_resource_name, normalize_instance_resource_name, normalize_model_resource_name, construct_model_resource_name_handle, construct_animation_resource_name_handle), PoolRecord vector disposal & resize (resize_pool_record_vector), 32-bit SAR-by-3 vector reserve, ResourceObject/ResourceAuxiliary/ResourceRecord construction & creation (construct_resource_object, construct_resource_auxiliary, initialize_resource_record, create_resource_record), worker global/slot helpers, reference acquisition/release, request resource cleanup & 40-byte request-resource vector reallocation/spare/copy, 20-byte record vector copy/reallocate/ensure-spare/append, owner slot 0x214 assignment, slot-chain terminal lookup, reference-slot tail removal & range assignment, and pointer-slot range copy-retain."
+      "notes": "Consolidates ResourceInstance/ResourceBase lifecycle, ResourceManager construct/singleton/insertion/removal/name-pool/index/bitmap/record helpers (construct_resource_manager, get_texture_resource_manager, get_manager_resource_singleton_ec, get_pool_resource_singleton_f4, get_resource_singleton_d8, get_instance_resource_manager, get_resource_singleton_400, get_resource_singleton_e4, get_model_resource_manager, get_animation_resource_manager, get_resource_singleton_d0, remove_resource_handle, insert_instance_resource_name, normalize_instance_resource_name, normalize_model_resource_name, construct_model_resource_name_handle, construct_animation_resource_name_handle; completes all 10 Decomp/native resource-manager singleton getters), PoolRecord vector disposal & resize (resize_pool_record_vector), 32-bit SAR-by-3 vector reserve, ResourceObject/ResourceAuxiliary/ResourceRecord construction & creation (construct_resource_object, construct_resource_auxiliary, initialize_resource_record, create_resource_record), worker global/slot helpers, reference acquisition/release, request resource cleanup & 40-byte request-resource vector reallocation/spare/copy, 20-byte record vector copy/reallocate/ensure-spare/append, owner slot 0x214 assignment, slot-chain terminal lookup, reference-slot tail removal & range assignment, and pointer-slot release/zero-construct/range copy-retain (release_pointer_slot, zero_construct_pointer_slot)."
     },
     "decode_worker": {
       "status": "integrated",

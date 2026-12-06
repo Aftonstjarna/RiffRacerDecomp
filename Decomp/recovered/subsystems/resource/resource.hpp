@@ -36,8 +36,14 @@ inline constexpr const char* kInstanceResourceName = "elInstance";
 inline constexpr const char* kTextureResourceName = "elTextureResource";
 inline constexpr const char* kAnimationResourceName = "elAnimationResource";
 inline constexpr const char* kModelResourceName = "elModelResource";
+inline constexpr std::uint32_t kResourceSingletonMetadataVa_baac00 = 0x00baac00u;
+inline constexpr std::uint32_t kResourceSingletonMetadataVa_baac0c = 0x00baac0cu;
+inline constexpr std::uint32_t kResourceSingletonMetadataVa_baac18 = 0x00baac18u;
+inline constexpr std::uint32_t kResourceSingletonMetadataVa_baac34 = 0x00baac34u;
+inline constexpr std::uint32_t kResourceSingletonMetadataVa_baac3c = 0x00baac3cu;
 inline constexpr std::uint32_t kInstanceResourceMetadataVa = 0x00baac48u;
 inline constexpr std::uint32_t kTextureResourceMetadataVa = 0x00baac54u;
+inline constexpr std::uint32_t kResourceSingletonMetadataVa_baac74 = 0x00baac74u;
 inline constexpr std::uint32_t kAnimationResourceMetadataVa = 0x00baac7cu;
 inline constexpr std::uint32_t kModelResourceMetadataVa = 0x00baac9cu;
 inline constexpr std::uint32_t kResourceObjectVbtableVa = 0x00999f48u;
@@ -762,6 +768,7 @@ struct ResourceManagerSingletonHooks {
     ConstructResourceManagerFn construct_manager = nullptr;
     AssignNarrowRangeFn assign_range = nullptr;
     void* user_data = nullptr;
+    const char* metadata_name = nullptr;
 };
 
 /// Lazily allocates and constructs the elTextureResource singleton
@@ -769,6 +776,63 @@ struct ResourceManagerSingletonHooks {
 /// leading/trailing {0, 1, '\\'} flags and returns the cached pointer
 /// (original VA 0x417540).
 ResourceManagerSingleton* get_texture_resource_manager(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily allocates and constructs the 0xc0d3ec resource manager singleton
+/// (original metadata VA 0xbaac74) with leading/trailing {0, 1, '\\'} flags
+/// and returns the cached pointer (original VA 0x4170c0).
+ResourceManagerSingleton* get_manager_resource_singleton_ec(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily allocates and constructs the 0xc0d3f4 resource pool singleton
+/// (original metadata VA 0xbaac34) with leading/trailing {0, 1, '\\'} flags
+/// and returns the cached pointer (original VA 0x417150).
+ResourceManagerSingleton* get_pool_resource_singleton_f4(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily allocates and constructs the 0xc0d3d8 resource singleton
+/// (original metadata VA 0xbaac0c) with leading/trailing {0, 1, '\\'} flags
+/// and returns the cached pointer (original VA 0x4171e0).
+ResourceManagerSingleton* get_resource_singleton_d8(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily allocates and constructs the elInstance singleton
+/// (original global 0xc0d3f8, metadata 0xbaac48 / "elInstance") with
+/// leading/trailing {0, 1, '\\'} flags and returns the cached pointer
+/// (original VA 0x417270).
+ResourceManagerSingleton* get_instance_resource_manager(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily allocates and constructs the 0xc0d400 resource singleton
+/// (original metadata VA 0xbaac18) with leading/trailing {0, 1, '\\'} flags
+/// and returns the cached pointer (original VA 0x417300).
+ResourceManagerSingleton* get_resource_singleton_400(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily allocates and constructs the 0xc0d3e4 resource singleton
+/// (original metadata VA 0xbaac00) with leading/trailing {0, 1, '\\'} flags
+/// and returns the cached pointer (original VA 0x417390).
+ResourceManagerSingleton* get_resource_singleton_e4(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily allocates and constructs the elModelResource singleton
+/// (original global 0xc0d3e0, metadata 0xbaac9c / "elModelResource") with
+/// leading/trailing {0, 1, '\\'} flags and returns the cached pointer
+/// (original VA 0x417420).
+ResourceManagerSingleton* get_model_resource_manager(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily allocates and constructs the elAnimationResource singleton
+/// (original global 0xc0d3dc, metadata 0xbaac7c / "elAnimationResource") with
+/// leading/trailing {0, 1, '\\'} flags and returns the cached pointer
+/// (original VA 0x4174b0).
+ResourceManagerSingleton* get_animation_resource_manager(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily allocates and constructs the 0xc0d3d0 resource singleton
+/// (original metadata VA 0xbaac3c) with leading/trailing {1, 0, '/'} flags
+/// and returns the cached pointer (original VA 0x4176f0).
+ResourceManagerSingleton* get_resource_singleton_d0(
     const ResourceManagerSingletonHooks& hooks);
 
 /// Lazily initializes the 0x20000-byte pooled string arena if null, allocates
@@ -980,5 +1044,38 @@ struct ResourceRecordCreateHooks {
 SlotRefObject** create_resource_record(ResourceRecordOwner& owner,
                                        SlotRefObject** out_slot,
                                        const ResourceRecordCreateHooks& hooks = {});
+
+using AppendInt16HandleFn = void (*)(Int16Vector& vec, std::int16_t handle, void* user_data);
+
+struct ResourceHandleRemoveHooks {
+    std::uint8_t** arena_slot = nullptr;
+    AllocateArenaFn allocate_arena = nullptr;
+    ZeroArenaFn zero_arena = nullptr;
+    ReleaseSlotFn release_slot = nullptr;
+    AllocatePoolStringFn allocate_pool_string = nullptr;
+    AppendInt16HandleFn append_free_handle = nullptr;
+    BoundsFailureFn bounds_failure = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Removes a live resource handle from manager (original VA 0x41c090):
+/// bounds-checks handle_to_slot, decrements live_records, compacts the tail
+/// record into the vacated dense slot while repairing handle_to_slot and
+/// slot_to_handle when removing a non-tail entry, lazily initializes the
+/// 0x20000-byte pooled string arena, resets the vacated tail record via pool
+/// string helpers, and recycles the 16-bit handle into manager.free_handles.
+void remove_resource_handle(ResourceManager& manager,
+                            std::int32_t handle,
+                            const ResourceHandleRemoveHooks& hooks = {});
+
+/// Dereferences an indirect SlotRefObject pointer slot (*slot) without clearing
+/// it, resolves the virtual base via vbtable[1], decrements ref_count, and
+/// invokes hooks.destroy_base(base, 1, hooks.user_data) when ref_count reaches
+/// zero (original VA 0x41f480).
+void release_pointer_slot(SlotRefObject* const* slot, const SlotRefHooks& hooks = {});
+
+/// Zero-initializes a pointer slot to nullptr and returns the slot address
+/// (original VA 0x4223a0).
+SlotRefObject** zero_construct_pointer_slot(SlotRefObject** slot);
 
 } // namespace rr::recovered::resource

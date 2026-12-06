@@ -83,20 +83,35 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `save_device_refresh.S`; completes `save-*` and all
    `Decomp/native/save_device_*.S` routines).
 4. **`resource/`** (`integrated`): `ResourceInstance` & `ResourceBase`
-   lifecycle, `ResourceManager` construction/singleton/insertion/name-pool/index/bitmap/record24
+   lifecycle, `ResourceManager` construction/singletons/insertion/removal/name-pool/index/bitmap/record24
    helpers (`source-42`..`source-2238` plus `construct_resource_manager`,
-   `get_texture_resource_manager`, `insert_instance_resource_name`,
+   `get_texture_resource_manager`, `get_manager_resource_singleton_ec`,
+   `get_pool_resource_singleton_f4`, `get_resource_singleton_d8`,
+   `get_instance_resource_manager`, `get_resource_singleton_400`,
+   `get_resource_singleton_e4`, `get_model_resource_manager`,
+   `get_animation_resource_manager`, `get_resource_singleton_d0`,
+   `remove_resource_handle`, `insert_instance_resource_name`,
    `normalize_instance_resource_name`, `normalize_model_resource_name`,
    `construct_model_resource_name_handle`,
    `construct_animation_resource_name_handle`, `resize_pool_record_vector`,
    `construct_resource_object`, `construct_resource_auxiliary`,
-   `initialize_resource_record`, and `create_resource_record` from
+   `initialize_resource_record`, `create_resource_record`,
+   `release_pointer_slot`, and `zero_construct_pointer_slot` from
    `Decomp/native/resource_manager_construct.S`, `resource_manager_get.S`,
+   `worker_manager_singleton_get.S`, `worker_resource_pool_get.S`,
+   `worker_resource_singleton_58_get.S`,
+   `worker_resource_singleton_58_f8_get.S`,
+   `worker_resource_singleton_417300_get.S`,
+   `worker_resource_singleton_e4_get.S`, `worker_model_resource_get.S`,
+   `worker_animation_resource_singleton_get.S`,
+   `worker_resource_singleton_d0_get.S`, `resource_handle_remove.S`,
+   `pointer_slot_release.S`, `pointer_slot_zero_construct.S`,
    `resource_name_insert.S`, `resource_name_normalize.S`,
    `resource_name_normalize_worker.S`, `resource_name_handle_construct.S`,
    `resource_name_construct_418790.S`, `resource_pointer_vector_reallocate.S`,
    `resource_object_construct.S`, `resource_auxiliary_construct.S`,
-   `resource_record_initialize.S`, and `resource_record_create.S`),
+   `resource_record_initialize.S`, and `resource_record_create.S`; completes all
+   10 `Decomp/native` `ResourceManager` singleton getters),
    `construct_worker_global_record`, `resize_reference_vector`,
    `remove_worker_slot`, `acquire_table_resource`,
    `release_resource_reference`, `release_virtual_base_reference_slot`,

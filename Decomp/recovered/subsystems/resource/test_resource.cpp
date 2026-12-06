@@ -2462,6 +2462,322 @@ void test_resource_object_auxiliary_and_record_lifecycle() {
     assert(owner.records.end == backing + 2 && backing[1] == nullptr);
 }
 
+void test_resource_singleton_getters() {
+    struct SingletonCase {
+        ResourceManagerSingleton* (*getter)(const ResourceManagerSingletonHooks&);
+        const char* expected_default_name;
+        const char* override_name;
+        std::uint8_t expected_case_flag;
+        std::uint8_t expected_slash_flag;
+        std::uint8_t expected_slash;
+    };
+
+    const SingletonCase cases[] = {
+        {get_manager_resource_singleton_ec, "", "mgr_ec", 0u, 1u, static_cast<std::uint8_t>('\\')},
+        {get_pool_resource_singleton_f4, "", "pool_f4", 0u, 1u, static_cast<std::uint8_t>('\\')},
+        {get_resource_singleton_d8, "", "res_d8", 0u, 1u, static_cast<std::uint8_t>('\\')},
+        {get_instance_resource_manager, kInstanceResourceName, nullptr, 0u, 1u,
+         static_cast<std::uint8_t>('\\')},
+        {get_resource_singleton_400, "", "res_400", 0u, 1u, static_cast<std::uint8_t>('\\')},
+        {get_resource_singleton_e4, "", "res_e4", 0u, 1u, static_cast<std::uint8_t>('\\')},
+        {get_model_resource_manager, kModelResourceName, nullptr, 0u, 1u,
+         static_cast<std::uint8_t>('\\')},
+        {get_animation_resource_manager, kAnimationResourceName, nullptr, 0u, 1u,
+         static_cast<std::uint8_t>('\\')},
+        {get_resource_singleton_d0, "", "res_d0", 1u, 0u, static_cast<std::uint8_t>('/')},
+    };
+
+    for (const SingletonCase& tc : cases) {
+        struct Env {
+            ResourceManagerSingleton storage{};
+            int alloc_calls = 0;
+            int ctor_calls = 0;
+            bool fail_alloc = false;
+            std::string captured_name;
+            std::uint8_t seen_initial_case = 0xffu;
+            std::uint8_t seen_initial_slash_flag = 0xffu;
+            std::uint8_t seen_initial_slash = 0xffu;
+            std::uint8_t seen_post_case_during_ctor = 0xffu;
+        } env{};
+
+        // Null singleton_slot returns nullptr without invoking callbacks.
+        ResourceManagerSingletonHooks null_slot_hooks{};
+        assert(tc.getter(null_slot_hooks) == nullptr);
+
+        ResourceManagerSingleton* slot = nullptr;
+        ResourceManagerSingletonHooks hooks{
+            &slot,
+            [](std::size_t bytes, void* user_data) -> ResourceManagerSingleton* {
+                assert(bytes == sizeof(ResourceManagerSingleton));
+                auto* e = static_cast<Env*>(user_data);
+                ++e->alloc_calls;
+                if (e->fail_alloc) {
+                    return nullptr;
+                }
+                e->storage = ResourceManagerSingleton{};
+                e->storage.initial_case_flag = 0xaau;
+                e->storage.initial_slash_flag = 0xaau;
+                e->storage.initial_slash = 0xaau;
+                e->storage.case_flag = 0xaau;
+                e->storage.slash_flag = 0xaau;
+                e->storage.slash = 0xaau;
+                return &e->storage;
+            },
+            [](ResourceManager& pool, const char* name, void* user_data) {
+                auto* e = static_cast<Env*>(user_data);
+                ++e->ctor_calls;
+                e->captured_name = name != nullptr ? name : "<null>";
+                e->seen_initial_case = e->storage.initial_case_flag;
+                e->seen_initial_slash_flag = e->storage.initial_slash_flag;
+                e->seen_initial_slash = e->storage.initial_slash;
+                e->seen_post_case_during_ctor = e->storage.case_flag;
+                construct_resource_manager(pool, "ok");
+            },
+            nullptr,
+            &env,
+            tc.override_name,
+        };
+
+        // Allocation failure publishes nullptr and skips constructor.
+        env.fail_alloc = true;
+        assert(tc.getter(hooks) == nullptr);
+        assert(slot == nullptr && env.alloc_calls == 1 && env.ctor_calls == 0);
+
+        // Lazy creation writes leading flags before ctor and trailing flags after ctor.
+        env.fail_alloc = false;
+        ResourceManagerSingleton* const created = tc.getter(hooks);
+        assert(created == &env.storage && slot == &env.storage);
+        assert(env.alloc_calls == 2 && env.ctor_calls == 1);
+        const char* const expected_name =
+            tc.override_name != nullptr ? tc.override_name : tc.expected_default_name;
+        assert(env.captured_name == expected_name);
+        assert(env.seen_initial_case == tc.expected_case_flag);
+        assert(env.seen_initial_slash_flag == tc.expected_slash_flag);
+        assert(env.seen_initial_slash == tc.expected_slash);
+        assert(env.seen_post_case_during_ctor == 0xaau);
+        assert(created->case_flag == tc.expected_case_flag);
+        assert(created->slash_flag == tc.expected_slash_flag);
+        assert(created->slash == tc.expected_slash);
+
+        // Cached hit returns immediately.
+        assert(tc.getter(hooks) == &env.storage);
+        assert(env.alloc_calls == 2 && env.ctor_calls == 1);
+
+        // Default name check when metadata_name is nullptr (including default ctor path).
+        if (tc.override_name != nullptr) {
+            ResourceManagerSingleton* slot2 = nullptr;
+            Env env2{};
+            ResourceManagerSingletonHooks default_hooks{
+                &slot2,
+                [](std::size_t bytes, void* user_data) -> ResourceManagerSingleton* {
+                    assert(bytes == sizeof(ResourceManagerSingleton));
+                    return &static_cast<Env*>(user_data)->storage;
+                },
+                nullptr,
+                nullptr,
+                &env2,
+                nullptr,
+            };
+            ResourceManagerSingleton* const created2 = tc.getter(default_hooks);
+            assert(created2 == &env2.storage && slot2 == &env2.storage);
+            assert(created2->pool.name.length == 0u);
+            assert(created2->case_flag == tc.expected_case_flag);
+            assert(created2->slash_flag == tc.expected_slash_flag);
+            assert(created2->slash == tc.expected_slash);
+        }
+    }
+}
+
+void test_remove_resource_handle() {
+    // 1. Removing a non-tail handle compacts tail into the hole and recycles the handle.
+    struct RemoveEnv {
+        std::vector<std::uint8_t> arena_storage;
+        std::uint8_t* arena = nullptr;
+        std::vector<std::int32_t> released_offsets;
+        std::vector<std::string> allocated_texts;
+        std::vector<std::int16_t> recycled_handles;
+        int alloc_arena_calls = 0;
+        int bounds_failures = 0;
+        bool throw_on_tail_alloc = false;
+    } env{};
+
+    env.arena_storage.assign(kPoolArenaSize, 0u);
+    env.arena = env.arena_storage.data();
+    // Arena layout: text is stored at arena + 4 + name_offset.
+    std::strcpy(reinterpret_cast<char*>(env.arena + 4u + 0u), "");
+    std::strcpy(reinterpret_cast<char*>(env.arena + 4u + 16u), "alpha");
+    std::strcpy(reinterpret_cast<char*>(env.arena + 4u + 32u), "beta");
+    std::strcpy(reinterpret_cast<char*>(env.arena + 4u + 48u), "gamma");
+
+    std::int16_t handle_to_slot_buf[4] = {0, 1, 2, -1};
+    std::int16_t slot_to_handle_buf[4] = {0, 1, 2, -1};
+    std::int16_t free_handles_buf[4] = {0, 0, 0, 0};
+    PoolRecord records_buf[3] = {
+        PoolRecord{16, 2u},
+        PoolRecord{32, 5u},
+        PoolRecord{48, 9u},
+    };
+
+    ResourceManager mgr{};
+    mgr.handle_to_slot = Int16Vector{handle_to_slot_buf, handle_to_slot_buf + 4, handle_to_slot_buf + 4};
+    mgr.slot_to_handle = Int16Vector{slot_to_handle_buf, slot_to_handle_buf + 4, slot_to_handle_buf + 4};
+    mgr.free_handles = Int16Vector{free_handles_buf, free_handles_buf, free_handles_buf + 4};
+    mgr.records = PoolRecordVector{records_buf, records_buf + 3, records_buf + 3};
+    mgr.live_records = 3u;
+
+    ResourceHandleRemoveHooks hooks{
+        &env.arena,
+        [](std::size_t bytes, void* user_data) -> void* {
+            assert(bytes == kPoolArenaSize);
+            auto* e = static_cast<RemoveEnv*>(user_data);
+            ++e->alloc_arena_calls;
+            e->arena_storage.assign(bytes, 0x55u);
+            return e->arena_storage.data();
+        },
+        nullptr,
+        [](PoolRecord& slot, void* user_data) {
+            auto* e = static_cast<RemoveEnv*>(user_data);
+            e->released_offsets.push_back(slot.name_offset);
+            slot.name_offset = 0;
+        },
+        [](PoolRecord& slot, const char* text, void* user_data) {
+            auto* e = static_cast<RemoveEnv*>(user_data);
+            if (e->throw_on_tail_alloc) {
+                throw 42;
+            }
+            e->allocated_texts.push_back(text != nullptr ? text : "<null>");
+            if (text != nullptr && std::strcmp(text, "gamma") == 0) {
+                slot.name_offset = 64;
+            } else {
+                slot.name_offset = 0;
+            }
+        },
+        [](Int16Vector& vec, std::int16_t handle, void* user_data) {
+            auto* e = static_cast<RemoveEnv*>(user_data);
+            e->recycled_handles.push_back(handle);
+            *vec.end++ = handle;
+        },
+        [](void* user_data) { ++static_cast<RemoveEnv*>(user_data)->bounds_failures; },
+        &env,
+    };
+
+    // Remove handle 0 (dense index 0); tail is dense index 2 (handle 2, "gamma", refs=9).
+    remove_resource_handle(mgr, 0, hooks);
+    assert(env.bounds_failures == 0);
+    assert(env.alloc_arena_calls == 0);
+    assert(mgr.live_records == 2u);
+    assert(records_buf[0].name_offset == 64 && records_buf[0].references == 9u);
+    assert(records_buf[2].name_offset == 0 && records_buf[2].references == 0u);
+    assert(handle_to_slot_buf[2] == 0);
+    assert(slot_to_handle_buf[0] == 2);
+    // Released: hole(16), tail(48), local empty_record(0).
+    assert(env.released_offsets.size() == 3u);
+    assert(env.released_offsets[0] == 16 && env.released_offsets[1] == 48 &&
+           env.released_offsets[2] == 0);
+    // Allocated: hole <- "gamma", tail <- "".
+    assert(env.allocated_texts.size() == 2u);
+    assert(env.allocated_texts[0] == "gamma" && env.allocated_texts[1] == "");
+    assert(env.recycled_handles.size() == 1u && env.recycled_handles[0] == 0);
+    assert(mgr.free_handles.end == free_handles_buf + 1 && free_handles_buf[0] == 0);
+
+    // 2. Removing the tail handle lazily allocates the 0x20000 arena if null and uses default free_handles push.
+    env.arena = nullptr;
+    env.released_offsets.clear();
+    env.allocated_texts.clear();
+    env.recycled_handles.clear();
+    hooks.append_free_handle = nullptr;
+    records_buf[1].name_offset = 0; // Zero offset skips release_slot on tail.
+    remove_resource_handle(mgr, 1, hooks);
+    assert(env.bounds_failures == 0);
+    assert(env.alloc_arena_calls == 1);
+    assert(env.arena != nullptr);
+    std::uint32_t h0 = 0u, h8 = 0u;
+    std::memcpy(&h0, env.arena, sizeof(h0));
+    std::memcpy(&h8, env.arena + 8u, sizeof(h8));
+    assert(h0 == kPoolArenaInitialHeader0 && h8 == kPoolArenaInitialHeader8);
+    assert(mgr.live_records == 1u);
+    assert(records_buf[1].references == 0u);
+    // Only local empty_record release occurred since tail name_offset was 0.
+    assert(env.released_offsets.size() == 1u && env.released_offsets[0] == 0);
+    assert(env.allocated_texts.size() == 1u && env.allocated_texts[0] == "");
+    assert(mgr.free_handles.end == free_handles_buf + 2 && free_handles_buf[1] == 1);
+
+    // 3. Out-of-bounds handle calls bounds_failure without mutating live_records.
+    remove_resource_handle(mgr, 99, hooks);
+    assert(env.bounds_failures == 1 && mgr.live_records == 1u);
+    remove_resource_handle(mgr, -1, hooks);
+    assert(env.bounds_failures == 2 && mgr.live_records == 1u);
+
+    // 4. Exception unwind during tail reset still releases local empty_record (SEH state 0).
+    env.released_offsets.clear();
+    env.throw_on_tail_alloc = true;
+    bool caught = false;
+    try {
+        remove_resource_handle(mgr, 2, hooks);
+    } catch (int code) {
+        caught = (code == 42);
+    }
+    assert(caught);
+    assert(env.released_offsets.size() == 2u); // tail(64) + unwound empty_record(0)
+    assert(env.released_offsets[0] == 64 && env.released_offsets[1] == 0);
+}
+
+void test_pointer_slot_release_and_zero_construct() {
+    // 1. zero_construct_pointer_slot (0x4223a0).
+    assert(zero_construct_pointer_slot(nullptr) == nullptr);
+
+    SlotRefObject dummy{};
+    SlotRefObject* slot = &dummy;
+    assert(zero_construct_pointer_slot(&slot) == &slot);
+    assert(slot == nullptr);
+
+    // 2. release_pointer_slot (0x41f480).
+    struct Node {
+        SlotRefObject slot{};
+        VirtualRefBase base{};
+    } node{};
+    static const std::ptrdiff_t kNodeVbtable[2] = {
+        0, static_cast<std::ptrdiff_t>(offsetof(Node, base) - offsetof(Node, slot))};
+    node.slot.vbtable = kNodeVbtable;
+    node.base.vtable_address = 0x00a00001u;
+    node.base.ref_count = 2u;
+
+    struct DestroyEnv {
+        int calls = 0;
+        VirtualRefBase* last_base = nullptr;
+        std::uint32_t last_flags = 0u;
+    } denv{};
+    SlotRefHooks hooks{
+        nullptr,
+        [](VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+            auto* e = static_cast<DestroyEnv*>(user_data);
+            ++e->calls;
+            e->last_base = base;
+            e->last_flags = flags;
+        },
+        &denv,
+    };
+
+    // Null slot pointer and null slot contents are safe no-ops.
+    release_pointer_slot(nullptr, hooks);
+    SlotRefObject* empty_slot = nullptr;
+    release_pointer_slot(&empty_slot, hooks);
+    assert(denv.calls == 0);
+
+    // First release decrements 2 -> 1 without destroying and preserves *ptr_slot.
+    SlotRefObject* ptr_slot = &node.slot;
+    release_pointer_slot(&ptr_slot, hooks);
+    assert(ptr_slot == &node.slot);
+    assert(node.base.ref_count == 1u);
+    assert(denv.calls == 0);
+
+    // Second release decrements 1 -> 0, invokes destroy(base, 1), and preserves *ptr_slot.
+    release_pointer_slot(&ptr_slot, hooks);
+    assert(ptr_slot == &node.slot);
+    assert(node.base.ref_count == 0u);
+    assert(denv.calls == 1 && denv.last_base == &node.base && denv.last_flags == 1u);
+}
+
 } // namespace
 
 int main() {
@@ -2494,6 +2810,9 @@ int main() {
     test_instance_and_model_name_ops_and_handles();
     test_resize_pool_record_vector();
     test_resource_object_auxiliary_and_record_lifecycle();
+    test_resource_singleton_getters();
+    test_remove_resource_handle();
+    test_pointer_slot_release_and_zero_construct();
     std::printf("PASS: test-resource\n");
     return 0;
 }
