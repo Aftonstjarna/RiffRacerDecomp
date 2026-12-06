@@ -83,9 +83,22 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `save_device_refresh.S`; completes `save-*` and all
    `Decomp/native/save_device_*.S` routines).
 4. **`resource/`** (`integrated`): `ResourceInstance` & `ResourceBase`
-   lifecycle, `ResourceManager` insertion/name-pool/index/bitmap/record24
-   helpers (`source-42`..`source-2238`), `construct_worker_global_record`,
-   `resize_reference_vector`, `remove_worker_slot`, `acquire_table_resource`,
+   lifecycle, `ResourceManager` construction/singleton/insertion/name-pool/index/bitmap/record24
+   helpers (`source-42`..`source-2238` plus `construct_resource_manager`,
+   `get_texture_resource_manager`, `insert_instance_resource_name`,
+   `normalize_instance_resource_name`, `normalize_model_resource_name`,
+   `construct_model_resource_name_handle`,
+   `construct_animation_resource_name_handle`, `resize_pool_record_vector`,
+   `construct_resource_object`, `construct_resource_auxiliary`,
+   `initialize_resource_record`, and `create_resource_record` from
+   `Decomp/native/resource_manager_construct.S`, `resource_manager_get.S`,
+   `resource_name_insert.S`, `resource_name_normalize.S`,
+   `resource_name_normalize_worker.S`, `resource_name_handle_construct.S`,
+   `resource_name_construct_418790.S`, `resource_pointer_vector_reallocate.S`,
+   `resource_object_construct.S`, `resource_auxiliary_construct.S`,
+   `resource_record_initialize.S`, and `resource_record_create.S`),
+   `construct_worker_global_record`, `resize_reference_vector`,
+   `remove_worker_slot`, `acquire_table_resource`,
    `release_resource_reference`, `release_virtual_base_reference_slot`,
    `acquire_owner_handle5c`, `acquire_owner_slot58`, `cleanup_request_resources`,
    `copy_request_record40_range`, `reallocate_request_resource_vector`,

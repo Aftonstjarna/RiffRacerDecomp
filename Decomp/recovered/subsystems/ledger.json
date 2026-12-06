@@ -201,9 +201,21 @@
         "Decomp/native/resource_reference_release.S",
         "Decomp/native/virtual_base_reference_slot_release.S",
         "Decomp/native/owner_handle5c_acquire.S",
-        "Decomp/native/owner_slot58_acquire.S"
+        "Decomp/native/owner_slot58_acquire.S",
+        "Decomp/native/resource_manager_construct.S",
+        "Decomp/native/resource_manager_get.S",
+        "Decomp/native/resource_name_insert.S",
+        "Decomp/native/resource_name_normalize.S",
+        "Decomp/native/resource_name_normalize_worker.S",
+        "Decomp/native/resource_name_handle_construct.S",
+        "Decomp/native/resource_name_construct_418790.S",
+        "Decomp/native/resource_pointer_vector_reallocate.S",
+        "Decomp/native/resource_object_construct.S",
+        "Decomp/native/resource_auxiliary_construct.S",
+        "Decomp/native/resource_record_initialize.S",
+        "Decomp/native/resource_record_create.S"
       ],
-      "notes": "Consolidates ResourceInstance/ResourceBase lifecycle, ResourceManager insertion/name-pool/index/bitmap/record helpers, PoolRecord vector disposal, 32-bit SAR-by-3 vector reserve, worker global/slot helpers, reference acquisition/release, request resource cleanup & 40-byte request-resource vector reallocation/spare/copy, 20-byte record vector copy/reallocate/ensure-spare/append, owner slot 0x214 assignment, slot-chain terminal lookup, reference-slot tail removal & range assignment, and pointer-slot range copy-retain."
+      "notes": "Consolidates ResourceInstance/ResourceBase lifecycle, ResourceManager construct/singleton/insertion/name-pool/index/bitmap/record helpers (construct_resource_manager, get_texture_resource_manager, insert_instance_resource_name, normalize_instance_resource_name, normalize_model_resource_name, construct_model_resource_name_handle, construct_animation_resource_name_handle), PoolRecord vector disposal & resize (resize_pool_record_vector), 32-bit SAR-by-3 vector reserve, ResourceObject/ResourceAuxiliary/ResourceRecord construction & creation (construct_resource_object, construct_resource_auxiliary, initialize_resource_record, create_resource_record), worker global/slot helpers, reference acquisition/release, request resource cleanup & 40-byte request-resource vector reallocation/spare/copy, 20-byte record vector copy/reallocate/ensure-spare/append, owner slot 0x214 assignment, slot-chain terminal lookup, reference-slot tail removal & range assignment, and pointer-slot range copy-retain."
     },
     "decode_worker": {
       "status": "integrated",

@@ -319,6 +319,169 @@ void release_storage_on_unwind(SlotRefVector& vec, const SlotRefVectorHooks& hoo
     vec.capacity_end = nullptr;
 }
 
+void assign_narrow_text(InlineNarrowText& dst,
+                        const char* src,
+                        AssignNarrowRangeFn assign_range,
+                        void* user_data) {
+    dst.capacity = 15u;
+    dst.length = 0u;
+    dst.buffer[0] = 0u;
+
+    std::uint32_t length = 0u;
+    if (src != nullptr) {
+        while (src[length] != '\0') {
+            ++length;
+        }
+    }
+
+    if (assign_range != nullptr) {
+        assign_range(dst, src, length, user_data);
+    } else if (length < 16u) {
+        if (length > 0u) {
+            std::memcpy(dst.buffer, src, length);
+        }
+        dst.buffer[length] = 0u;
+        dst.length = length;
+        dst.capacity = 15u;
+    }
+}
+
+void write_identity_matrix3x4(Matrix3x4& matrix) {
+    matrix.values[0] = 1.0f;
+    matrix.values[1] = 0.0f;
+    matrix.values[2] = 0.0f;
+    matrix.values[3] = 0.0f;
+    matrix.values[4] = 1.0f;
+    matrix.values[5] = 0.0f;
+    matrix.values[6] = 0.0f;
+    matrix.values[7] = 0.0f;
+    matrix.values[8] = 1.0f;
+    matrix.values[9] = 0.0f;
+    matrix.values[10] = 0.0f;
+    matrix.values[11] = 0.0f;
+}
+
+InlineNarrowText* normalize_resource_name_impl(InlineNarrowText& output,
+                                               const char* input,
+                                               const char* manager_name,
+                                               const ResourceNameNormalizeHooks& hooks) {
+    assign_narrow_text(output, input, hooks.assign_range, hooks.user_data);
+
+    const std::uint32_t count = output.length;
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        char* const data = narrow_text_data(output);
+        std::uint8_t ch = static_cast<std::uint8_t>(data[i]);
+
+        ResourceManagerSingleton* manager =
+            hooks.singleton_slot != nullptr ? *hooks.singleton_slot : nullptr;
+        if (manager == nullptr) {
+            if (hooks.allocate_singleton != nullptr) {
+                manager = hooks.allocate_singleton(sizeof(ResourceManagerSingleton),
+                                                   hooks.user_data);
+            }
+            if (manager != nullptr) {
+                manager->initial_case_flag = 0u;
+                manager->initial_slash_flag = 1u;
+                manager->initial_slash = static_cast<std::uint8_t>('\\');
+                if (hooks.construct_manager != nullptr) {
+                    hooks.construct_manager(manager->pool, manager_name, hooks.user_data);
+                }
+                manager->case_flag = 0u;
+                manager->slash_flag = 1u;
+                manager->slash = static_cast<std::uint8_t>('\\');
+            }
+            if (hooks.singleton_slot != nullptr) {
+                *hooks.singleton_slot = manager;
+            }
+        }
+
+        if (manager != nullptr) {
+            if (manager->case_flag == 0u && ch >= 'A' && ch <= 'Z') {
+                ch = static_cast<std::uint8_t>(ch + ('a' - 'A'));
+            }
+            if (manager->slash_flag != 0u && ch == '\\') {
+                ch = manager->slash;
+            }
+        }
+        data[i] = static_cast<char>(ch);
+    }
+
+    return &output;
+}
+
+struct HeapNarrowTextGuard {
+    InlineNarrowText& text;
+    DeleteStorageFn deleter;
+    void* user_data;
+    bool armed = false;
+
+    ~HeapNarrowTextGuard() {
+        if (armed && text.capacity >= 16u && deleter != nullptr) {
+            void* heap_ptr = nullptr;
+            std::memcpy(&heap_ptr, text.buffer, sizeof(heap_ptr));
+            deleter(heap_ptr, user_data);
+        }
+    }
+};
+
+std::int32_t* construct_resource_name_handle_impl(
+    std::int32_t& handle_out,
+    const char* name,
+    const char* manager_name,
+    const ResourceNameHandleConstructHooks& hooks) {
+    handle_out = -1;
+    if (name == nullptr || name[0] == '\0') {
+        return &handle_out;
+    }
+
+    InlineNarrowText temporary{};
+    HeapNarrowTextGuard guard{temporary, hooks.delete_string_buffer, hooks.user_data, false};
+    if (hooks.normalize != nullptr) {
+        hooks.normalize(temporary, name, hooks.user_data);
+    } else {
+        normalize_resource_name_impl(temporary, name, manager_name, hooks.normalize_hooks);
+    }
+    guard.armed = true;
+
+    const char* normalized = narrow_text_data(temporary);
+    std::int32_t handle =
+        hooks.find != nullptr ? hooks.find(normalized, hooks.user_data) : -1;
+    if (handle < 0 && hooks.insert != nullptr) {
+        normalized = narrow_text_data(temporary);
+        handle = hooks.insert(normalized, hooks.user_data);
+    }
+
+    handle_out = handle;
+    ResourceManagerSingleton* const singleton =
+        hooks.get_singleton != nullptr ? hooks.get_singleton(hooks.user_data) : nullptr;
+    if (singleton != nullptr && handle >= 0 &&
+        singleton->pool.handle_to_slot.begin != nullptr &&
+        singleton->pool.records.begin != nullptr) {
+        const std::int16_t dense = singleton->pool.handle_to_slot.begin[handle];
+        ++singleton->pool.records.begin[dense].references;
+    }
+
+    return &handle_out;
+}
+
+const std::ptrdiff_t kResourceObjectVbtable[2] = {
+    0,
+    static_cast<std::ptrdiff_t>(offsetof(ResourceObject, virtual_base) -
+                                offsetof(ResourceObject, base)),
+};
+
+const std::ptrdiff_t kResourceAuxiliaryVbtable[2] = {
+    0,
+    static_cast<std::ptrdiff_t>(offsetof(ResourceAuxiliary, virtual_base) -
+                                offsetof(ResourceAuxiliary, vbtable)),
+};
+
+const std::ptrdiff_t kResourceRecordVbtable[2] = {
+    0,
+    static_cast<std::ptrdiff_t>(offsetof(ResourceRecord, virtual_base) -
+                                offsetof(ResourceRecord, slot)),
+};
+
 } // namespace
 
 void destroy_instance(ResourceInstance& instance, const ResourceHooks& hooks) {
@@ -824,68 +987,7 @@ std::int32_t insert_animation_resource_key(const char* name,
 InlineNarrowText* normalize_resource_name(InlineNarrowText& output,
                                           const char* input,
                                           const ResourceNameNormalizeHooks& hooks) {
-    output.capacity = 15u;
-    output.length = 0u;
-    output.buffer[0] = 0u;
-
-    std::uint32_t length = 0u;
-    while (input[length] != '\0') {
-        ++length;
-    }
-
-    if (hooks.assign_range != nullptr) {
-        hooks.assign_range(output, input, length, hooks.user_data);
-    } else if (length < 16u) {
-        if (length > 0u) {
-            std::memcpy(output.buffer, input, length);
-        }
-        output.buffer[length] = 0u;
-        output.length = length;
-        output.capacity = 15u;
-    }
-
-    const std::uint32_t count = output.length;
-    for (std::uint32_t i = 0u; i < count; ++i) {
-        char* const data = narrow_text_data(output);
-        std::uint8_t ch = static_cast<std::uint8_t>(data[i]);
-
-        ResourceManagerSingleton* manager =
-            hooks.singleton_slot != nullptr ? *hooks.singleton_slot : nullptr;
-        if (manager == nullptr) {
-            if (hooks.allocate_singleton != nullptr) {
-                manager = hooks.allocate_singleton(sizeof(ResourceManagerSingleton),
-                                                   hooks.user_data);
-            }
-            if (manager != nullptr) {
-                manager->initial_case_flag = 0u;
-                manager->initial_slash_flag = 1u;
-                manager->initial_slash = static_cast<std::uint8_t>('\\');
-                if (hooks.construct_manager != nullptr) {
-                    hooks.construct_manager(manager->pool,
-                                            kAnimationResourceName,
-                                            hooks.user_data);
-                }
-                manager->case_flag = 0u;
-                manager->slash_flag = 1u;
-                manager->slash = static_cast<std::uint8_t>('\\');
-            }
-            if (hooks.singleton_slot != nullptr) {
-                *hooks.singleton_slot = manager;
-            }
-        }
-
-        if (manager != nullptr) {
-            if (manager->case_flag == 0u && ch >= 'A' && ch <= 'Z') {
-                ch = static_cast<std::uint8_t>(ch + ('a' - 'A'));
-            }
-            if (manager->slash_flag != 0u && ch == '\\') {
-                ch = manager->slash;
-            }
-        }
-        data[i] = static_cast<char>(ch);
-    }
-
-    return &output;
+    return normalize_resource_name_impl(output, input, kAnimationResourceName, hooks);
 }
 
 std::int32_t find_animation_resource_name(const char* name,
@@ -1219,6 +1321,269 @@ void copy_retain_pointer_slot_range(RefCountedResource* const* begin,
         ++begin;
         output += sizeof(RefCountedResource*);
     }
+}
+
+ResourceManager* construct_resource_manager(ResourceManager& manager,
+                                            const char* name,
+                                            const ResourceManagerConstructHooks& hooks) {
+    manager.handle_to_slot.begin = nullptr;
+    manager.handle_to_slot.end = nullptr;
+    manager.handle_to_slot.capacity_end = nullptr;
+    manager.slot_to_handle.begin = nullptr;
+    manager.slot_to_handle.end = nullptr;
+    manager.slot_to_handle.capacity_end = nullptr;
+    manager.free_handles.begin = nullptr;
+    manager.free_handles.end = nullptr;
+    manager.free_handles.capacity_end = nullptr;
+    manager.records.begin = nullptr;
+    manager.records.end = nullptr;
+    manager.records.capacity_end = nullptr;
+    manager.live_records = 0u;
+    manager.max_records = 0u;
+    manager.next_fresh_handle = 0u;
+    manager.unused_36 = 0u;
+
+    assign_narrow_text(manager.name, name, hooks.assign_range, hooks.user_data);
+    return &manager;
+}
+
+ResourceManagerSingleton* get_texture_resource_manager(
+    const ResourceManagerSingletonHooks& hooks) {
+    if (hooks.singleton_slot == nullptr) {
+        return nullptr;
+    }
+    if (*hooks.singleton_slot != nullptr) {
+        return *hooks.singleton_slot;
+    }
+
+    ResourceManagerSingleton* singleton = nullptr;
+    if (hooks.allocate_singleton != nullptr) {
+        singleton = hooks.allocate_singleton(sizeof(ResourceManagerSingleton), hooks.user_data);
+    }
+    if (singleton != nullptr) {
+        singleton->initial_case_flag = 0u;
+        singleton->initial_slash_flag = 1u;
+        singleton->initial_slash = static_cast<std::uint8_t>('\\');
+        if (hooks.construct_manager != nullptr) {
+            hooks.construct_manager(singleton->pool, kTextureResourceName, hooks.user_data);
+        } else {
+            construct_resource_manager(
+                singleton->pool,
+                kTextureResourceName,
+                ResourceManagerConstructHooks{hooks.assign_range, hooks.user_data});
+        }
+        singleton->case_flag = 0u;
+        singleton->slash_flag = 1u;
+        singleton->slash = static_cast<std::uint8_t>('\\');
+    }
+
+    *hooks.singleton_slot = singleton;
+    return singleton;
+}
+
+std::int32_t insert_instance_resource_name(const char* name,
+                                           const ResourceNamePoolInsertHooks& hooks) {
+    return insert_pooled_resource_name_impl(name, hooks);
+}
+
+InlineNarrowText* normalize_instance_resource_name(InlineNarrowText& output,
+                                                   const char* input,
+                                                   const ResourceNameNormalizeHooks& hooks) {
+    return normalize_resource_name_impl(output, input, kInstanceResourceName, hooks);
+}
+
+InlineNarrowText* normalize_model_resource_name(InlineNarrowText& output,
+                                                const char* input,
+                                                const ResourceNameNormalizeHooks& hooks) {
+    return normalize_resource_name_impl(output, input, kModelResourceName, hooks);
+}
+
+std::int32_t* construct_model_resource_name_handle(
+    std::int32_t& handle_out,
+    const char* name,
+    const ResourceNameHandleConstructHooks& hooks) {
+    return construct_resource_name_handle_impl(handle_out, name, kModelResourceName, hooks);
+}
+
+std::int32_t* construct_animation_resource_name_handle(
+    std::int32_t& handle_out,
+    const char* name,
+    const ResourceNameHandleConstructHooks& hooks) {
+    return construct_resource_name_handle_impl(handle_out, name, kAnimationResourceName, hooks);
+}
+
+void resize_pool_record_vector(PoolRecordVector& vec,
+                               std::uint32_t new_size,
+                               const PoolRecordVectorResizeHooks& hooks) {
+    PoolRecord* const old_end = vec.end;
+    const std::uint32_t current_size =
+        arithmetic_shift_right_3(ptr_byte_diff32(old_end, vec.begin));
+    if (current_size > new_size) {
+        const std::ptrdiff_t delta =
+            static_cast<std::ptrdiff_t>(static_cast<std::int32_t>(new_size - current_size));
+        PoolRecord* const new_end = old_end + delta;
+        for (PoolRecord* cur = new_end; cur != old_end; ++cur) {
+            if (hooks.release_slot != nullptr) {
+                hooks.release_slot(*cur, hooks.user_data);
+            }
+        }
+        vec.end = new_end;
+        return;
+    }
+    if (current_size == new_size) {
+        return;
+    }
+
+    if (hooks.ensure_spare != nullptr) {
+        hooks.ensure_spare(vec, new_size - current_size, hooks.user_data);
+    }
+
+    try {
+        const std::uint32_t size_after_reserve =
+            arithmetic_shift_right_3(ptr_byte_diff32(vec.end, vec.begin));
+        const std::uint32_t fill_count = new_size - size_after_reserve;
+        if (hooks.fill_initialize != nullptr) {
+            hooks.fill_initialize(vec.end, fill_count, hooks.user_data);
+        } else if (vec.end != nullptr) {
+            for (std::uint32_t i = 0u; i < fill_count; ++i) {
+                vec.end[i] = PoolRecord{0, 0u};
+            }
+        }
+
+        const std::uint32_t size_after_fill =
+            arithmetic_shift_right_3(ptr_byte_diff32(vec.end, vec.begin));
+        const std::ptrdiff_t advance =
+            static_cast<std::ptrdiff_t>(static_cast<std::int32_t>(new_size - size_after_fill));
+        vec.end = vec.end + advance;
+    } catch (...) {
+        dispose_record_vector(
+            vec, PoolVectorHooks{hooks.release_slot, hooks.delete_storage, hooks.user_data});
+        throw;
+    }
+}
+
+ResourceObject* construct_resource_object(ResourceObject& object,
+                                          std::uint32_t construct_virtual_base,
+                                          const ResourceObjectConstructHooks& hooks) {
+    if (construct_virtual_base != 0u) {
+        object.vbtable_va = kResourceObjectVbtableVa;
+        object.base.vbtable = kResourceObjectVbtable;
+        object.virtual_base.vtable_address = kSecondaryBaseVtable;
+        object.virtual_base.ref_count = 0u;
+    }
+
+    if (hooks.construct_base != nullptr) {
+        hooks.construct_base(object.base, 0u, hooks.user_data);
+    } else {
+        construct_resource_base(object.base, 0u, hooks.bitmap);
+    }
+
+    if (object.base.vbtable != nullptr) {
+        auto* const vtable_slot =
+            reinterpret_cast<std::uint8_t*>(&object.base) + object.base.vbtable[1];
+        std::memcpy(vtable_slot, &kResourceObjectVirtualVtable, sizeof(kResourceObjectVirtualVtable));
+    }
+
+    object.field_18 = 0u;
+    object.field_1c = 0u;
+    object.field_20 = 0u;
+    object.field_24 = -1;
+
+    if (hooks.construct_matrix != nullptr) {
+        hooks.construct_matrix(object.matrix, hooks.user_data);
+    } else {
+        write_identity_matrix3x4(object.matrix);
+    }
+
+    object.scale = Vec3{1.0f, 1.0f, 1.0f};
+    object.field_58 = 0u;
+    object.field_5c = 0u;
+    object.field_6c = 0u;
+    object.field_70 = 0u;
+    object.flags_89 = static_cast<std::uint8_t>((object.flags_89 & 0xfdu) | 0x3du);
+    object.field_74 = 0u;
+    object.field_78 = 0u;
+    object.field_7c = 1.0f;
+    object.field_80 = -1;
+    object.field_84 = 0u;
+    object.byte_88 = 0xffu;
+    object.base.field_04 = 1u;
+    write_identity_matrix3x4(object.matrix);
+    object.base.field_08 = 0x12u;
+
+    return &object;
+}
+
+ResourceAuxiliary* construct_resource_auxiliary(ResourceAuxiliary& object, std::uint32_t unused) {
+    (void)unused;
+    object.vbtable_va = kResourceAuxiliaryVbtableVa;
+    object.vbtable = kResourceAuxiliaryVbtable;
+    object.virtual_base.vtable_address = kSecondaryBaseVtable;
+    object.virtual_base.ref_count = 0u;
+
+    auto* const vtable_slot = reinterpret_cast<std::uint8_t*>(&object) + object.vbtable[1];
+    std::memcpy(
+        vtable_slot, &kResourceAuxiliaryVirtualVtable, sizeof(kResourceAuxiliaryVirtualVtable));
+
+    object.field_04 = 0u;
+    object.field_08 = 0u;
+    object.field_0c = 0u;
+    object.field_10 = 0u;
+    object.byte_14 = 0u;
+    return &object;
+}
+
+ResourceRecord* initialize_resource_record(ResourceRecord& record, std::uint32_t unused) {
+    (void)unused;
+    record.vbtable_va = kResourceRecordVbtableVa;
+    record.slot.vbtable = kResourceRecordVbtable;
+    record.virtual_base.vtable_address = kSecondaryBaseVtable;
+    record.virtual_base.ref_count = 0u;
+
+    auto* const vtable_slot = reinterpret_cast<std::uint8_t*>(&record) + record.slot.vbtable[1];
+    std::memcpy(vtable_slot, &kResourceRecordVirtualVtable, sizeof(kResourceRecordVirtualVtable));
+
+    record.field_04 = 0u;
+    record.field_08 = -1;
+    record.field_0c = 0u;
+    record.field_10 = 0u;
+    record.field_14 = 0u;
+    record.field_28 = 0u;
+    record.field_2a = 0u;
+    record.field_24 = 0u;
+    record.field_20 = 0u;
+    record.field_1c = 0u;
+    record.field_18 = 0u;
+    return &record;
+}
+
+SlotRefObject** create_resource_record(ResourceRecordOwner& owner,
+                                       SlotRefObject** out_slot,
+                                       const ResourceRecordCreateHooks& hooks) {
+    ResourceRecord* record = nullptr;
+    if (hooks.allocate != nullptr) {
+        record = hooks.allocate(kResourceRecordBytes, kResourceRecordBytes, hooks.user_data);
+    }
+    if (record != nullptr) {
+        if (hooks.initialize != nullptr) {
+            record = hooks.initialize(*record, 1u, hooks.user_data);
+        } else {
+            record = initialize_resource_record(*record, 1u);
+        }
+    }
+
+    SlotRefObject* const slot_ptr = record != nullptr ? &record->slot : nullptr;
+    *out_slot = slot_ptr;
+    if (slot_ptr != nullptr) {
+        retain_slot_ref(slot_ptr, hooks.append_hooks.resolve_base, hooks.append_hooks.user_data);
+    }
+
+    if (hooks.append_override != nullptr) {
+        hooks.append_override(owner.records, out_slot, hooks.user_data);
+    } else {
+        append_reference_slot(owner.records, out_slot, hooks.append_hooks);
+    }
+    return out_slot;
 }
 
 } // namespace rr::recovered::resource

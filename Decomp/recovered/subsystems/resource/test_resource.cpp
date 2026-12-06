@@ -1941,6 +1941,527 @@ void test_node_chain_and_reference_slot_ops() {
     assert(r0.ref_count == 2u);
 }
 
+void test_manager_construct_and_texture_singleton() {
+    // 1. construct_resource_manager (0x417810) with inline default copy.
+    ResourceManager manager{};
+    PoolRecord dummy_rec{1, 2u};
+    std::int16_t dummy_i16 = 7;
+    manager.handle_to_slot = {&dummy_i16, &dummy_i16 + 1, &dummy_i16 + 1};
+    manager.slot_to_handle = {&dummy_i16, &dummy_i16 + 1, &dummy_i16 + 1};
+    manager.free_handles = {&dummy_i16, &dummy_i16 + 1, &dummy_i16 + 1};
+    manager.records = {&dummy_rec, &dummy_rec + 1, &dummy_rec + 1};
+    manager.live_records = 9u;
+    manager.max_records = 10u;
+    manager.next_fresh_handle = 11u;
+    manager.unused_36 = 12u;
+
+    ResourceManager* const ret = construct_resource_manager(manager, "elInstance");
+    assert(ret == &manager);
+    assert(manager.handle_to_slot.begin == nullptr && manager.handle_to_slot.end == nullptr &&
+           manager.handle_to_slot.capacity_end == nullptr);
+    assert(manager.slot_to_handle.begin == nullptr && manager.slot_to_handle.end == nullptr &&
+           manager.slot_to_handle.capacity_end == nullptr);
+    assert(manager.free_handles.begin == nullptr && manager.free_handles.end == nullptr &&
+           manager.free_handles.capacity_end == nullptr);
+    assert(manager.records.begin == nullptr && manager.records.end == nullptr &&
+           manager.records.capacity_end == nullptr);
+    assert(manager.live_records == 0u && manager.max_records == 0u &&
+           manager.next_fresh_handle == 0u && manager.unused_36 == 0u);
+    assert(manager.name.length == 10u && manager.name.capacity == 15u);
+    assert(std::strcmp(reinterpret_cast<const char*>(manager.name.buffer), "elInstance") == 0);
+
+    // Custom assign_range hook receives exact string length (including >= 16 bytes).
+    struct AssignEnv {
+        std::string captured;
+        std::uint32_t captured_len = 0u;
+    } assign_env{};
+    ResourceManagerConstructHooks assign_hooks{
+        [](InlineNarrowText& dst, const char* src, std::uint32_t len, void* user_data) {
+            auto* e = static_cast<AssignEnv*>(user_data);
+            e->captured.assign(src, len);
+            e->captured_len = len;
+            dst.length = len;
+        },
+        &assign_env,
+    };
+    construct_resource_manager(manager, kTextureResourceName, assign_hooks);
+    assert(assign_env.captured == "elTextureResource");
+    assert(assign_env.captured_len == 17u);
+    assert(manager.name.length == 17u);
+
+    // 2. get_texture_resource_manager (0x417540).
+    struct SingletonEnv {
+        ResourceManagerSingleton storage{};
+        int alloc_calls = 0;
+        int ctor_calls = 0;
+        std::string ctor_name;
+        bool fail_alloc = false;
+    } senv{};
+    ResourceManagerSingleton* slot = nullptr;
+    ResourceManagerSingletonHooks shooks{
+        &slot,
+        [](std::size_t bytes, void* user_data) -> ResourceManagerSingleton* {
+            assert(bytes == sizeof(ResourceManagerSingleton));
+            auto* e = static_cast<SingletonEnv*>(user_data);
+            ++e->alloc_calls;
+            return e->fail_alloc ? nullptr : &e->storage;
+        },
+        [](ResourceManager& pool, const char* name, void* user_data) {
+            auto* e = static_cast<SingletonEnv*>(user_data);
+            ++e->ctor_calls;
+            e->ctor_name = name;
+            construct_resource_manager(pool, "tex");
+        },
+        nullptr,
+        &senv,
+    };
+
+    // Null allocation path.
+    senv.fail_alloc = true;
+    assert(get_texture_resource_manager(shooks) == nullptr);
+    assert(slot == nullptr && senv.alloc_calls == 1 && senv.ctor_calls == 0);
+
+    // Lazy creation path.
+    senv.fail_alloc = false;
+    ResourceManagerSingleton* const created = get_texture_resource_manager(shooks);
+    assert(created == &senv.storage && slot == &senv.storage);
+    assert(senv.alloc_calls == 2 && senv.ctor_calls == 1);
+    assert(senv.ctor_name == kTextureResourceName);
+    assert(created->initial_case_flag == 0u && created->initial_slash_flag == 1u &&
+           created->initial_slash == '\\');
+    assert(created->case_flag == 0u && created->slash_flag == 1u && created->slash == '\\');
+
+    // Cached hit skips allocator and constructor.
+    assert(get_texture_resource_manager(shooks) == &senv.storage);
+    assert(senv.alloc_calls == 2 && senv.ctor_calls == 1);
+}
+
+void test_instance_and_model_name_ops_and_handles() {
+    // 1. insert_instance_resource_name (0x41a050).
+    struct InsertEnv {
+        std::vector<std::uint8_t> arena_storage;
+        std::uint8_t* arena = nullptr;
+        ResourceManager manager{};
+        int alloc_arena_calls = 0;
+        int release_calls = 0;
+        std::string allocated_name;
+    } ienv{};
+    ResourceNamePoolInsertHooks ihooks{
+        &ienv.arena,
+        [](std::size_t bytes, void* user_data) -> void* {
+            assert(bytes == kPoolArenaSize);
+            auto* e = static_cast<InsertEnv*>(user_data);
+            ++e->alloc_arena_calls;
+            e->arena_storage.assign(bytes, 0xaa);
+            return e->arena_storage.data();
+        },
+        nullptr,
+        [](PoolRecord& slot, const char* text, void* user_data) {
+            auto* e = static_cast<InsertEnv*>(user_data);
+            e->allocated_name = text;
+            slot.name_offset = 64;
+        },
+        [](void* user_data) -> ResourceManager* {
+            return &static_cast<InsertEnv*>(user_data)->manager;
+        },
+        [](ResourceManager&, const PoolRecord* src, void*) -> std::int32_t {
+            assert(src->name_offset == 64 && src->references == 0u);
+            return 5;
+        },
+        [](PoolRecord& slot, void* user_data) {
+            ++static_cast<InsertEnv*>(user_data)->release_calls;
+            slot.name_offset = 0;
+        },
+        &ienv,
+    };
+
+    assert(insert_instance_resource_name("track\\node", ihooks) == 5);
+    assert(ienv.alloc_arena_calls == 1 && ienv.release_calls == 1);
+    assert(ienv.allocated_name == "track\\node");
+    std::uint32_t h0 = 0u, h8 = 0u;
+    std::memcpy(&h0, ienv.arena, sizeof(h0));
+    std::memcpy(&h8, ienv.arena + 8u, sizeof(h8));
+    assert(h0 == kPoolArenaInitialHeader0 && h8 == kPoolArenaInitialHeader8);
+
+    // Second insert reuses existing arena.
+    assert(insert_instance_resource_name("other", ihooks) == 5);
+    assert(ienv.alloc_arena_calls == 1 && ienv.release_calls == 2);
+
+    // 2. normalize_instance_resource_name (0x41a110) & normalize_model_resource_name (0x41a850).
+    struct NormEnv {
+        ResourceManagerSingleton storage{};
+        ResourceManagerSingleton* slot = nullptr;
+        std::string manager_name;
+        int alloc_calls = 0;
+    };
+    auto make_norm_hooks = [](NormEnv& env) {
+        return ResourceNameNormalizeHooks{
+            nullptr,
+            [](std::size_t bytes, void* user_data) -> ResourceManagerSingleton* {
+                assert(bytes == sizeof(ResourceManagerSingleton));
+                auto* e = static_cast<NormEnv*>(user_data);
+                ++e->alloc_calls;
+                return &e->storage;
+            },
+            [](ResourceManager& pool, const char* name, void* user_data) {
+                auto* e = static_cast<NormEnv*>(user_data);
+                e->manager_name = name;
+                construct_resource_manager(pool, "norm");
+            },
+            &env.slot,
+            &env,
+        };
+    };
+
+    NormEnv inst_env{};
+    InlineNarrowText out{};
+    assert(normalize_instance_resource_name(out, "", make_norm_hooks(inst_env)) == &out);
+    assert(out.length == 0u && inst_env.alloc_calls == 0 && inst_env.slot == nullptr);
+
+    normalize_instance_resource_name(out, "A\\B_Z", make_norm_hooks(inst_env));
+    assert(inst_env.alloc_calls == 1 && inst_env.manager_name == kInstanceResourceName);
+    assert(std::strcmp(reinterpret_cast<const char*>(out.buffer), "a\\b_z") == 0);
+
+    NormEnv model_env{};
+    model_env.storage.case_flag = 1u;
+    model_env.storage.slash_flag = 1u;
+    model_env.storage.slash = '/';
+    model_env.slot = &model_env.storage;
+    normalize_model_resource_name(out, "Car\\Wheel", make_norm_hooks(model_env));
+    assert(model_env.alloc_calls == 0);
+    assert(std::strcmp(reinterpret_cast<const char*>(out.buffer), "Car/Wheel") == 0);
+
+    // Lazy creation uses kModelResourceName.
+    model_env.slot = nullptr;
+    normalize_model_resource_name(out, "Car\\Wheel", make_norm_hooks(model_env));
+    assert(model_env.alloc_calls == 1 && model_env.manager_name == kModelResourceName);
+    assert(std::strcmp(reinterpret_cast<const char*>(out.buffer), "car\\wheel") == 0);
+
+    // 3. construct_model_resource_name_handle (0x418460) &
+    //    construct_animation_resource_name_handle (0x418790).
+    struct HandleEnv {
+        ResourceManagerSingleton singleton{};
+        std::int16_t handle_to_slot[4]{1, 0, -1, -1};
+        PoolRecord records[2]{{10, 2u}, {20, 5u}};
+        std::string last_find;
+        std::string last_insert;
+        std::int32_t find_result = -1;
+        std::int32_t insert_result = 1;
+        int find_calls = 0;
+        int insert_calls = 0;
+        int delete_calls = 0;
+        void* deleted_ptr = nullptr;
+        char heap_buf[32]{};
+        bool use_heap = false;
+        bool throw_on_find = false;
+    } henv{};
+    henv.singleton.pool.handle_to_slot = {henv.handle_to_slot, henv.handle_to_slot + 4,
+                                          henv.handle_to_slot + 4};
+    henv.singleton.pool.records = {henv.records, henv.records + 2, henv.records + 2};
+
+    ResourceNameHandleConstructHooks hhooks{
+        [](InlineNarrowText& dst, const char* src, void* user_data) -> InlineNarrowText* {
+            auto* e = static_cast<HandleEnv*>(user_data);
+            if (e->use_heap) {
+                std::size_t n = std::strlen(src);
+                std::memcpy(e->heap_buf, src, n + 1u);
+                char* ptr = e->heap_buf;
+                std::memcpy(dst.buffer, &ptr, sizeof(ptr));
+                dst.length = static_cast<std::uint32_t>(n);
+                dst.capacity = 31u;
+            } else {
+                std::size_t n = std::strlen(src);
+                std::memcpy(dst.buffer, src, n + 1u);
+                dst.length = static_cast<std::uint32_t>(n);
+                dst.capacity = 15u;
+            }
+            return &dst;
+        },
+        [](const char* name, void* user_data) -> std::int32_t {
+            auto* e = static_cast<HandleEnv*>(user_data);
+            ++e->find_calls;
+            e->last_find = name;
+            if (e->throw_on_find) {
+                throw 42;
+            }
+            return e->find_result;
+        },
+        [](const char* name, void* user_data) -> std::int32_t {
+            auto* e = static_cast<HandleEnv*>(user_data);
+            ++e->insert_calls;
+            e->last_insert = name;
+            return e->insert_result;
+        },
+        [](void* user_data) -> ResourceManagerSingleton* {
+            return &static_cast<HandleEnv*>(user_data)->singleton;
+        },
+        [](void* block, void* user_data) {
+            auto* e = static_cast<HandleEnv*>(user_data);
+            ++e->delete_calls;
+            e->deleted_ptr = block;
+        },
+        {},
+        &henv,
+    };
+
+    // Null & empty inputs set handle = -1 without invoking hooks.
+    std::int32_t h = 99;
+    assert(construct_model_resource_name_handle(h, nullptr, hhooks) == &h && h == -1);
+    assert(construct_animation_resource_name_handle(h, "", hhooks) == &h && h == -1);
+    assert(henv.find_calls == 0 && henv.insert_calls == 0 && henv.delete_calls == 0);
+
+    // Existing handle hit skips insert and increments dense slot 1 refcount (5 -> 6).
+    henv.find_result = 0;
+    assert(construct_model_resource_name_handle(h, "car.mdl", hhooks) == &h && h == 0);
+    assert(henv.find_calls == 1 && henv.insert_calls == 0 && henv.delete_calls == 0);
+    assert(henv.last_find == "car.mdl" && henv.records[1].references == 6u);
+
+    // Miss triggers insert, increments dense slot 0 refcount (2 -> 3), frees heap buffer.
+    henv.find_result = -1;
+    henv.insert_result = 1;
+    henv.use_heap = true;
+    assert(construct_animation_resource_name_handle(h, "very_long_animation_clip", hhooks) == &h);
+    assert(h == 1 && henv.find_calls == 2 && henv.insert_calls == 1);
+    assert(henv.last_insert == "very_long_animation_clip");
+    assert(henv.records[0].references == 3u);
+    assert(henv.delete_calls == 1 && henv.deleted_ptr == henv.heap_buf);
+
+    // Exception unwind frees heap buffer.
+    henv.throw_on_find = true;
+    bool caught = false;
+    try {
+        construct_model_resource_name_handle(h, "throw_model_name_long_string", hhooks);
+    } catch (int code) {
+        caught = (code == 42);
+    }
+    assert(caught && henv.delete_calls == 2 && henv.deleted_ptr == henv.heap_buf);
+}
+
+void test_resize_pool_record_vector() {
+    struct ResizeEnv {
+        PoolRecord storage[8]{};
+        std::vector<std::int32_t> released;
+        std::vector<std::uint32_t> spare_requests;
+        std::vector<void*> deleted;
+        bool throw_on_fill = false;
+    } env{};
+    for (int i = 0; i < 8; ++i) {
+        env.storage[i] = PoolRecord{100 + i, static_cast<std::uint32_t>(i + 1)};
+    }
+    PoolRecordVector vec{env.storage, env.storage + 4, env.storage + 8};
+    PoolRecordVectorResizeHooks hooks{
+        [](PoolRecord& rec, void* user_data) {
+            auto* e = static_cast<ResizeEnv*>(user_data);
+            e->released.push_back(rec.name_offset);
+            rec.name_offset = 0;
+        },
+        [](PoolRecordVector&, std::uint32_t count, void* user_data) {
+            static_cast<ResizeEnv*>(user_data)->spare_requests.push_back(count);
+        },
+        [](PoolRecord* first, std::uint32_t count, void* user_data) {
+            auto* e = static_cast<ResizeEnv*>(user_data);
+            if (e->throw_on_fill) {
+                throw 99;
+            }
+            for (std::uint32_t i = 0u; i < count; ++i) {
+                first[i] = PoolRecord{0, 0u};
+            }
+        },
+        [](void* block, void* user_data) {
+            static_cast<ResizeEnv*>(user_data)->deleted.push_back(block);
+        },
+        &env,
+    };
+
+    // Equal size: no-op.
+    resize_pool_record_vector(vec, 4u, hooks);
+    assert(vec.end == env.storage + 4 && env.released.empty() && env.spare_requests.empty());
+
+    // Shrink 4 -> 2 releases indices 2 and 3 in forward order.
+    resize_pool_record_vector(vec, 2u, hooks);
+    assert(vec.end == env.storage + 2);
+    assert(env.released.size() == 2 && env.released[0] == 102 && env.released[1] == 103);
+
+    // Grow 2 -> 5 requests 3 spare, zero-fills [2..5), advances end to 5.
+    resize_pool_record_vector(vec, 5u, hooks);
+    assert(vec.end == env.storage + 5);
+    assert(env.spare_requests.size() == 1 && env.spare_requests[0] == 3u);
+    assert(env.storage[2].name_offset == 0 && env.storage[2].references == 0u);
+    assert(env.storage[4].name_offset == 0 && env.storage[4].references == 0u);
+
+    // Exception during fill unwinds via dispose_record_vector (0x4178f0) and rethrows.
+    env.released.clear();
+    env.throw_on_fill = true;
+    bool caught = false;
+    try {
+        resize_pool_record_vector(vec, 7u, hooks);
+    } catch (int code) {
+        caught = (code == 99);
+    }
+    assert(caught);
+    assert(env.released.size() == 5 && env.released[0] == 100 && env.released[1] == 101);
+    assert(env.deleted.size() == 1 && env.deleted[0] == env.storage);
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+}
+
+void test_resource_object_auxiliary_and_record_lifecycle() {
+    // 1. construct_resource_object (0x423b70) with construct_virtual_base = 1.
+    ResourceObject obj{};
+    obj.base.field_04 = 0xccccccccu;
+    obj.base.field_08 = 0xccccccccu;
+    obj.base.field_10 = 0xccccccccu;
+    obj.base.active = 0xccu;
+    obj.field_18 = 0xccccccccu;
+    obj.field_1c = 0xccccccccu;
+    obj.field_20 = 0xccccccccu;
+    obj.field_24 = 0x12345678;
+    obj.field_58 = 0xccccccccu;
+    obj.field_5c = 0xccccccccu;
+    obj.scale = Vec3{9.0f, 8.0f, 7.0f};
+    obj.field_6c = 0xccccccccu;
+    obj.field_70 = 0xccccccccu;
+    obj.field_74 = 0xccccccccu;
+    obj.field_78 = 0xccccccccu;
+    obj.field_7c = 9.0f;
+    obj.field_80 = 0x12345678;
+    obj.field_84 = 0xccccccccu;
+    obj.byte_88 = 0x11u;
+    obj.flags_89 = 0x82u; // bit 7 preserved, bit 1 cleared, 0x3d set -> 0xbd
+    obj.virtual_base.vtable_address = 0xccccccccu;
+    obj.virtual_base.ref_count = 0xccccccccu;
+    std::uint32_t bitmap_words[4]{};
+    const std::uint32_t base_addr =
+        static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&obj.base));
+    ResourceBitmap bitmap{base_addr - 64u, bitmap_words, 128u};
+    int matrix_hook_calls = 0;
+    ResourceObjectConstructHooks ohooks{
+        nullptr,
+        [](Matrix3x4& m, void* user_data) -> Matrix3x4* {
+            ++(*static_cast<int*>(user_data));
+            m.values[0] = 99.0f; // Must be overwritten by explicit post-call identity stores.
+            return &m;
+        },
+        bitmap,
+        &matrix_hook_calls,
+    };
+
+    assert(construct_resource_object(obj, 1u, ohooks) == &obj);
+    assert(matrix_hook_calls == 1);
+    assert(obj.vbtable_va == kResourceObjectVbtableVa);
+    assert(obj.virtual_base.vtable_address == kResourceObjectVirtualVtable);
+    assert(obj.virtual_base.ref_count == 0u);
+    assert(obj.base.field_04 == 1u && obj.base.field_08 == 0x12u && obj.base.active == 1u);
+    assert(obj.base.next == nullptr && obj.base.field_10 == 0u);
+    assert(obj.field_18 == 0u && obj.field_1c == 0u && obj.field_20 == 0u && obj.field_24 == -1);
+    assert(obj.matrix.values[0] == 1.0f && obj.matrix.values[1] == 0.0f &&
+           obj.matrix.values[4] == 1.0f && obj.matrix.values[8] == 1.0f &&
+           obj.matrix.values[11] == 0.0f);
+    assert(obj.scale.x == 1.0f && obj.scale.y == 1.0f && obj.scale.z == 1.0f);
+    assert(obj.field_58 == 0u && obj.field_5c == 0u && obj.field_6c == 0u && obj.field_70 == 0u);
+    assert(obj.field_74 == 0u && obj.field_78 == 0u && obj.field_7c == 1.0f);
+    assert(obj.field_80 == -1 && obj.field_84 == 0u);
+    assert(obj.byte_88 == 0xffu && obj.flags_89 == 0xbdu);
+    assert((bitmap_words[0] & (3u << 4)) == (3u << 4)); // even+odd bits for offset 64 -> bit 4,5
+
+    // construct_virtual_base = 0 preserves caller's derived virtual base ref_count & vbtable.
+    struct DerivedResourceObject {
+        ResourceObject inner{};
+        VirtualRefBase derived_base{0x11111111u, 7u};
+    } derived{};
+    const std::ptrdiff_t derived_vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(DerivedResourceObject, derived_base) -
+                                    offsetof(DerivedResourceObject, inner)),
+    };
+    derived.inner.base.vbtable = derived_vbtable;
+    derived.inner.vbtable_va = 0xdeadbeefu;
+    derived.inner.flags_89 = 0x40u;
+    assert(construct_resource_object(derived.inner, 0u) == &derived.inner);
+    assert(derived.inner.vbtable_va == 0xdeadbeefu);
+    assert(derived.inner.base.vbtable == derived_vbtable);
+    assert(derived.derived_base.vtable_address == kResourceObjectVirtualVtable);
+    assert(derived.derived_base.ref_count == 7u);
+    assert(derived.inner.flags_89 == 0x7du);
+
+    // 2. construct_resource_auxiliary (0x43f0e0).
+    ResourceAuxiliary aux{};
+    aux.field_04 = 0xddddddddu;
+    aux.field_08 = 0xddddddddu;
+    aux.field_0c = 0xddddddddu;
+    aux.field_10 = 0xddddddddu;
+    aux.byte_14 = 0xddu;
+    aux.virtual_base.vtable_address = 0xddddddddu;
+    aux.virtual_base.ref_count = 0xddddddddu;
+    assert(construct_resource_auxiliary(aux, 1u) == &aux);
+    assert(aux.vbtable_va == kResourceAuxiliaryVbtableVa);
+    assert(aux.virtual_base.vtable_address == kResourceAuxiliaryVirtualVtable);
+    assert(aux.virtual_base.ref_count == 0u);
+    assert(aux.field_04 == 0u && aux.field_08 == 0u && aux.field_0c == 0u &&
+           aux.field_10 == 0u && aux.byte_14 == 0u);
+
+    // 3. initialize_resource_record (0x442690).
+    ResourceRecord rec{};
+    rec.field_04 = 0xeeeeeeeeu;
+    rec.field_08 = 0x11111111;
+    rec.field_0c = 0xeeeeeeeeu;
+    rec.field_10 = 0xeeeeeeeeu;
+    rec.field_14 = 0xeeeeeeeeu;
+    rec.field_18 = 0xeeeeeeeeu;
+    rec.field_1c = 0xeeeeeeeeu;
+    rec.field_20 = 0xeeeeeeeeu;
+    rec.field_24 = 0xeeeeeeeeu;
+    rec.field_28 = 0xeeeeu;
+    rec.field_2a = 0xeeu;
+    rec.virtual_base.vtable_address = 0xeeeeeeeeu;
+    rec.virtual_base.ref_count = 0xeeeeeeeeu;
+    assert(initialize_resource_record(rec, 1u) == &rec);
+    assert(rec.vbtable_va == kResourceRecordVbtableVa);
+    assert(rec.virtual_base.vtable_address == kResourceRecordVirtualVtable);
+    assert(rec.virtual_base.ref_count == 0u);
+    assert(rec.field_04 == 0u && rec.field_08 == -1 && rec.field_0c == 0u &&
+           rec.field_10 == 0u && rec.field_14 == 0u && rec.field_18 == 0u &&
+           rec.field_1c == 0u && rec.field_20 == 0u && rec.field_24 == 0u &&
+           rec.field_28 == 0u && rec.field_2a == 0u);
+
+    // 4. create_resource_record (0x4427e0).
+    struct CreateEnv {
+        ResourceRecord allocated{};
+        std::uint32_t last_size = 0u;
+        std::uint32_t last_align = 0u;
+        bool fail_alloc = false;
+    } cenv{};
+    SlotRefObject* backing[4]{};
+    ResourceRecordOwner owner{};
+    owner.records = {backing, backing, backing + 4};
+    ResourceRecordCreateHooks chooks{
+        [](std::uint32_t size, std::uint32_t align, void* user_data) -> ResourceRecord* {
+            auto* e = static_cast<CreateEnv*>(user_data);
+            e->last_size = size;
+            e->last_align = align;
+            return e->fail_alloc ? nullptr : &e->allocated;
+        },
+        nullptr,
+        nullptr,
+        {},
+        &cenv,
+    };
+
+    SlotRefObject* out_slot = nullptr;
+    assert(create_resource_record(owner, &out_slot, chooks) == &out_slot);
+    assert(cenv.last_size == kResourceRecordBytes && cenv.last_align == kResourceRecordBytes);
+    assert(out_slot == &cenv.allocated.slot);
+    assert(cenv.allocated.virtual_base.vtable_address == kResourceRecordVirtualVtable);
+    assert(cenv.allocated.field_08 == -1);
+    assert(cenv.allocated.virtual_base.ref_count == 2u); // 1 for out_slot + 1 for owner.records
+    assert(owner.records.end == backing + 1 && backing[0] == &cenv.allocated.slot);
+
+    // Allocation failure writes nullptr and still appends nullptr to owner.records.
+    cenv.fail_alloc = true;
+    assert(create_resource_record(owner, &out_slot, chooks) == &out_slot);
+    assert(out_slot == nullptr);
+    assert(owner.records.end == backing + 2 && backing[1] == nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1969,6 +2490,10 @@ int main() {
     test_record20_cluster();
     test_owner_slot214_assign();
     test_node_chain_and_reference_slot_ops();
+    test_manager_construct_and_texture_singleton();
+    test_instance_and_model_name_ops_and_handles();
+    test_resize_pool_record_vector();
+    test_resource_object_auxiliary_and_record_lifecycle();
     std::printf("PASS: test-resource\n");
     return 0;
 }

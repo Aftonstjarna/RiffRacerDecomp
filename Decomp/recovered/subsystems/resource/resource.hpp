@@ -32,7 +32,21 @@ inline constexpr std::uint32_t kWorkerFlagExternalNotify = 0x00001000u;
 inline constexpr std::size_t kPoolArenaSize = 0x20000u;
 inline constexpr std::uint32_t kPoolArenaInitialHeader0 = 0x80000001u;
 inline constexpr std::uint32_t kPoolArenaInitialHeader8 = 0x4000bfffu;
+inline constexpr const char* kInstanceResourceName = "elInstance";
+inline constexpr const char* kTextureResourceName = "elTextureResource";
 inline constexpr const char* kAnimationResourceName = "elAnimationResource";
+inline constexpr const char* kModelResourceName = "elModelResource";
+inline constexpr std::uint32_t kInstanceResourceMetadataVa = 0x00baac48u;
+inline constexpr std::uint32_t kTextureResourceMetadataVa = 0x00baac54u;
+inline constexpr std::uint32_t kAnimationResourceMetadataVa = 0x00baac7cu;
+inline constexpr std::uint32_t kModelResourceMetadataVa = 0x00baac9cu;
+inline constexpr std::uint32_t kResourceObjectVbtableVa = 0x00999f48u;
+inline constexpr std::uint32_t kResourceObjectVirtualVtable = 0x00999f54u;
+inline constexpr std::uint32_t kResourceAuxiliaryVbtableVa = 0x009f9b8cu;
+inline constexpr std::uint32_t kResourceAuxiliaryVirtualVtable = 0x00ba4fd0u;
+inline constexpr std::uint32_t kResourceRecordVbtableVa = 0x009f9c00u;
+inline constexpr std::uint32_t kResourceRecordVirtualVtable = 0x009f9c0cu;
+inline constexpr std::uint32_t kResourceRecordBytes = 0x34u;
 
 struct PoolRecord {
     std::int32_t name_offset = 0;
@@ -729,5 +743,242 @@ SlotRefObject** assign_reference_slot_range(SlotRefObject* const* first,
 void copy_retain_pointer_slot_range(RefCountedResource* const* begin,
                                     RefCountedResource* const* end,
                                     RefCountedResource** destination);
+
+struct ResourceManagerConstructHooks {
+    AssignNarrowRangeFn assign_range = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Initializes a ResourceManager by clearing all four vector headers and
+/// counters, resetting InlineNarrowText name to empty inline storage, and
+/// assigning the NUL-terminated name string (original VA 0x417810).
+ResourceManager* construct_resource_manager(ResourceManager& manager,
+                                            const char* name,
+                                            const ResourceManagerConstructHooks& hooks = {});
+
+struct ResourceManagerSingletonHooks {
+    ResourceManagerSingleton** singleton_slot = nullptr;
+    AllocateSingletonFn allocate_singleton = nullptr;
+    ConstructResourceManagerFn construct_manager = nullptr;
+    AssignNarrowRangeFn assign_range = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Lazily allocates and constructs the elTextureResource singleton
+/// (original global 0xc0d3f0, metadata 0xbaac54 / "elTextureResource") with
+/// leading/trailing {0, 1, '\\'} flags and returns the cached pointer
+/// (original VA 0x417540).
+ResourceManagerSingleton* get_texture_resource_manager(
+    const ResourceManagerSingletonHooks& hooks);
+
+/// Lazily initializes the 0x20000-byte pooled string arena if null, allocates
+/// a temporary pooled name for instance resources, inserts into manager
+/// (singleton 0xc0d3f8 / "elInstance"), and releases the temporary slot
+/// (original VA 0x41a050).
+std::int32_t insert_instance_resource_name(const char* name,
+                                           const ResourceNamePoolInsertHooks& hooks);
+
+/// Initializes output as an empty InlineNarrowText, assigns input, lazily
+/// creates the elInstance singleton (0xc0d3f8 / 0xbaac48) on non-empty input,
+/// and normalizes ASCII uppercase and backslashes according to manager flags
+/// (original VA 0x41a110).
+InlineNarrowText* normalize_instance_resource_name(
+    InlineNarrowText& output,
+    const char* input,
+    const ResourceNameNormalizeHooks& hooks = {});
+
+/// Initializes output as an empty InlineNarrowText, assigns input, lazily
+/// creates the elModelResource singleton (0xc0d3e0 / 0xbaac9c) on non-empty
+/// input, and normalizes ASCII uppercase and backslashes according to manager
+/// flags (original VA 0x41a850).
+InlineNarrowText* normalize_model_resource_name(
+    InlineNarrowText& output,
+    const char* input,
+    const ResourceNameNormalizeHooks& hooks = {});
+
+using NormalizeResourceNameFn = InlineNarrowText* (*)(InlineNarrowText& output,
+                                                      const char* input,
+                                                      void* user_data);
+using FindResourceNameFn = std::int32_t (*)(const char* name, void* user_data);
+using InsertResourceNameFn = std::int32_t (*)(const char* name, void* user_data);
+
+struct ResourceNameHandleConstructHooks {
+    NormalizeResourceNameFn normalize = nullptr;
+    FindResourceNameFn find = nullptr;
+    InsertResourceNameFn insert = nullptr;
+    GetResourceSingletonFn get_singleton = nullptr;
+    DeleteStorageFn delete_string_buffer = nullptr;
+    ResourceNameNormalizeHooks normalize_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Constructs a model resource name handle (original VA 0x418460): initializes
+/// handle_out to -1, returns early on null or empty name, normalizes via
+/// 0x41a850, looks up via 0x41a600 or inserts via 0x41a790, retains the mapped
+/// PoolRecord reference count on singleton 0x417420, frees any heap string
+/// buffer when capacity >= 16, and returns &handle_out.
+std::int32_t* construct_model_resource_name_handle(
+    std::int32_t& handle_out,
+    const char* name,
+    const ResourceNameHandleConstructHooks& hooks);
+
+/// Constructs an animation resource name handle (original VA 0x418790):
+/// initializes handle_out to -1, returns early on null or empty name,
+/// normalizes via 0x41abf0, looks up via 0x41a9a0 or inserts via 0x41ab30,
+/// retains the mapped PoolRecord reference count on singleton 0x4174b0, frees
+/// any heap string buffer when capacity >= 16, and returns &handle_out.
+std::int32_t* construct_animation_resource_name_handle(
+    std::int32_t& handle_out,
+    const char* name,
+    const ResourceNameHandleConstructHooks& hooks);
+
+using EnsurePoolRecordSpareFn = void (*)(PoolRecordVector& vec,
+                                         std::uint32_t count,
+                                         void* user_data);
+using FillPoolRecordsFn = void (*)(PoolRecord* first,
+                                   std::uint32_t count,
+                                   void* user_data);
+
+struct PoolRecordVectorResizeHooks {
+    ReleaseSlotFn release_slot = nullptr;
+    EnsurePoolRecordSpareFn ensure_spare = nullptr;
+    FillPoolRecordsFn fill_initialize = nullptr;
+    DeleteStorageFn delete_storage = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Resizes an 8-byte PoolRecordVector to new_size (original VA 0x41c3a0):
+/// shrinks by releasing tail elements (0x426be0), returns on equal size, or
+/// grows by reserving spare capacity (0x41c4e0), default-initializing new
+/// records (0x41c6d0), and updating end with dispose_record_vector (0x4178f0)
+/// unwind cleanup on post-reserve failure.
+void resize_pool_record_vector(PoolRecordVector& vec,
+                               std::uint32_t new_size,
+                               const PoolRecordVectorResizeHooks& hooks = {});
+
+struct ResourceObject {
+    ResourceBase base{};              // +0x00
+    std::uint32_t field_18 = 0;       // +0x18 in 32-bit layout
+    std::uint32_t field_1c = 0;       // +0x1c in 32-bit layout
+    std::uint32_t field_20 = 0;       // +0x20 in 32-bit layout
+    std::int32_t field_24 = 0;        // +0x24 in 32-bit layout
+    Matrix3x4 matrix{};               // +0x28..+0x57 in 32-bit layout
+    std::uint32_t field_58 = 0;       // +0x58 in 32-bit layout
+    std::uint32_t field_5c = 0;       // +0x5c in 32-bit layout
+    Vec3 scale{};                     // +0x60..+0x68 in 32-bit layout
+    std::uint32_t field_6c = 0;       // +0x6c in 32-bit layout
+    std::uint32_t field_70 = 0;       // +0x70 in 32-bit layout
+    std::uint32_t field_74 = 0;       // +0x74 in 32-bit layout
+    std::uint32_t field_78 = 0;       // +0x78 in 32-bit layout
+    float field_7c = 0.0f;            // +0x7c in 32-bit layout
+    std::int32_t field_80 = 0;        // +0x80 in 32-bit layout
+    std::uint32_t field_84 = 0;       // +0x84 in 32-bit layout
+    std::uint8_t byte_88 = 0;         // +0x88 in 32-bit layout
+    std::uint8_t flags_89 = 0;        // +0x89 in 32-bit layout
+    VirtualRefBase virtual_base{};    // +0x8c..+0x93 in 32-bit layout
+    std::uint32_t vbtable_va = 0;     // Recorded original vbtable VA (0x00999f48)
+};
+static_assert(offsetof(ResourceObject, base) == 0,
+              "ResourceObject base must be at offset 0");
+
+using ConstructResourceBaseFn = ResourceBase* (*)(ResourceBase& object,
+                                                  std::uint32_t unused,
+                                                  void* user_data);
+using ConstructMatrix3x4Fn = Matrix3x4* (*)(Matrix3x4& matrix, void* user_data);
+
+struct ResourceObjectConstructHooks {
+    ConstructResourceBaseFn construct_base = nullptr;
+    ConstructMatrix3x4Fn construct_matrix = nullptr;
+    ResourceBitmap bitmap{};
+    void* user_data = nullptr;
+};
+
+/// Constructs a ResourceObject (original VA 0x423b70): optionally installs the
+/// virtual-base table (0x00999f48) and secondary base (0x00ba20bc, ref_count 0),
+/// runs construct_resource_base (0x453430), sets virtual-base vtable to
+/// 0x00999f54, runs matrix3 identity construct (0x422650), updates flags_89 via
+/// (flags_89 & 0xfd) | 0x3d, initializes scale/defaults/identity matrix, sets
+/// base.field_04 = 1 and base.field_08 = 0x12, and returns &object.
+ResourceObject* construct_resource_object(ResourceObject& object,
+                                          std::uint32_t construct_virtual_base = 1u,
+                                          const ResourceObjectConstructHooks& hooks = {});
+
+struct ResourceAuxiliary {
+    const std::ptrdiff_t* vbtable = nullptr; // +0x00
+    std::uint32_t field_04 = 0;              // +0x04 in 32-bit layout
+    std::uint32_t field_08 = 0;              // +0x08 in 32-bit layout
+    std::uint32_t field_0c = 0;              // +0x0c in 32-bit layout
+    std::uint32_t field_10 = 0;              // +0x10 in 32-bit layout
+    std::uint8_t byte_14 = 0;                // +0x14 in 32-bit layout
+    VirtualRefBase virtual_base{};           // +0x18..+0x1f in 32-bit layout
+    std::uint32_t vbtable_va = 0;            // Recorded original vbtable VA (0x009f9b8c)
+};
+static_assert(offsetof(ResourceAuxiliary, vbtable) == 0,
+              "ResourceAuxiliary vbtable must be at offset 0");
+
+/// Constructs a ResourceAuxiliary (original VA 0x43f0e0): installs vbtable
+/// (0x009f9b8c), initializes virtual_base with vtable 0x00ba4fd0 and
+/// ref_count 0, clears fields +0x04..+0x14, and returns &object.
+ResourceAuxiliary* construct_resource_auxiliary(ResourceAuxiliary& object,
+                                                std::uint32_t unused = 0u);
+
+struct ResourceRecord {
+    SlotRefObject slot{};          // +0x00 (vbtable[1] -> virtual_base)
+    std::uint32_t field_04 = 0;    // +0x04 in 32-bit layout
+    std::int32_t field_08 = 0;     // +0x08 in 32-bit layout
+    std::uint32_t field_0c = 0;    // +0x0c in 32-bit layout
+    std::uint32_t field_10 = 0;    // +0x10 in 32-bit layout
+    std::uint32_t field_14 = 0;    // +0x14 in 32-bit layout
+    std::uint32_t field_18 = 0;    // +0x18 in 32-bit layout
+    std::uint32_t field_1c = 0;    // +0x1c in 32-bit layout
+    std::uint32_t field_20 = 0;    // +0x20 in 32-bit layout
+    std::uint32_t field_24 = 0;    // +0x24 in 32-bit layout
+    std::uint16_t field_28 = 0;    // +0x28 in 32-bit layout
+    std::uint8_t field_2a = 0;     // +0x2a in 32-bit layout
+    VirtualRefBase virtual_base{}; // +0x2c..+0x33 in 32-bit layout
+    std::uint32_t vbtable_va = 0;  // Recorded original vbtable VA (0x009f9c00)
+};
+static_assert(offsetof(ResourceRecord, slot) == 0,
+              "ResourceRecord slot must be at offset 0");
+
+/// Initializes a 0x34-byte ResourceRecord (original VA 0x442690): installs
+/// vbtable (0x009f9c00), initializes virtual_base with vtable 0x009f9c0c and
+/// ref_count 0, sets field_08 = -1, clears remaining fields, and returns &record.
+ResourceRecord* initialize_resource_record(ResourceRecord& record,
+                                           std::uint32_t unused = 0u);
+
+struct ResourceRecordOwner {
+    std::uint8_t unknown_00[0x08]{}; // +0x00..+0x07
+    SlotRefVector records{};         // +0x08
+};
+static_assert(offsetof(ResourceRecordOwner, records) == 0x08,
+              "ResourceRecordOwner records offset mismatch");
+
+using AllocateResourceRecordFn = ResourceRecord* (*)(std::uint32_t size,
+                                                     std::uint32_t align,
+                                                     void* user_data);
+using InitializeResourceRecordFn = ResourceRecord* (*)(ResourceRecord& record,
+                                                       std::uint32_t unused,
+                                                       void* user_data);
+using AppendResourceRecordFn = void (*)(SlotRefVector& vec,
+                                        SlotRefObject* const* source,
+                                        void* user_data);
+
+struct ResourceRecordCreateHooks {
+    AllocateResourceRecordFn allocate = nullptr;
+    InitializeResourceRecordFn initialize = nullptr;
+    AppendResourceRecordFn append_override = nullptr;
+    SlotRefAppendHooks append_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Allocates a 0x34-byte ResourceRecord via hooks.allocate(0x34, 0x34)
+/// (original VA 0x4427e0), initializes it via initialize_resource_record
+/// (0x442690) when non-null, writes *out_slot and retains virtual_base
+/// ref_count when non-null, appends out_slot to owner.records via
+/// append_reference_slot (0x442880), and returns out_slot.
+SlotRefObject** create_resource_record(ResourceRecordOwner& owner,
+                                       SlotRefObject** out_slot,
+                                       const ResourceRecordCreateHooks& hooks = {});
 
 } // namespace rr::recovered::resource
