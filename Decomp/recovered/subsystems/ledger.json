@@ -129,10 +129,19 @@
         "Decomp/native/wide_entry_destroy_elements.S",
         "Decomp/native/wide_entry_move_elements.S",
         "Decomp/native/wide_string_swap.S",
+        "Decomp/native/archive_buffer_refill.S",
+        "Decomp/native/archive_buffered_read.S",
+        "Decomp/native/archive_member_clone.S",
+        "Decomp/native/save_device_create.S",
+        "Decomp/native/save_device_delete.S",
         "Decomp/native/save_device_destruct.S",
-        "Decomp/native/save_device_io.S"
+        "Decomp/native/save_device_exists.S",
+        "Decomp/native/save_device_io.S",
+        "Decomp/native/save_device_open.S",
+        "Decomp/native/save_device_refresh.S",
+        "Decomp/native/save_device_set_name.S"
       ],
-      "notes": "Consolidates VFS record disposal (dispose_record -> release_storage -> inflate_end), construct_directory_record, narrow path slash normalization (normalize_narrow_path_slashes), wide-entry directory record vector lifecycle/rotation/swap (select_directory_record_growth_capacity, swap_16_bytes_u16, swap_wide_string_buffers, destroy_directory_records, move_directory_records, rotate_directory_records, reallocate_directory_record_vector, ensure_directory_record_vector_spare, append_directory_record, insert_directory_record; completes wide-entry-* and save-*), archive index/mount/central-record/member helpers, and SaveDevice ctor/close/size/destruct/dispose/read/write."
+      "notes": "Consolidates VFS record disposal (dispose_record -> release_storage -> inflate_end), construct_directory_record, narrow path slash normalization (normalize_narrow_path_slashes), wide-entry directory record vector lifecycle/rotation/swap (select_directory_record_growth_capacity, swap_16_bytes_u16, swap_wide_string_buffers, destroy_directory_records, move_directory_records, rotate_directory_records, reallocate_directory_record_vector, ensure_directory_record_vector_spare, append_directory_record, insert_directory_record; completes wide-entry-*), archive index/mount/central-record/member/buffered-I/O helpers (including reallocate_archive_member_vector, archive_buffer_refill, and archive_buffered_read; completes all Decomp/native/archive_*.S routines), and full SaveDevice lifecycle/path/file operations (construct, close, size, destruct, dispose, read, write, exists, create, open, delete, set_name, refresh; completes all save-* batches and Decomp/native/save_device_*.S routines)."
     },
     "resource": {
       "status": "integrated",

@@ -61,11 +61,19 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `source-1664`, `source-1686`, `source-1701`, `source-2226` plus
    `Decomp/native/vfs_directory_record_insert.S`,
    `wide_entry_destroy_elements.S`, `wide_entry_move_elements.S`, and
-   `wide_string_swap.S`; completes `wide-entry-*`), 8 archive
-   index/mount/reader helpers (`source-1611`..`source-2222`), and full
-   `SaveDevice` lifecycle (`construct`, `close`, `size`, `destruct`, `dispose`,
-   `read`, `write`; `source-38`, `source-2228`..`source-2230`; completes
-   `save-*`).
+   `wide_string_swap.S`; completes `wide-entry-*`), 11 archive
+   index/mount/reader/member/buffered-I/O helpers (`source-1611`..`source-2222`
+   plus `reallocate_archive_member_vector`, `archive_buffer_refill`, and
+   `archive_buffered_read` from `archive_member_clone.S`,
+   `archive_buffer_refill.S`, and `archive_buffered_read.S`; completes all
+   `Decomp/native/archive_*.S` routines), and full `SaveDevice` lifecycle,
+   path, and file operations (`construct`, `close`, `size`, `destruct`,
+   `dispose`, `read`, `write`, `exists`, `create`, `open`, `delete`,
+   `set_name`, `refresh`; `source-38`, `source-2228`..`source-2230`, plus
+   `save_device_exists.S`, `save_device_create.S`, `save_device_open.S`,
+   `save_device_delete.S`, `save_device_set_name.S`, and
+   `save_device_refresh.S`; completes `save-*` and all
+   `Decomp/native/save_device_*.S` routines).
 4. **`resource/`** (`integrated`): `ResourceInstance` & `ResourceBase`
    lifecycle, `ResourceManager` insertion/name-pool/index/bitmap/record24
    helpers (`source-42`..`source-2238`), `construct_worker_global_record`,

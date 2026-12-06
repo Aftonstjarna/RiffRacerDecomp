@@ -1826,6 +1826,734 @@ void test_directory_record_vector_lifecycle() {
     assert(default_vec.begin == nullptr);
 }
 
+struct ArchiveMemberAllocEnv {
+    std::vector<void*> allocations;
+    std::vector<void*> frees;
+    bool fail_next_alloc = false;
+    int bad_alloc_calls = 0;
+};
+
+void* archive_member_alloc(std::size_t bytes, void* user_data) {
+    auto* const env = static_cast<ArchiveMemberAllocEnv*>(user_data);
+    if (env->fail_next_alloc) {
+        env->fail_next_alloc = false;
+        return nullptr;
+    }
+    void* const ptr = ::operator new(bytes);
+    env->allocations.push_back(ptr);
+    return ptr;
+}
+
+void archive_member_free(void* ptr, void* user_data) {
+    auto* const env = static_cast<ArchiveMemberAllocEnv*>(user_data);
+    env->frees.push_back(ptr);
+    ::operator delete(ptr);
+}
+
+void archive_member_bad_alloc(void* user_data) {
+    ++static_cast<ArchiveMemberAllocEnv*>(user_data)->bad_alloc_calls;
+}
+
+void test_reallocate_archive_member_vector() {
+    ArchiveMemberAllocEnv env{};
+    ArchiveMemberCloneHooks hooks{};
+    hooks.allocate = &archive_member_alloc;
+    hooks.deallocate = &archive_member_free;
+    hooks.on_bad_alloc = &archive_member_bad_alloc;
+    hooks.user_data = &env;
+
+    ArchiveMemberVector vec{};
+
+    // Over-capacity (> 0x1fffffff) triggers bad_alloc and leaves vector unchanged.
+    assert(!reallocate_archive_member_vector(vec, kArchiveMemberMaxCapacity + 1u, hooks));
+    assert(env.bad_alloc_calls == 1);
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+
+    // Failed allocation triggers bad_alloc.
+    env.fail_next_alloc = true;
+    assert(!reallocate_archive_member_vector(vec, 4u, hooks));
+    assert(env.bad_alloc_calls == 2);
+    assert(vec.begin == nullptr);
+
+    // Allocate initial capacity 2, populate elements, then grow to 5.
+    assert(reallocate_archive_member_vector(vec, 2u, hooks));
+    assert(vec.begin != nullptr && vec.end == vec.begin && vec.capacity_end == vec.begin + 2);
+    vec.begin[0] = WordPair8{0x11112222u, 0x33334444u};
+    vec.begin[1] = WordPair8{0x55556666u, 0x77778888u};
+    vec.end = vec.begin + 2;
+
+    WordPair8* const old_begin = vec.begin;
+    assert(reallocate_archive_member_vector(vec, 5u, hooks));
+    assert(vec.begin != old_begin);
+    assert(vec.end == vec.begin + 2);
+    assert(vec.capacity_end == vec.begin + 5);
+    assert(vec.begin[0].low == 0x11112222u && vec.begin[0].high == 0x33334444u);
+    assert(vec.begin[1].low == 0x55556666u && vec.begin[1].high == 0x77778888u);
+    assert(env.frees.size() == 1u && env.frees[0] == old_begin);
+
+    // Zero-capacity reallocation frees old storage and nulls pointers.
+    vec.end = vec.begin;
+    assert(reallocate_archive_member_vector(vec, 0u, hooks));
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+    assert(env.allocations.size() == env.frees.size());
+
+    // Default allocator path.
+    ArchiveMemberVector def_vec{};
+    assert(reallocate_archive_member_vector(def_vec, 3u));
+    def_vec.begin[0] = WordPair8{7u, 9u};
+    def_vec.end = def_vec.begin + 1;
+    assert(reallocate_archive_member_vector(def_vec, 6u));
+    assert(def_vec.end - def_vec.begin == 1);
+    assert(def_vec.begin[0].low == 7u && def_vec.begin[0].high == 9u);
+    def_vec.end = def_vec.begin;
+    assert(reallocate_archive_member_vector(def_vec, 0u));
+    assert(def_vec.begin == nullptr);
+}
+
+struct AsyncArchiveEnv {
+    std::vector<std::uint8_t> backing;
+    std::uint32_t last_error_to_return = 0u;
+    std::uint32_t recorded_error = 0u;
+    int record_error_calls = 0;
+    int wait_calls = 0;
+    int read_calls = 0;
+    int overlapped_calls = 0;
+    std::vector<std::uint32_t> read_handles;
+    std::vector<std::uint64_t> read_offsets;
+    std::vector<std::uint32_t> read_counts;
+    std::uint32_t pending_bytes_to_report = 0u;
+    bool next_overlapped_fails = false;
+    bool direct_read_returns_pending = true;
+    bool direct_read_hard_fails = false;
+    bool prefetch_read_hard_fails = false;
+    std::uint32_t last_direct_transferred = 0u;
+};
+
+std::uint32_t mock_archive_wait(std::uint32_t event_handle,
+                                std::uint32_t timeout_ms,
+                                void* user_data) {
+    auto* const env = static_cast<AsyncArchiveEnv*>(user_data);
+    assert(event_handle == 0x55aa1234u);
+    assert(timeout_ms == kArchiveWaitInfinite);
+    ++env->wait_calls;
+    return 0u;
+}
+
+std::int32_t mock_archive_read_file(std::uint32_t file_handle,
+                                    void* buffer,
+                                    std::uint32_t byte_count,
+                                    std::uint32_t* bytes_read,
+                                    ArchiveOverlapped* overlapped,
+                                    void* user_data) {
+    auto* const env = static_cast<AsyncArchiveEnv*>(user_data);
+    assert(bytes_read == nullptr);
+    assert(overlapped != nullptr);
+    ++env->read_calls;
+    const std::uint64_t off = (static_cast<std::uint64_t>(overlapped->offset_high) << 32u) |
+                              static_cast<std::uint64_t>(overlapped->offset_low);
+    env->read_handles.push_back(file_handle);
+    env->read_offsets.push_back(off);
+    env->read_counts.push_back(byte_count);
+
+    const bool is_prefetch = (file_handle == 0x2002u);
+    if (is_prefetch && env->prefetch_read_hard_fails) {
+        return 0;
+    }
+    if (!is_prefetch && env->direct_read_hard_fails) {
+        return 0;
+    }
+
+    std::uint32_t copied = 0u;
+    if (off < env->backing.size() && buffer != nullptr) {
+        const std::uint64_t avail = env->backing.size() - off;
+        copied = static_cast<std::uint32_t>(avail < byte_count ? avail : byte_count);
+        std::memcpy(buffer, env->backing.data() + off, copied);
+    }
+    if (is_prefetch) {
+        env->pending_bytes_to_report = copied;
+        return 0; // returns ERROR_IO_PENDING via get_last_error
+    }
+    env->last_direct_transferred = copied;
+    return env->direct_read_returns_pending ? 0 : 1;
+}
+
+std::int32_t mock_archive_get_overlapped(std::uint32_t file_handle,
+                                         ArchiveOverlapped* overlapped,
+                                         std::uint32_t* bytes_transferred,
+                                         std::int32_t wait,
+                                         void* user_data) {
+    auto* const env = static_cast<AsyncArchiveEnv*>(user_data);
+    assert(overlapped != nullptr);
+    assert(bytes_transferred != nullptr);
+    assert(wait == 0);
+    ++env->overlapped_calls;
+    if (env->next_overlapped_fails) {
+        env->next_overlapped_fails = false;
+        return 0;
+    }
+    *bytes_transferred = (file_handle == 0x2002u) ? env->pending_bytes_to_report
+                                                  : env->last_direct_transferred;
+    return 1;
+}
+
+std::uint32_t mock_archive_get_last_error(void* user_data) {
+    return static_cast<AsyncArchiveEnv*>(user_data)->last_error_to_return;
+}
+
+void mock_archive_record_last_error(std::uint32_t error_code, void* user_data) {
+    auto* const env = static_cast<AsyncArchiveEnv*>(user_data);
+    env->recorded_error = error_code;
+    ++env->record_error_calls;
+}
+
+void test_archive_buffer_refill() {
+    AsyncArchiveEnv env{};
+    env.backing.resize(32u);
+    for (std::size_t i = 0; i < env.backing.size(); ++i) {
+        env.backing[i] = static_cast<std::uint8_t>(0x40u + i);
+    }
+    env.last_error_to_return = kArchiveErrorIoPending;
+
+    std::uint8_t prefetch_buf[64]{};
+    std::uint8_t dest[64]{};
+    ArchiveState state{};
+    state.file_handle = 0x1001u;
+    state.prefetch_file_handle = 0x2002u;
+    state.overlapped.event_handle = 0x55aa1234u;
+    state.file_size_low = 32u;
+    state.file_size_high = 0u;
+    state.prefetch_buffer = prefetch_buf;
+    state.buffer_capacity = 8;
+
+    ArchiveReader reader{};
+    reader.state = &state;
+
+    std::uint32_t last_error_slot = 0u;
+    ArchiveBufferRefillHooks hooks{};
+    hooks.wait_for_single_object = &mock_archive_wait;
+    hooks.get_overlapped_result = &mock_archive_get_overlapped;
+    hooks.read_file = &mock_archive_read_file;
+    hooks.get_last_error = &mock_archive_get_last_error;
+    hooks.last_error_slot = &last_error_slot;
+    hooks.record_last_error = &mock_archive_record_last_error;
+    hooks.user_data = &env;
+
+    // 1. Direct read at offset 0 (8 bytes), issues async prefetch for offset 8 (8 bytes).
+    const std::int32_t n1 = archive_buffer_refill(&reader, dest, 8, 0u, 0u, hooks);
+    assert(n1 == 8);
+    for (int i = 0; i < 8; ++i) {
+        assert(dest[i] == static_cast<std::uint8_t>(0x40 + i));
+    }
+    assert(state.prefetch_pending == 1u);
+    assert(state.prefetch_offset_low == 8u && state.prefetch_offset_high == 0u);
+    assert(state.prefetch_size == 8u);
+    assert(env.read_calls == 2);
+    assert(env.read_handles[0] == 0x1001u && env.read_handles[1] == 0x2002u);
+
+    // 2. Exact prefetch hit at offset 8 (6 bytes <= 8 prefetched): no direct read!
+    std::memset(dest, 0, sizeof(dest));
+    const int reads_before_hit = env.read_calls;
+    const std::int32_t n2 = archive_buffer_refill(&reader, dest, 6, 8u, 0u, hooks);
+    assert(n2 == 6);
+    for (int i = 0; i < 6; ++i) {
+        assert(dest[i] == static_cast<std::uint8_t>(0x48 + i));
+    }
+    // Only one ReadFile call (the next prefetch at offset 14).
+    assert(env.read_calls == reads_before_hit + 1);
+    assert(env.read_handles.back() == 0x2002u);
+    assert(state.prefetch_pending == 1u && state.prefetch_offset_low == 14u);
+
+    // 3. Partial prefetch hit at offset 14 (request 18 bytes > 8 prefetched) hits EOF (14+18=32).
+    std::memset(dest, 0, sizeof(dest));
+    const std::int32_t n3 = archive_buffer_refill(&reader, dest, 18, 14u, 0u, hooks);
+    assert(n3 == 18);
+    for (int i = 0; i < 18; ++i) {
+        assert(dest[i] == static_cast<std::uint8_t>(0x40 + 14 + i));
+    }
+    // At EOF (next_offset == file_size), no new prefetch is issued.
+    assert(state.prefetch_pending == 0u);
+
+    // 4. Prefetch size cap at 0x20000 (128 KiB) and 64-bit offset carry.
+    state.buffer_capacity = 0x40000;
+    state.file_size_low = 0x1000u;
+    state.file_size_high = 2u;
+    env.direct_read_returns_pending = false;
+    const std::int32_t n4 = archive_buffer_refill(&reader, dest, 32, 0xfffffff0u, 1u, hooks);
+    assert(n4 == 0); // past backing vector, returns 0 transferred
+    assert(state.prefetch_pending == 1u);
+    assert(state.prefetch_offset_low == 0x10u);
+    assert(state.prefetch_offset_high == 2u);
+    assert(state.prefetch_size == static_cast<std::uint32_t>(kArchivePrefetchMaxBytes));
+    assert(state.overlapped.offset_low == 0x10u && state.overlapped.offset_high == 2u);
+
+    // 5. Error paths: pending overlapped failure, direct ReadFile hard error, prefetch hard error.
+    env.next_overlapped_fails = true;
+    env.last_error_to_return = 0x26u; // ERROR_HANDLE_EOF
+    assert(archive_buffer_refill(&reader, dest, 4, 0u, 0u, hooks) == -1);
+    assert(last_error_slot == 0x26u && env.recorded_error == 0x26u);
+    assert(state.prefetch_pending == 0u);
+
+    env.direct_read_hard_fails = true;
+    env.last_error_to_return = 0x17u; // ERROR_CRC
+    assert(archive_buffer_refill(&reader, dest, 4, 0u, 0u, hooks) == -1);
+    assert(last_error_slot == 0x17u && env.recorded_error == 0x17u);
+    env.direct_read_hard_fails = false;
+
+    env.prefetch_read_hard_fails = true;
+    env.last_error_to_return = 0x1du; // ERROR_WRITE_FAULT
+    assert(archive_buffer_refill(&reader, dest, 4, 0u, 0u, hooks) == -1);
+    assert(last_error_slot == 0x1du && env.recorded_error == 0x1du);
+}
+
+struct MockRefillEnv {
+    std::vector<std::uint8_t> data;
+    std::vector<std::uint64_t> requested_offsets;
+    std::vector<std::int32_t> requested_counts;
+    bool fail_next = false;
+};
+
+std::int32_t mock_buffered_refill(ArchiveReader* reader,
+                                  std::uint8_t* destination,
+                                  std::int32_t byte_count,
+                                  std::uint32_t offset_low,
+                                  std::uint32_t offset_high,
+                                  void* user_data) {
+    (void)reader;
+    auto* const env = static_cast<MockRefillEnv*>(user_data);
+    const std::uint64_t off = (static_cast<std::uint64_t>(offset_high) << 32u) |
+                              static_cast<std::uint64_t>(offset_low);
+    env->requested_offsets.push_back(off);
+    env->requested_counts.push_back(byte_count);
+    if (env->fail_next) {
+        env->fail_next = false;
+        return -1;
+    }
+    const std::uint64_t avail = off < env->data.size() ? env->data.size() - off : 0u;
+    const std::int32_t copied =
+        static_cast<std::int32_t>(avail < static_cast<std::uint64_t>(byte_count) ? avail
+                                                                                  : byte_count);
+    if (copied > 0) {
+        std::memcpy(destination, env->data.data() + off, static_cast<std::size_t>(copied));
+    }
+    return copied;
+}
+
+void test_archive_buffered_read() {
+    MockRefillEnv env{};
+    env.data.resize(20u);
+    for (std::size_t i = 0; i < env.data.size(); ++i) {
+        env.data[i] = static_cast<std::uint8_t>(0xa0u + i);
+    }
+
+    std::uint8_t win_buf[8]{};
+    ArchiveState state{};
+    state.window_buffer = win_buf;
+    state.buffer_capacity = 8;
+    state.file_size_low = 20u;
+    state.file_size_high = 0u;
+    state.position_low = 0u;
+    state.position_high = 0u;
+    // Set overly wide window to test capping (win_end - win_start > buffer_capacity).
+    state.window_start_low = 0u;
+    state.window_end_low = 100u;
+    for (int i = 0; i < 8; ++i) {
+        win_buf[i] = env.data[static_cast<std::size_t>(i)];
+    }
+
+    ArchiveReader reader{};
+    reader.state = &state;
+
+    ArchiveBufferedReadHooks hooks{};
+    hooks.refill_override = &mock_buffered_refill;
+    hooks.user_data = &env;
+
+    // 1. Read 5 bytes from active window (also clamps window_end to 8).
+    std::uint8_t out[20]{};
+    const std::int32_t r1 = archive_buffered_read(&reader, out, 5, hooks);
+    assert(r1 == 5);
+    assert(state.window_end_low == 8u);
+    assert(state.position_low == 5u);
+    assert(env.requested_offsets.empty());
+    for (int i = 0; i < 5; ++i) {
+        assert(out[i] == static_cast<std::uint8_t>(0xa0 + i));
+    }
+
+    // 2. Read 7 bytes spanning window end (3 from window + refill aligned to pending prefetch at 6).
+    state.prefetch_pending = 1u;
+    state.prefetch_offset_low = 6u;
+    state.prefetch_offset_high = 0u;
+    state.prefetch_size = 8u;
+    const std::int32_t r2 = archive_buffered_read(&reader, out, 7, hooks);
+    assert(r2 == 4); // final iteration copied 4 bytes (bytes 8..11) after 3 from old window
+    assert(state.position_low == 12u);
+    assert(state.last_read_pos_low == 8u);
+    assert(env.requested_offsets.size() == 1u && env.requested_offsets[0] == 6u);
+    assert(env.requested_counts[0] == 8);
+    for (int i = 0; i < 7; ++i) {
+        assert(out[i] == static_cast<std::uint8_t>(0xa0 + 5 + i));
+    }
+
+    // 3. Read remaining 8 bytes across EOF boundary (12..13 in window, then tail refill 14..19 = 6 bytes).
+    state.prefetch_pending = 0u;
+    const std::int32_t r3 = archive_buffered_read(&reader, out, 8, hooks);
+    assert(r3 == 6);
+    assert(state.position_low == 20u);
+    assert(env.requested_offsets.size() == 2u && env.requested_offsets[1] == 14u);
+    assert(env.requested_counts[1] == 6);
+    for (int i = 0; i < 8; ++i) {
+        assert(out[i] == static_cast<std::uint8_t>(0xa0 + 12 + i));
+    }
+
+    // 4. Refill error returns -1 after recording window_start.
+    state.position_low = 0u;
+    env.fail_next = true;
+    assert(archive_buffered_read(&reader, out, 4, hooks) == -1);
+    assert(state.window_start_low == 0u);
+
+    // 5. End-to-end integration using real archive_buffer_refill (no refill_override).
+    AsyncArchiveEnv async_env{};
+    async_env.backing = env.data;
+    async_env.last_error_to_return = kArchiveErrorIoPending;
+    std::uint8_t pbuf[8]{};
+    ArchiveState live_state{};
+    live_state.file_handle = 0x1001u;
+    live_state.prefetch_file_handle = 0x2002u;
+    live_state.overlapped.event_handle = 0x55aa1234u;
+    live_state.file_size_low = 20u;
+    live_state.window_buffer = win_buf;
+    live_state.prefetch_buffer = pbuf;
+    live_state.buffer_capacity = 8;
+    ArchiveReader live_reader{};
+    live_reader.state = &live_state;
+    ArchiveBufferedReadHooks live_hooks{};
+    live_hooks.refill_hooks.wait_for_single_object = &mock_archive_wait;
+    live_hooks.refill_hooks.get_overlapped_result = &mock_archive_get_overlapped;
+    live_hooks.refill_hooks.read_file = &mock_archive_read_file;
+    live_hooks.refill_hooks.get_last_error = &mock_archive_get_last_error;
+    live_hooks.refill_hooks.user_data = &async_env;
+
+    std::memset(out, 0, sizeof(out));
+    const std::int32_t live_ret = archive_buffered_read(&live_reader, out, 16, live_hooks);
+    assert(live_ret == 8);
+    assert(live_state.position_low == 16u);
+    for (int i = 0; i < 16; ++i) {
+        assert(out[i] == static_cast<std::uint8_t>(0xa0 + i));
+    }
+}
+
+struct SaveFileMockEnv {
+    std::vector<std::u16string> opened_paths;
+    std::vector<std::u16string> opened_modes;
+    std::vector<std::u16string> attr_queries;
+    std::vector<std::u16string> created_dirs;
+    std::vector<std::u16string> deleted_paths;
+    std::vector<std::uint32_t> write_chunks;
+    std::vector<void*> allocs;
+    std::vector<void*> frees;
+    void* open_result = nullptr;
+    std::int32_t close_result = 0;
+    int close_calls = 0;
+    std::uint32_t attr_result = 0x20u;
+    std::u16string missing_dir_prefix;
+    std::int32_t create_dir_result = 1;
+    std::int32_t delete_result = 1;
+    std::uint32_t short_write_after_calls = 0xffffffffu;
+    bool all_written_zero = true;
+};
+
+void* mock_save_alloc(std::size_t bytes, void* user_data) {
+    auto* const env = static_cast<SaveFileMockEnv*>(user_data);
+    void* const p = ::operator new(bytes);
+    env->allocs.push_back(p);
+    return p;
+}
+
+void mock_save_free(void* ptr, void* user_data) {
+    auto* const env = static_cast<SaveFileMockEnv*>(user_data);
+    env->frees.push_back(ptr);
+    ::operator delete(ptr);
+}
+
+void* mock_save_wfopen(const char16_t* path, const char16_t* mode, void* user_data) {
+    auto* const env = static_cast<SaveFileMockEnv*>(user_data);
+    env->opened_paths.emplace_back(path);
+    env->opened_modes.emplace_back(mode);
+    return env->open_result;
+}
+
+std::int32_t mock_save_fclose(void* stream, void* user_data) {
+    auto* const env = static_cast<SaveFileMockEnv*>(user_data);
+    assert(stream == env->open_result);
+    ++env->close_calls;
+    return env->close_result;
+}
+
+std::uint32_t mock_save_fwrite(const void* buffer,
+                               std::uint32_t elem_size,
+                               std::uint32_t elem_count,
+                               void* stream,
+                               void* user_data) {
+    auto* const env = static_cast<SaveFileMockEnv*>(user_data);
+    assert(elem_size == 1u);
+    assert(stream == env->open_result);
+    const auto* const bytes = static_cast<const std::uint8_t*>(buffer);
+    for (std::uint32_t i = 0u; i < elem_count; ++i) {
+        if (bytes[i] != 0u) {
+            env->all_written_zero = false;
+        }
+    }
+    env->write_chunks.push_back(elem_count);
+    if (env->write_chunks.size() > env->short_write_after_calls) {
+        return elem_count > 0u ? (elem_count - 1u) : 0u;
+    }
+    return elem_count;
+}
+
+std::uint32_t mock_save_get_attrs(const char16_t* path, void* user_data) {
+    auto* const env = static_cast<SaveFileMockEnv*>(user_data);
+    const std::u16string p(path);
+    env->attr_queries.push_back(p);
+    if (!env->missing_dir_prefix.empty() && p == env->missing_dir_prefix) {
+        return kSaveDeviceInvalidFileAttributes;
+    }
+    return env->attr_result;
+}
+
+std::int32_t mock_save_create_dir(const char16_t* path,
+                                  void* security_attributes,
+                                  void* user_data) {
+    auto* const env = static_cast<SaveFileMockEnv*>(user_data);
+    assert(security_attributes == nullptr);
+    env->created_dirs.emplace_back(path);
+    return env->create_dir_result;
+}
+
+std::int32_t mock_save_delete_file(const char16_t* path, void* user_data) {
+    auto* const env = static_cast<SaveFileMockEnv*>(user_data);
+    env->deleted_paths.emplace_back(path);
+    return env->delete_result;
+}
+
+void test_save_device_exists_delete_open_create() {
+    SaveFileMockEnv env{};
+    SaveDeviceFileHooks hooks{};
+    hooks.wfopen = &mock_save_wfopen;
+    hooks.fclose = &mock_save_fclose;
+    hooks.fwrite = &mock_save_fwrite;
+    hooks.get_file_attributes = &mock_save_get_attrs;
+    hooks.create_directory = &mock_save_create_dir;
+    hooks.delete_file = &mock_save_delete_file;
+    hooks.allocate_storage = &mock_save_alloc;
+    hooks.delete_storage = &mock_save_free;
+    hooks.user_data = &env;
+
+    int dummy_file = 0;
+    int existing_file = 1;
+    SaveDevice device{};
+    save_device_construct(&device);
+    char16_t base_path_buf[] = u"C:\\Saves\\";
+    device.first = make_heap_wide(base_path_buf, 9u, 15u);
+
+    // 1. save_device_exists: opens with "rb", closes on hit (even when fclose fails), CP-1252 0x80 -> U+20AC.
+    env.open_result = &dummy_file;
+    env.close_result = -1;
+    const char cp1252_name[] = {'s', 'a', 'v', 'e', '_', static_cast<char>(0x80), '.', 'd', 'a', 't', '\0'};
+    assert(save_device_exists(&device, cp1252_name, hooks));
+    assert(env.opened_paths.size() == 1u);
+    assert(env.opened_paths[0] == std::u16string(u"C:\\Saves\\save_") + char16_t(0x20acu) + u".dat");
+    assert(env.opened_modes[0] == u"rb");
+    assert(env.close_calls == 1);
+
+    env.open_result = nullptr;
+    assert(!save_device_exists(&device, "missing.dat", hooks));
+    assert(env.close_calls == 1);
+
+    // 2. save_device_delete: joins path and converts Win32 BOOL.
+    env.delete_result = 1;
+    assert(save_device_delete(&device, "graphics.cfg", hooks));
+    assert(env.deleted_paths.size() == 1u && env.deleted_paths[0] == u"C:\\Saves\\graphics.cfg");
+    env.delete_result = 0;
+    assert(!save_device_delete(&device, "graphics.cfg", hooks));
+
+    // 3. save_device_open: invalid mode returns false immediately without touching device or hooks.
+    device.stream = &existing_file;
+    device.mode = 99u;
+    const std::size_t attrs_before = env.attr_queries.size();
+    assert(!save_device_open(&device, "slot0.sav", 0u, hooks));
+    assert(!save_device_open(&device, "slot0.sav", 4u, hooks));
+    assert(env.attr_queries.size() == attrs_before);
+    assert(device.stream == &existing_file && device.mode == 99u);
+
+    // Missing attributes returns false without touching device->stream or calling wfopen.
+    env.attr_result = kSaveDeviceInvalidFileAttributes;
+    assert(!save_device_open(&device, "slot0.sav", kSaveDeviceModeRead, hooks));
+    assert(device.stream == &existing_file && device.mode == 99u);
+
+    // Attributes present, wfopen fails -> overwrites device->stream with nullptr, keeps device->mode.
+    env.attr_result = 0x20u;
+    env.open_result = nullptr;
+    assert(!save_device_open(&device, "slot0.sav", kSaveDeviceModeRead, hooks));
+    assert(device.stream == nullptr && device.mode == 99u);
+    assert(env.opened_modes.back() == u"rb");
+
+    // Modes 2 and 3 use "r+b", store handle & mode without closing prior handle.
+    device.stream = &existing_file;
+    env.open_result = &dummy_file;
+    assert(save_device_open(&device, "slot0.sav", kSaveDeviceModeUpdate, hooks));
+    assert(device.stream == &dummy_file && device.mode == kSaveDeviceModeUpdate);
+    assert(env.opened_modes.back() == u"r+b");
+    assert(save_device_open(&device, "slot0.sav", kSaveDeviceModeReadWrite, hooks));
+    assert(device.mode == kSaveDeviceModeReadWrite);
+    assert(env.opened_modes.back() == u"r+b");
+
+    // 4. save_device_create: scans index >= 2 for '\\' and '/', creates missing dir, writes 8209 zero bytes.
+    env.attr_queries.clear();
+    env.created_dirs.clear();
+    env.write_chunks.clear();
+    env.missing_dir_prefix = u"C:\\Saves\\sub/";
+    env.create_dir_result = 1;
+    env.open_result = &dummy_file;
+    env.close_result = -1; // original still returns true on fclose error
+    assert(save_device_create(&device, "sub/new.sav", 8209u, hooks));
+    assert(env.attr_queries.size() == 3u);
+    assert(env.attr_queries[0] == u"C:\\");
+    assert(env.attr_queries[1] == u"C:\\Saves\\");
+    assert(env.attr_queries[2] == u"C:\\Saves\\sub/");
+    assert(env.created_dirs.size() == 1u && env.created_dirs[0] == u"C:\\Saves\\sub/");
+    assert(env.opened_modes.back() == u"wb");
+    assert(env.write_chunks.size() == 3u);
+    assert(env.write_chunks[0] == 4096u && env.write_chunks[1] == 4096u && env.write_chunks[2] == 17u);
+    assert(env.all_written_zero);
+
+    // Zero-length create still opens & closes with 0 fwrite calls.
+    env.write_chunks.clear();
+    env.missing_dir_prefix.clear();
+    const int closes_before_zero = env.close_calls;
+    assert(save_device_create(&device, "empty.sav", 0u, hooks));
+    assert(env.write_chunks.empty());
+    assert(env.close_calls == closes_before_zero + 1);
+
+    // CreateDirectoryW failure aborts before wfopen.
+    env.missing_dir_prefix = u"C:\\Saves\\bad\\";
+    env.create_dir_result = 0;
+    const std::size_t opens_before_dir_fail = env.opened_paths.size();
+    assert(!save_device_create(&device, "bad\\file.sav", 16u, hooks));
+    assert(env.opened_paths.size() == opens_before_dir_fail);
+
+    // Short fwrite closes file and returns false.
+    env.missing_dir_prefix.clear();
+    env.write_chunks.clear();
+    env.short_write_after_calls = 1u;
+    const int closes_before_short = env.close_calls;
+    assert(!save_device_create(&device, "short.sav", 5000u, hooks));
+    assert(env.write_chunks.size() == 2u);
+    assert(env.close_calls == closes_before_short + 1);
+
+    // Every temporary heap allocation was freed.
+    assert(env.allocs.size() == env.frees.size());
+}
+
+struct SavePathMockEnv {
+    std::u16string appdata_path = u"C:\\Users\\Test\\AppData\\Roaming";
+    std::u16string runtime_app_name = u"RiffRacer";
+    std::int32_t folder_hr = 0;
+    int folder_calls = 0;
+    int runtime_name_calls = 0;
+    int refresh_override_calls = 0;
+    std::vector<void*> allocs;
+    std::vector<void*> frees;
+};
+
+void* mock_path_alloc(std::size_t bytes, void* user_data) {
+    auto* const env = static_cast<SavePathMockEnv*>(user_data);
+    void* const p = ::operator new(bytes);
+    env->allocs.push_back(p);
+    return p;
+}
+
+void mock_path_free(void* ptr, void* user_data) {
+    auto* const env = static_cast<SavePathMockEnv*>(user_data);
+    env->frees.push_back(ptr);
+    ::operator delete(ptr);
+}
+
+std::int32_t mock_get_folder_path(void* hwnd,
+                                  std::int32_t csidl,
+                                  void* token,
+                                  std::uint32_t flags,
+                                  char16_t* buffer,
+                                  void* user_data) {
+    auto* const env = static_cast<SavePathMockEnv*>(user_data);
+    assert(hwnd == nullptr && csidl == kSaveDeviceAppDataCsidl && token == nullptr && flags == 0u);
+    ++env->folder_calls;
+    if (env->folder_hr >= 0) {
+        std::memcpy(buffer,
+                    env->appdata_path.data(),
+                    (env->appdata_path.size() + 1u) * sizeof(char16_t));
+    }
+    return env->folder_hr;
+}
+
+const char16_t* mock_get_runtime_app_name(void* user_data) {
+    auto* const env = static_cast<SavePathMockEnv*>(user_data);
+    ++env->runtime_name_calls;
+    return env->runtime_app_name.c_str();
+}
+
+void mock_refresh_override(SaveDevice* device, void* user_data) {
+    (void)device;
+    ++static_cast<SavePathMockEnv*>(user_data)->refresh_override_calls;
+}
+
+void test_save_device_refresh_and_set_name() {
+    SavePathMockEnv env{};
+    SaveDevicePathHooks hooks{};
+    hooks.get_folder_path = &mock_get_folder_path;
+    hooks.get_runtime_app_name = &mock_get_runtime_app_name;
+    hooks.allocate_storage = &mock_path_alloc;
+    hooks.delete_storage = &mock_path_free;
+    hooks.user_data = &env;
+
+    SaveDevice device{};
+    save_device_construct(&device);
+
+    // 1. Negative HRESULT leaves device->first untouched.
+    device.first = make_inline_wide(u"keep");
+    env.folder_hr = -1;
+    save_device_refresh(&device, hooks);
+    assert(read_wide(device.first) == u"keep");
+    assert(env.runtime_name_calls == 0);
+
+    // 2. Success with empty device->second uses "Octane\\<runtime_app_name>\\".
+    env.folder_hr = 0;
+    save_device_refresh(&device, hooks);
+    assert(read_wide(device.first) ==
+           u"C:\\Users\\Test\\AppData\\Roaming\\Octane\\RiffRacer\\");
+    assert(env.runtime_name_calls == 1);
+
+    // 3. save_device_set_name assigns device->second and refreshes path without runtime app name.
+    save_device_set_name(&device, "CustomProfileDir", hooks);
+    assert(read_wide(device.second) == u"CustomProfileDir");
+    assert(read_wide(device.first) ==
+           u"C:\\Users\\Test\\AppData\\Roaming\\CustomProfileDir\\");
+    assert(env.runtime_name_calls == 1);
+
+    // 4. Replacing heap-backed device->second frees previous heap buffer and supports refresh_override.
+    const std::size_t frees_before_replace = env.frees.size();
+    hooks.refresh_override = &mock_refresh_override;
+    save_device_set_name(&device, "short", hooks);
+    assert(env.frees.size() == frees_before_replace + 1u);
+    assert(read_wide(device.second) == u"short");
+    assert(env.refresh_override_calls == 1);
+
+    // Clean up heap strings on device via save_device_destruct.
+    SaveDeviceDisposeHooks dispose_hooks{};
+    dispose_hooks.delete_storage = &mock_path_free;
+    dispose_hooks.user_data = &env;
+    save_device_destruct(&device, dispose_hooks);
+    assert(env.allocs.size() == env.frees.size());
+}
+
 } // namespace
 
 int main() {
@@ -1851,6 +2579,11 @@ int main() {
     test_destroy_and_move_directory_records();
     test_rotate_directory_records();
     test_directory_record_vector_lifecycle();
+    test_reallocate_archive_member_vector();
+    test_archive_buffer_refill();
+    test_archive_buffered_read();
+    test_save_device_exists_delete_open_create();
+    test_save_device_refresh_and_set_name();
     std::printf("PASS: test-vfs\n");
     return 0;
 }

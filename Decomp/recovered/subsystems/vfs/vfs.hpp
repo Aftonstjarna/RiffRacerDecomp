@@ -26,6 +26,16 @@ inline constexpr std::uint32_t kWsSaveDeviceSecondaryVtable = 0x009ffe6cu;
 inline constexpr std::uint32_t kElSaveDeviceVtable = 0x009f99d8u;
 inline constexpr std::uint32_t kDirectoryRecordMaxCapacity = 0x09249249u;
 inline constexpr const char* kDirectoryRecordVectorTooLongMessage = "vector<T> too long";
+inline constexpr std::uint32_t kSaveDeviceInvalidFileAttributes = 0xffffffffu;
+inline constexpr std::uint32_t kSaveDeviceCreateChunkSize = 0x1000u;
+inline constexpr std::uint32_t kSaveDeviceModeRead = 1u;
+inline constexpr std::uint32_t kSaveDeviceModeUpdate = 2u;
+inline constexpr std::uint32_t kSaveDeviceModeReadWrite = 3u;
+inline constexpr std::int32_t kSaveDeviceAppDataCsidl = 0x1a;
+inline constexpr std::uint32_t kArchiveErrorIoPending = 0x3e5u;
+inline constexpr std::int32_t kArchivePrefetchMaxBytes = 0x20000;
+inline constexpr std::uint32_t kArchiveMemberMaxCapacity = 0x1fffffffu;
+inline constexpr std::uint32_t kArchiveWaitInfinite = 0xffffffffu;
 
 struct InflateState {
     std::uint8_t reserved_00[0x34]{};
@@ -236,11 +246,39 @@ struct MountedArchiveSearchHooks {
     void* user_data = nullptr;
 };
 
-/// Underlying buffered-stream state tracking 64-bit read position.
+/// Portable Win32 OVERLAPPED subset used by archive_buffer_refill (original VA 0x597e30).
+struct ArchiveOverlapped {
+    std::uint32_t internal = 0;
+    std::uint32_t internal_high = 0;
+    std::uint32_t offset_low = 0;
+    std::uint32_t offset_high = 0;
+    std::uint32_t event_handle = 0;
+};
+
+/// Underlying buffered-stream state tracking 64-bit read position, cache window,
+/// and asynchronous prefetch state (offsets 0x00..0x6b in original ArchiveState).
 struct ArchiveState {
-    std::uint8_t reserved_00[0x30]{};
+    std::uint32_t file_handle = 0;
+    std::uint32_t reserved_04 = 0;
+    std::uint32_t file_size_low = 0;
+    std::uint32_t file_size_high = 0;
+    std::uint32_t last_read_pos_low = 0;
+    std::uint32_t last_read_pos_high = 0;
+    std::uint8_t* window_buffer = nullptr;
+    std::uint32_t window_start_low = 0;
+    std::uint32_t window_start_high = 0;
+    std::uint32_t window_end_low = 0;
+    std::uint32_t window_end_high = 0;
     std::uint32_t position_low = 0;
     std::uint32_t position_high = 0;
+    std::uint8_t* prefetch_buffer = nullptr;
+    std::uint32_t prefetch_file_handle = 0;
+    ArchiveOverlapped overlapped{};
+    std::uint32_t prefetch_offset_low = 0;
+    std::uint32_t prefetch_offset_high = 0;
+    std::uint32_t prefetch_size = 0;
+    std::uint32_t prefetch_pending = 0;
+    std::int32_t buffer_capacity = 0;
 };
 
 /// Selected fields parsed from a 46-byte ZIP central directory record.
@@ -562,5 +600,180 @@ VfsDirectoryRecord** insert_directory_record(VfsDirectoryRecordVector& vector,
                                              const VfsDirectoryRecord* where,
                                              VfsDirectoryRecord& value,
                                              const DirectoryRecordVectorHooks& hooks = {});
+
+/// Contiguous vector header managing 8-byte WordPair8 archive member entries
+/// (original VA 0x48a260, Decomp/native/archive_member_clone.S).
+struct ArchiveMemberVector {
+    WordPair8* begin = nullptr;
+    WordPair8* end = nullptr;
+    WordPair8* capacity_end = nullptr;
+};
+
+using ArchiveMemberAllocateFn = void* (*)(std::size_t bytes, void* user_data);
+using ArchiveMemberBadAllocFn = void (*)(void* user_data);
+using ArchiveMemberCopyRangeFn = WordPair8* (*)(const WordPair8* first,
+                                                const WordPair8* last,
+                                                WordPair8* destination,
+                                                void* user_data);
+
+struct ArchiveMemberCloneHooks {
+    ArchiveMemberAllocateFn allocate = nullptr;
+    FreeStorageFn deallocate = nullptr;
+    ArchiveMemberBadAllocFn on_bad_alloc = nullptr;
+    ArchiveMemberCopyRangeFn copy_range_override = nullptr;
+    void* user_data = nullptr;
+};
+
+using ArchiveWaitFn = std::uint32_t (*)(std::uint32_t event_handle,
+                                        std::uint32_t timeout_ms,
+                                        void* user_data);
+using ArchiveGetOverlappedResultFn = std::int32_t (*)(std::uint32_t file_handle,
+                                                      ArchiveOverlapped* overlapped,
+                                                      std::uint32_t* bytes_transferred,
+                                                      std::int32_t wait,
+                                                      void* user_data);
+using ArchiveReadFileFn = std::int32_t (*)(std::uint32_t file_handle,
+                                           void* buffer,
+                                           std::uint32_t byte_count,
+                                           std::uint32_t* bytes_read,
+                                           ArchiveOverlapped* overlapped,
+                                           void* user_data);
+using ArchiveGetLastErrorFn = std::uint32_t (*)(void* user_data);
+using ArchiveRecordLastErrorFn = void (*)(std::uint32_t error_code, void* user_data);
+
+/// Explicit hooks for archive_buffer_refill (original VA 0x597e30, no global mutable state).
+struct ArchiveBufferRefillHooks {
+    ArchiveWaitFn wait_for_single_object = nullptr;
+    ArchiveGetOverlappedResultFn get_overlapped_result = nullptr;
+    ArchiveReadFileFn read_file = nullptr;
+    ArchiveGetLastErrorFn get_last_error = nullptr;
+    std::uint32_t* last_error_slot = nullptr;
+    ArchiveRecordLastErrorFn record_last_error = nullptr;
+    void* user_data = nullptr;
+};
+
+using ArchiveBufferRefillFn = std::int32_t (*)(ArchiveReader* reader,
+                                               std::uint8_t* destination,
+                                               std::int32_t byte_count,
+                                               std::uint32_t offset_low,
+                                               std::uint32_t offset_high,
+                                               void* user_data);
+
+/// Explicit hooks for archive_buffered_read (original VA 0x597fc0).
+struct ArchiveBufferedReadHooks {
+    ArchiveBufferRefillHooks refill_hooks{};
+    ArchiveBufferRefillFn refill_override = nullptr;
+    void* user_data = nullptr;
+};
+
+using SaveAllocateFn = void* (*)(std::size_t bytes, void* user_data);
+using SaveWideOpenFn = void* (*)(const char16_t* path, const char16_t* mode, void* user_data);
+using SaveGetFileAttributesFn = std::uint32_t (*)(const char16_t* path, void* user_data);
+using SaveCreateDirectoryFn = std::int32_t (*)(const char16_t* path,
+                                               void* security_attributes,
+                                               void* user_data);
+using SaveDeleteFileFn = std::int32_t (*)(const char16_t* path, void* user_data);
+using SaveMakeWideFn = WideStringStorage* (*)(WideStringStorage* dst,
+                                              const char* narrow_text,
+                                              void* user_data);
+
+/// Explicit hooks for SaveDevice file operations (exists/create/open/delete).
+struct SaveDeviceFileHooks {
+    SaveWideOpenFn wfopen = nullptr;
+    SaveCloseFn fclose = nullptr;
+    SaveWriteFn fwrite = nullptr;
+    SaveGetFileAttributesFn get_file_attributes = nullptr;
+    SaveCreateDirectoryFn create_directory = nullptr;
+    SaveDeleteFileFn delete_file = nullptr;
+    SaveAllocateFn allocate_storage = nullptr;
+    FreeStorageFn delete_storage = nullptr;
+    SaveMakeWideFn make_wide_override = nullptr;
+    void* user_data = nullptr;
+};
+
+using SaveGetFolderPathFn = std::int32_t (*)(void* hwnd_owner,
+                                             std::int32_t csidl,
+                                             void* token,
+                                             std::uint32_t flags,
+                                             char16_t* path_buffer,
+                                             void* user_data);
+using SaveGetRuntimeAppNameFn = const char16_t* (*)(void* user_data);
+using SaveDeviceRefreshFn = void (*)(SaveDevice* device, void* user_data);
+
+/// Explicit hooks for SaveDevice path refresh and name assignment.
+struct SaveDevicePathHooks {
+    SaveGetFolderPathFn get_folder_path = nullptr;
+    SaveGetRuntimeAppNameFn get_runtime_app_name = nullptr;
+    SaveAllocateFn allocate_storage = nullptr;
+    FreeStorageFn delete_storage = nullptr;
+    SaveMakeWideFn make_wide_override = nullptr;
+    SaveDeviceRefreshFn refresh_override = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Reallocates an ArchiveMemberVector to capacity 8-byte WordPair8 entries,
+/// copying [begin, end) via archive_member_copy_range_48a350 and freeing old
+/// storage (original VA 0x48a260, RVA 0x8a260, Decomp/native/archive_member_clone.S).
+bool reallocate_archive_member_vector(ArchiveMemberVector& vector,
+                                      std::uint32_t capacity,
+                                      const ArchiveMemberCloneHooks& hooks = {});
+
+/// Refills destination from pending overlapped prefetch and/or synchronous
+/// overlapped ReadFile, then issues the next async prefetch up to 128 KiB
+/// (original VA 0x597e30, RVA 0x197e30, Decomp/native/archive_buffer_refill.S).
+std::int32_t archive_buffer_refill(ArchiveReader* reader,
+                                   std::uint8_t* destination,
+                                   std::int32_t byte_count,
+                                   std::uint32_t offset_low,
+                                   std::uint32_t offset_high,
+                                   const ArchiveBufferRefillHooks& hooks);
+
+/// Reads requested_bytes from an ArchiveReader using its buffered window cache,
+/// refilling via archive_buffer_refill on window misses
+/// (original VA 0x597fc0, RVA 0x197fc0, Decomp/native/archive_buffered_read.S).
+std::int32_t archive_buffered_read(ArchiveReader* reader,
+                                   std::uint8_t* destination,
+                                   std::int32_t requested_bytes,
+                                   const ArchiveBufferedReadHooks& hooks);
+
+/// Tests save file existence by opening with wide "rb" and closing on success
+/// (original VA 0x535810, RVA 0x135810, Decomp/native/save_device_exists.S).
+bool save_device_exists(SaveDevice* device,
+                        const char* filename,
+                        const SaveDeviceFileHooks& hooks);
+
+/// Ensures parent directories from index 2 onward, opens with wide "wb", writes
+/// byte_size zero bytes in <=4096-byte chunks, and closes the stream
+/// (original VA 0x5358f0, RVA 0x1358f0, Decomp/native/save_device_create.S).
+bool save_device_create(SaveDevice* device,
+                        const char* filename,
+                        std::uint32_t byte_size,
+                        const SaveDeviceFileHooks& hooks);
+
+/// Opens an existing save file (mode 1 -> "rb", modes 2/3 -> "r+b") after
+/// verifying GetFileAttributesW != INVALID_FILE_ATTRIBUTES
+/// (original VA 0x535b10, RVA 0x135b10, Decomp/native/save_device_open.S).
+bool save_device_open(SaveDevice* device,
+                      const char* filename,
+                      std::uint32_t open_mode,
+                      const SaveDeviceFileHooks& hooks);
+
+/// Deletes a file under device->first using DeleteFileW
+/// (original VA 0x535cc0, RVA 0x135cc0, Decomp/native/save_device_delete.S).
+bool save_device_delete(SaveDevice* device,
+                        const char* filename,
+                        const SaveDeviceFileHooks& hooks);
+
+/// Refreshes device->first from SHGetFolderPathW(CSIDL_APPDATA) plus
+/// device->second (when non-empty) or "Octane\\<runtime_app_name>", terminated
+/// with '\\' (original VA 0x535ec0, RVA 0x135ec0, Decomp/native/save_device_refresh.S).
+void save_device_refresh(SaveDevice* device, const SaveDevicePathHooks& hooks);
+
+/// Converts narrow_name (CP-1252) into device->second, releasing prior heap
+/// storage when capacity >= 8, then calls save_device_refresh
+/// (original VA 0x535e30, RVA 0x135e30, Decomp/native/save_device_set_name.S).
+void save_device_set_name(SaveDevice* device,
+                          const char* narrow_name,
+                          const SaveDevicePathHooks& hooks);
 
 } // namespace rr::recovered::vfs

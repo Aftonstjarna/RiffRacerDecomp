@@ -74,6 +74,228 @@ std::uint32_t directory_record_growth_from_capacity(std::uint32_t capacity,
     return candidate < requested ? requested : candidate;
 }
 
+char16_t cp1252_to_utf16(std::uint8_t byte) {
+    static constexpr char16_t kCp1252High[32] = {
+        0x20acu, 0x0081u, 0x201au, 0x0192u, 0x201eu, 0x2026u, 0x2020u, 0x2021u,
+        0x02c6u, 0x2030u, 0x0160u, 0x2039u, 0x0152u, 0x008du, 0x017du, 0x008fu,
+        0x0090u, 0x2018u, 0x2019u, 0x201cu, 0x201du, 0x2022u, 0x2013u, 0x2014u,
+        0x02dcu, 0x2122u, 0x0161u, 0x203au, 0x0153u, 0x009du, 0x017eu, 0x0178u,
+    };
+    if (byte >= 0x80u && byte <= 0x9fu) {
+        return kCp1252High[byte - 0x80u];
+    }
+    return static_cast<char16_t>(byte);
+}
+
+const char16_t* wide_cstr(const WideStringStorage& text) {
+    return text.capacity < 8u ? text.storage.inline_chars : text.storage.heap_ptr;
+}
+
+char16_t* wide_data_mut(WideStringStorage& text) {
+    return text.capacity < 8u ? text.storage.inline_chars : text.storage.heap_ptr;
+}
+
+void* wide_alloc_bytes(std::size_t bytes, SaveAllocateFn allocate, void* user_data) {
+    if (allocate != nullptr) {
+        return allocate(bytes, user_data);
+    }
+    return ::operator new(bytes, std::nothrow);
+}
+
+void wide_free_bytes(void* ptr, FreeStorageFn deallocate, void* user_data) {
+    if (ptr == nullptr) {
+        return;
+    }
+    if (deallocate != nullptr) {
+        deallocate(ptr, user_data);
+    } else {
+        ::operator delete(ptr);
+    }
+}
+
+void wide_reset_inline(WideStringStorage& text, FreeStorageFn deallocate, void* user_data) {
+    if (text.capacity >= 8u) {
+        wide_free_bytes(text.storage.heap_ptr, deallocate, user_data);
+    }
+    text.capacity = 7u;
+    text.length = 0u;
+    text.storage.inline_chars[0] = u'\0';
+}
+
+bool wide_assign_units(WideStringStorage& text,
+                       const char16_t* units,
+                       std::uint32_t count,
+                       SaveAllocateFn allocate,
+                       FreeStorageFn deallocate,
+                       void* user_data) {
+    if (count == 0u) {
+        char16_t* const dst = wide_data_mut(text);
+        if (dst != nullptr) {
+            dst[0] = u'\0';
+        }
+        text.length = 0u;
+        return true;
+    }
+
+    if (count <= text.capacity) {
+        char16_t* const dst = wide_data_mut(text);
+        if (units != nullptr) {
+            std::memmove(dst, units, static_cast<std::size_t>(count) * sizeof(char16_t));
+        }
+        dst[count] = u'\0';
+        text.length = count;
+        return true;
+    }
+
+    const std::uint32_t new_capacity = count | 7u;
+    const std::size_t bytes =
+        static_cast<std::size_t>(new_capacity + 1u) * sizeof(char16_t);
+    auto* const buffer = static_cast<char16_t*>(wide_alloc_bytes(bytes, allocate, user_data));
+    if (buffer == nullptr) {
+        return false;
+    }
+    if (units != nullptr) {
+        std::memcpy(buffer, units, static_cast<std::size_t>(count) * sizeof(char16_t));
+    }
+    buffer[count] = u'\0';
+
+    if (text.capacity >= 8u) {
+        wide_free_bytes(text.storage.heap_ptr, deallocate, user_data);
+    }
+    text.storage.heap_ptr = buffer;
+    text.length = count;
+    text.capacity = new_capacity;
+    return true;
+}
+
+bool wide_append_units(WideStringStorage& text,
+                       const char16_t* units,
+                       std::uint32_t count,
+                       SaveAllocateFn allocate,
+                       FreeStorageFn deallocate,
+                       void* user_data) {
+    if (count == 0u || units == nullptr) {
+        return true;
+    }
+
+    const std::uint32_t old_len = text.length;
+    const std::uint32_t new_len = old_len + count;
+    if (new_len <= text.capacity) {
+        char16_t* const dst = wide_data_mut(text);
+        std::memmove(dst + old_len, units, static_cast<std::size_t>(count) * sizeof(char16_t));
+        dst[new_len] = u'\0';
+        text.length = new_len;
+        return true;
+    }
+
+    const std::uint32_t half_growth = text.capacity + (text.capacity >> 1u);
+    const std::uint32_t new_capacity = (half_growth > new_len ? half_growth : new_len) | 7u;
+    const std::size_t bytes =
+        static_cast<std::size_t>(new_capacity + 1u) * sizeof(char16_t);
+    auto* const buffer = static_cast<char16_t*>(wide_alloc_bytes(bytes, allocate, user_data));
+    if (buffer == nullptr) {
+        return false;
+    }
+
+    const char16_t* const old_data = wide_cstr(text);
+    if (old_len > 0u && old_data != nullptr) {
+        std::memcpy(buffer, old_data, static_cast<std::size_t>(old_len) * sizeof(char16_t));
+    }
+    std::memcpy(buffer + old_len, units, static_cast<std::size_t>(count) * sizeof(char16_t));
+    buffer[new_len] = u'\0';
+
+    if (text.capacity >= 8u) {
+        wide_free_bytes(text.storage.heap_ptr, deallocate, user_data);
+    }
+    text.storage.heap_ptr = buffer;
+    text.length = new_len;
+    text.capacity = new_capacity;
+    return true;
+}
+
+bool wide_make_cp1252(WideStringStorage& dst,
+                      const char* narrow_text,
+                      SaveMakeWideFn make_wide_override,
+                      SaveAllocateFn allocate,
+                      void* user_data) {
+    dst.capacity = 7u;
+    dst.length = 0u;
+    dst.storage.inline_chars[0] = u'\0';
+    if (make_wide_override != nullptr) {
+        (void)make_wide_override(&dst, narrow_text, user_data);
+        return true;
+    }
+    if (narrow_text == nullptr) {
+        return true;
+    }
+
+    std::uint32_t length = 0u;
+    while (narrow_text[length] != '\0') {
+        ++length;
+    }
+    if (length == 0u) {
+        return true;
+    }
+
+    if (length < 8u) {
+        for (std::uint32_t i = 0u; i < length; ++i) {
+            dst.storage.inline_chars[i] =
+                cp1252_to_utf16(static_cast<std::uint8_t>(narrow_text[i]));
+        }
+        dst.storage.inline_chars[length] = u'\0';
+        dst.length = length;
+        dst.capacity = 7u;
+        return true;
+    }
+
+    const std::uint32_t new_capacity = length | 7u;
+    const std::size_t bytes =
+        static_cast<std::size_t>(new_capacity + 1u) * sizeof(char16_t);
+    auto* const buffer = static_cast<char16_t*>(wide_alloc_bytes(bytes, allocate, user_data));
+    if (buffer == nullptr) {
+        return false;
+    }
+    for (std::uint32_t i = 0u; i < length; ++i) {
+        buffer[i] = cp1252_to_utf16(static_cast<std::uint8_t>(narrow_text[i]));
+    }
+    buffer[length] = u'\0';
+    dst.storage.heap_ptr = buffer;
+    dst.length = length;
+    dst.capacity = new_capacity;
+    return true;
+}
+
+bool wide_join(WideStringStorage& out,
+               const WideStringStorage& left,
+               const WideStringStorage& right,
+               SaveAllocateFn allocate,
+               FreeStorageFn deallocate,
+               void* user_data) {
+    out.capacity = 7u;
+    out.length = 0u;
+    out.storage.inline_chars[0] = u'\0';
+    if (!wide_assign_units(out, wide_cstr(left), left.length, allocate, deallocate, user_data)) {
+        return false;
+    }
+    return wide_append_units(out, wide_cstr(right), right.length, allocate, deallocate, user_data);
+}
+
+void record_archive_last_error(std::uint32_t error_code, const ArchiveBufferRefillHooks& hooks) {
+    if (hooks.last_error_slot != nullptr) {
+        *hooks.last_error_slot = error_code;
+    }
+    if (hooks.record_last_error != nullptr) {
+        hooks.record_last_error(error_code, hooks.user_data);
+    }
+}
+
+std::int32_t archive_member_count(const WordPair8* first, const WordPair8* last) {
+    const std::uintptr_t diff =
+        reinterpret_cast<std::uintptr_t>(last) - reinterpret_cast<std::uintptr_t>(first);
+    return static_cast<std::int32_t>(static_cast<std::ptrdiff_t>(diff) /
+                                     static_cast<std::ptrdiff_t>(sizeof(WordPair8)));
+}
+
 } // namespace
 
 int inflate_end(ZStream* stream) {
@@ -1031,6 +1253,655 @@ VfsDirectoryRecord** insert_directory_record(VfsDirectoryRecordVector& vector,
         *result = final_pos;
     }
     return result;
+}
+
+// Original VA 0x48a260, RVA 0x8a260, Decomp/native/archive_member_clone.S.
+bool reallocate_archive_member_vector(ArchiveMemberVector& vector,
+                                      std::uint32_t capacity,
+                                      const ArchiveMemberCloneHooks& hooks) {
+    WordPair8* replacement = nullptr;
+    if (capacity != 0u) {
+        if (capacity > kArchiveMemberMaxCapacity) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        const std::size_t bytes = static_cast<std::size_t>(capacity) * sizeof(WordPair8);
+        replacement = hooks.allocate != nullptr
+                          ? static_cast<WordPair8*>(hooks.allocate(bytes, hooks.user_data))
+                          : static_cast<WordPair8*>(::operator new(bytes, std::nothrow));
+        if (replacement == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+    }
+
+    if (hooks.copy_range_override != nullptr) {
+        (void)hooks.copy_range_override(vector.begin, vector.end, replacement, hooks.user_data);
+    } else {
+        (void)archive_member_copy_range_48a350(vector.begin, vector.end, replacement);
+    }
+
+    // Reload begin/end after copy helper, matching original 0x48a2a7..0x48a2b4.
+    WordPair8* const old_begin = vector.begin;
+    WordPair8* const old_end = vector.end;
+    const std::int32_t old_count = archive_member_count(old_begin, old_end);
+
+    if (old_begin != nullptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(old_begin, hooks.user_data);
+        } else {
+            ::operator delete(old_begin);
+        }
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(replacement);
+    vector.begin = replacement;
+    vector.capacity_end = reinterpret_cast<WordPair8*>(
+        base + static_cast<std::uintptr_t>(capacity) * sizeof(WordPair8));
+    vector.end = reinterpret_cast<WordPair8*>(
+        base + static_cast<std::uintptr_t>(static_cast<std::ptrdiff_t>(old_count)) *
+                   sizeof(WordPair8));
+    return true;
+}
+
+// Original VA 0x597e30, RVA 0x197e30, Decomp/native/archive_buffer_refill.S.
+std::int32_t archive_buffer_refill(ArchiveReader* reader,
+                                   std::uint8_t* destination,
+                                   std::int32_t byte_count,
+                                   std::uint32_t offset_low,
+                                   std::uint32_t offset_high,
+                                   const ArchiveBufferRefillHooks& hooks) {
+    if (reader == nullptr || reader->state == nullptr) {
+        return -1;
+    }
+
+    ArchiveState* const state = reader->state;
+    std::int32_t total_read = 0;
+
+    auto fail_with_last_error = [&]() -> std::int32_t {
+        const std::uint32_t err =
+            hooks.get_last_error != nullptr ? hooks.get_last_error(hooks.user_data) : 0u;
+        record_archive_last_error(err, hooks);
+        return -1;
+    };
+
+    if (state->prefetch_pending != 0u) {
+        if (hooks.wait_for_single_object != nullptr) {
+            (void)hooks.wait_for_single_object(
+                state->overlapped.event_handle, kArchiveWaitInfinite, hooks.user_data);
+        }
+        state->prefetch_pending = 0u;
+        std::uint32_t transferred = 0u;
+        const std::int32_t ok =
+            hooks.get_overlapped_result != nullptr
+                ? hooks.get_overlapped_result(
+                      state->prefetch_file_handle, &state->overlapped, &transferred, 0, hooks.user_data)
+                : 0;
+        if (ok == 0) {
+            return fail_with_last_error();
+        }
+
+        state->prefetch_size = transferred;
+        if (offset_low == state->prefetch_offset_low &&
+            offset_high == state->prefetch_offset_high) {
+            const std::int32_t signed_transferred = static_cast<std::int32_t>(transferred);
+            if (byte_count <= signed_transferred) {
+                if (byte_count > 0 && destination != nullptr && state->prefetch_buffer != nullptr) {
+                    std::memcpy(destination,
+                                state->prefetch_buffer,
+                                static_cast<std::size_t>(byte_count));
+                }
+                total_read = byte_count;
+            } else {
+                if (transferred > 0u && destination != nullptr && state->prefetch_buffer != nullptr) {
+                    std::memcpy(destination,
+                                state->prefetch_buffer,
+                                static_cast<std::size_t>(transferred));
+                }
+                total_read = signed_transferred;
+            }
+        }
+    }
+
+    if (total_read < byte_count) {
+        const std::uint64_t read_offset =
+            combine_archive_offset(offset_low, offset_high) +
+            static_cast<std::uint64_t>(static_cast<std::int64_t>(total_read));
+        state->overlapped.offset_low = static_cast<std::uint32_t>(read_offset);
+        state->overlapped.offset_high = static_cast<std::uint32_t>(read_offset >> 32u);
+
+        const std::uint32_t remaining = static_cast<std::uint32_t>(byte_count - total_read);
+        std::uint8_t* const target =
+            destination != nullptr ? (destination + total_read) : nullptr;
+        const std::int32_t read_ok =
+            hooks.read_file != nullptr
+                ? hooks.read_file(state->file_handle,
+                                  target,
+                                  remaining,
+                                  nullptr,
+                                  &state->overlapped,
+                                  hooks.user_data)
+                : 0;
+        if (read_ok == 0) {
+            const std::uint32_t err =
+                hooks.get_last_error != nullptr ? hooks.get_last_error(hooks.user_data) : 0u;
+            if (err != kArchiveErrorIoPending) {
+                record_archive_last_error(err, hooks);
+                return -1;
+            }
+        }
+
+        if (hooks.wait_for_single_object != nullptr) {
+            (void)hooks.wait_for_single_object(
+                state->overlapped.event_handle, kArchiveWaitInfinite, hooks.user_data);
+        }
+        std::uint32_t transferred = 0u;
+        const std::int32_t overlapped_ok =
+            hooks.get_overlapped_result != nullptr
+                ? hooks.get_overlapped_result(
+                      state->file_handle, &state->overlapped, &transferred, 0, hooks.user_data)
+                : 0;
+        if (overlapped_ok == 0) {
+            return fail_with_last_error();
+        }
+        total_read = static_cast<std::int32_t>(static_cast<std::uint32_t>(total_read) + transferred);
+    }
+
+    const std::uint64_t next_offset =
+        combine_archive_offset(offset_low, offset_high) +
+        static_cast<std::uint64_t>(static_cast<std::int64_t>(byte_count));
+    const std::uint64_t file_size =
+        combine_archive_offset(state->file_size_low, state->file_size_high);
+    if (next_offset < file_size) {
+        state->prefetch_offset_low = static_cast<std::uint32_t>(next_offset);
+        state->prefetch_offset_high = static_cast<std::uint32_t>(next_offset >> 32u);
+        const std::int32_t prefetch_len =
+            state->buffer_capacity > kArchivePrefetchMaxBytes ? kArchivePrefetchMaxBytes
+                                                              : state->buffer_capacity;
+        state->prefetch_pending = 1u;
+        state->prefetch_size = static_cast<std::uint32_t>(prefetch_len);
+        state->overlapped.offset_low = state->prefetch_offset_low;
+        state->overlapped.offset_high = state->prefetch_offset_high;
+
+        const std::int32_t prefetch_ok =
+            hooks.read_file != nullptr
+                ? hooks.read_file(state->prefetch_file_handle,
+                                  state->prefetch_buffer,
+                                  state->prefetch_size,
+                                  nullptr,
+                                  &state->overlapped,
+                                  hooks.user_data)
+                : 0;
+        if (prefetch_ok == 0) {
+            const std::uint32_t err =
+                hooks.get_last_error != nullptr ? hooks.get_last_error(hooks.user_data) : 0u;
+            if (err != kArchiveErrorIoPending) {
+                record_archive_last_error(err, hooks);
+                return -1;
+            }
+        }
+    }
+
+    return total_read;
+}
+
+// Original VA 0x597fc0, RVA 0x197fc0, Decomp/native/archive_buffered_read.S.
+std::int32_t archive_buffered_read(ArchiveReader* reader,
+                                   std::uint8_t* destination,
+                                   std::int32_t requested_bytes,
+                                   const ArchiveBufferedReadHooks& hooks) {
+    if (reader == nullptr || reader->state == nullptr) {
+        return -1;
+    }
+
+    std::uint8_t* cursor = destination;
+    std::int32_t remaining = requested_bytes;
+
+    for (;;) {
+        ArchiveState* const state = reader->state;
+        std::int32_t copied_this_iter = 0;
+
+        const std::uint64_t capacity_u64 =
+            static_cast<std::uint64_t>(static_cast<std::int64_t>(state->buffer_capacity));
+        const std::uint64_t win_start =
+            combine_archive_offset(state->window_start_low, state->window_start_high);
+        std::uint64_t win_end =
+            combine_archive_offset(state->window_end_low, state->window_end_high);
+        if (win_end - win_start > capacity_u64) {
+            win_end = win_start + capacity_u64;
+            state->window_end_low = static_cast<std::uint32_t>(win_end);
+            state->window_end_high = static_cast<std::uint32_t>(win_end >> 32u);
+        }
+
+        const std::uint64_t position =
+            combine_archive_offset(state->position_low, state->position_high);
+        if (position >= win_start && position < win_end) {
+            const std::uint32_t buffer_offset = state->position_low - state->window_start_low;
+            const std::int32_t available =
+                static_cast<std::int32_t>(state->window_end_low - state->position_low);
+            const std::int32_t chunk = (remaining <= available) ? remaining : available;
+            copied_this_iter = chunk;
+            if (chunk > 0 && cursor != nullptr && state->window_buffer != nullptr) {
+                std::memcpy(cursor,
+                            state->window_buffer + buffer_offset,
+                            static_cast<std::size_t>(chunk));
+            }
+            remaining -= chunk;
+            const std::uint64_t advanced =
+                position + static_cast<std::uint64_t>(static_cast<std::int64_t>(chunk));
+            state->position_low = static_cast<std::uint32_t>(advanced);
+            state->position_high = static_cast<std::uint32_t>(advanced >> 32u);
+        }
+
+        if (remaining <= 0) {
+            return copied_this_iter;
+        }
+
+        const std::uint64_t current_pos =
+            combine_archive_offset(state->position_low, state->position_high);
+        state->last_read_pos_low = state->position_low;
+        state->last_read_pos_high = state->position_high;
+
+        const std::uint64_t file_size =
+            combine_archive_offset(state->file_size_low, state->file_size_high);
+        const std::uint64_t refill_capacity_u64 =
+            static_cast<std::uint64_t>(static_cast<std::int64_t>(state->buffer_capacity));
+        const std::uint64_t projected_end = current_pos + refill_capacity_u64;
+
+        std::uint64_t refill_offset = current_pos;
+        std::int32_t refill_count = state->buffer_capacity;
+        if (projected_end > file_size) {
+            refill_count = static_cast<std::int32_t>(state->file_size_low - state->position_low);
+            refill_offset =
+                file_size - static_cast<std::uint64_t>(static_cast<std::int64_t>(refill_count));
+        } else if (state->prefetch_pending != 0u) {
+            const std::uint64_t prefetch_offset =
+                combine_archive_offset(state->prefetch_offset_low, state->prefetch_offset_high);
+            const std::uint64_t prefetch_size_u64 = static_cast<std::uint64_t>(
+                static_cast<std::int64_t>(static_cast<std::int32_t>(state->prefetch_size)));
+            if (current_pos - prefetch_offset < prefetch_size_u64) {
+                refill_offset = prefetch_offset;
+            }
+        }
+
+        const std::uint32_t refill_low = static_cast<std::uint32_t>(refill_offset);
+        const std::uint32_t refill_high = static_cast<std::uint32_t>(refill_offset >> 32u);
+        const std::int32_t refilled =
+            hooks.refill_override != nullptr
+                ? hooks.refill_override(reader,
+                                        state->window_buffer,
+                                        refill_count,
+                                        refill_low,
+                                        refill_high,
+                                        hooks.user_data)
+                : archive_buffer_refill(reader,
+                                        state->window_buffer,
+                                        refill_count,
+                                        refill_low,
+                                        refill_high,
+                                        hooks.refill_hooks);
+
+        state->window_start_low = refill_low;
+        state->window_start_high = refill_high;
+        if (refilled < 0) {
+            return -1;
+        }
+
+        const std::uint64_t new_end =
+            refill_offset + static_cast<std::uint64_t>(static_cast<std::int64_t>(refilled));
+        state->window_end_low = static_cast<std::uint32_t>(new_end);
+        state->window_end_high = static_cast<std::uint32_t>(new_end >> 32u);
+        if (cursor != nullptr) {
+            cursor += copied_this_iter;
+        }
+    }
+}
+
+// Original VA 0x535810, RVA 0x135810, Decomp/native/save_device_exists.S.
+bool save_device_exists(SaveDevice* device,
+                        const char* filename,
+                        const SaveDeviceFileHooks& hooks) {
+    if (device == nullptr || hooks.wfopen == nullptr) {
+        return false;
+    }
+
+    WideStringStorage wide_name{};
+    if (!wide_make_cp1252(wide_name,
+                          filename,
+                          hooks.make_wide_override,
+                          hooks.allocate_storage,
+                          hooks.user_data)) {
+        return false;
+    }
+
+    WideStringStorage full_path{};
+    const bool joined = wide_join(
+        full_path, device->first, wide_name, hooks.allocate_storage, hooks.delete_storage, hooks.user_data);
+    wide_reset_inline(wide_name, hooks.delete_storage, hooks.user_data);
+    if (!joined) {
+        wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+        return false;
+    }
+
+    static constexpr char16_t kModeRead[] = u"rb";
+    void* const handle = hooks.wfopen(wide_cstr(full_path), kModeRead, hooks.user_data);
+    bool exists = false;
+    if (handle != nullptr) {
+        if (hooks.fclose != nullptr) {
+            (void)hooks.fclose(handle, hooks.user_data);
+        }
+        exists = true;
+    }
+
+    wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+    return exists;
+}
+
+// Original VA 0x5358f0, RVA 0x1358f0, Decomp/native/save_device_create.S.
+bool save_device_create(SaveDevice* device,
+                        const char* filename,
+                        std::uint32_t byte_size,
+                        const SaveDeviceFileHooks& hooks) {
+    if (device == nullptr || hooks.wfopen == nullptr) {
+        return false;
+    }
+
+    WideStringStorage wide_name{};
+    if (!wide_make_cp1252(wide_name,
+                          filename,
+                          hooks.make_wide_override,
+                          hooks.allocate_storage,
+                          hooks.user_data)) {
+        return false;
+    }
+
+    WideStringStorage full_path{};
+    const bool joined = wide_join(
+        full_path, device->first, wide_name, hooks.allocate_storage, hooks.delete_storage, hooks.user_data);
+    wide_reset_inline(wide_name, hooks.delete_storage, hooks.user_data);
+    if (!joined) {
+        wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+        return false;
+    }
+
+    for (std::uint32_t index = 2u; index < full_path.length; ++index) {
+        const char16_t ch = wide_cstr(full_path)[index];
+        if (ch != u'\\' && ch != u'/') {
+            continue;
+        }
+
+        WideStringStorage prefix{};
+        if (!wide_assign_units(prefix,
+                               wide_cstr(full_path),
+                               index + 1u,
+                               hooks.allocate_storage,
+                               hooks.delete_storage,
+                               hooks.user_data)) {
+            wide_reset_inline(prefix, hooks.delete_storage, hooks.user_data);
+            wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+            return false;
+        }
+
+        const std::uint32_t attrs =
+            hooks.get_file_attributes != nullptr
+                ? hooks.get_file_attributes(wide_cstr(prefix), hooks.user_data)
+                : kSaveDeviceInvalidFileAttributes;
+        if (attrs == kSaveDeviceInvalidFileAttributes) {
+            const std::int32_t created =
+                hooks.create_directory != nullptr
+                    ? hooks.create_directory(wide_cstr(prefix), nullptr, hooks.user_data)
+                    : 0;
+            if (created == 0) {
+                wide_reset_inline(prefix, hooks.delete_storage, hooks.user_data);
+                wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+                return false;
+            }
+        }
+        wide_reset_inline(prefix, hooks.delete_storage, hooks.user_data);
+    }
+
+    static constexpr char16_t kModeWrite[] = u"wb";
+    void* const handle = hooks.wfopen(wide_cstr(full_path), kModeWrite, hooks.user_data);
+    if (handle == nullptr) {
+        wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+        return false;
+    }
+
+    std::uint8_t zero_chunk[kSaveDeviceCreateChunkSize];
+    std::memset(zero_chunk, 0, sizeof(zero_chunk));
+
+    std::uint32_t remaining = byte_size;
+    while (remaining != 0u) {
+        const std::uint32_t chunk =
+            remaining > kSaveDeviceCreateChunkSize ? kSaveDeviceCreateChunkSize : remaining;
+        const std::uint32_t written =
+            hooks.fwrite != nullptr
+                ? hooks.fwrite(zero_chunk, 1u, chunk, handle, hooks.user_data)
+                : 0u;
+        if (written != chunk) {
+            if (hooks.fclose != nullptr) {
+                (void)hooks.fclose(handle, hooks.user_data);
+            }
+            wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+            return false;
+        }
+        remaining -= written;
+    }
+
+    if (hooks.fclose != nullptr) {
+        (void)hooks.fclose(handle, hooks.user_data);
+    }
+    wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+    return true;
+}
+
+// Original VA 0x535b10, RVA 0x135b10, Decomp/native/save_device_open.S.
+bool save_device_open(SaveDevice* device,
+                      const char* filename,
+                      std::uint32_t open_mode,
+                      const SaveDeviceFileHooks& hooks) {
+    if (device == nullptr) {
+        return false;
+    }
+
+    static constexpr char16_t kModeRead[] = u"rb";
+    static constexpr char16_t kModeUpdate[] = u"r+b";
+    const char16_t* mode_text = nullptr;
+    if (open_mode == kSaveDeviceModeRead) {
+        mode_text = kModeRead;
+    } else if (open_mode == kSaveDeviceModeUpdate || open_mode == kSaveDeviceModeReadWrite) {
+        mode_text = kModeUpdate;
+    } else {
+        return false;
+    }
+
+    WideStringStorage wide_name{};
+    if (!wide_make_cp1252(wide_name,
+                          filename,
+                          hooks.make_wide_override,
+                          hooks.allocate_storage,
+                          hooks.user_data)) {
+        return false;
+    }
+
+    WideStringStorage full_path{};
+    const bool joined = wide_join(
+        full_path, device->first, wide_name, hooks.allocate_storage, hooks.delete_storage, hooks.user_data);
+    wide_reset_inline(wide_name, hooks.delete_storage, hooks.user_data);
+    if (!joined) {
+        wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+        return false;
+    }
+
+    bool opened = false;
+    const std::uint32_t attrs =
+        hooks.get_file_attributes != nullptr
+            ? hooks.get_file_attributes(wide_cstr(full_path), hooks.user_data)
+            : kSaveDeviceInvalidFileAttributes;
+    if (attrs != kSaveDeviceInvalidFileAttributes && hooks.wfopen != nullptr) {
+        void* const handle = hooks.wfopen(wide_cstr(full_path), mode_text, hooks.user_data);
+        device->stream = handle;
+        if (handle != nullptr) {
+            device->mode = open_mode;
+            opened = true;
+        }
+    }
+
+    wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+    return opened;
+}
+
+// Original VA 0x535cc0, RVA 0x135cc0, Decomp/native/save_device_delete.S.
+bool save_device_delete(SaveDevice* device,
+                        const char* filename,
+                        const SaveDeviceFileHooks& hooks) {
+    if (device == nullptr || hooks.delete_file == nullptr) {
+        return false;
+    }
+
+    WideStringStorage wide_name{};
+    if (!wide_make_cp1252(wide_name,
+                          filename,
+                          hooks.make_wide_override,
+                          hooks.allocate_storage,
+                          hooks.user_data)) {
+        return false;
+    }
+
+    WideStringStorage full_path{};
+    const bool joined = wide_join(
+        full_path, device->first, wide_name, hooks.allocate_storage, hooks.delete_storage, hooks.user_data);
+    wide_reset_inline(wide_name, hooks.delete_storage, hooks.user_data);
+    if (!joined) {
+        wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+        return false;
+    }
+
+    const bool deleted = hooks.delete_file(wide_cstr(full_path), hooks.user_data) != 0;
+    wide_reset_inline(full_path, hooks.delete_storage, hooks.user_data);
+    return deleted;
+}
+
+// Original VA 0x535ec0, RVA 0x135ec0, Decomp/native/save_device_refresh.S.
+void save_device_refresh(SaveDevice* device, const SaveDevicePathHooks& hooks) {
+    if (device == nullptr || hooks.get_folder_path == nullptr) {
+        return;
+    }
+
+    char16_t folder_buffer[260]{};
+    const std::int32_t hr = hooks.get_folder_path(
+        nullptr, kSaveDeviceAppDataCsidl, nullptr, 0u, folder_buffer, hooks.user_data);
+    if (hr < 0) {
+        return;
+    }
+
+    std::uint32_t folder_len = 0u;
+    while (folder_len < 260u && folder_buffer[folder_len] != u'\0') {
+        ++folder_len;
+    }
+
+    (void)wide_assign_units(device->first,
+                            folder_buffer,
+                            folder_len,
+                            hooks.allocate_storage,
+                            hooks.delete_storage,
+                            hooks.user_data);
+
+    static constexpr char16_t kBackslash = u'\\';
+    (void)wide_append_units(device->first,
+                            &kBackslash,
+                            1u,
+                            hooks.allocate_storage,
+                            hooks.delete_storage,
+                            hooks.user_data);
+
+    if (device->second.length != 0u) {
+        (void)wide_append_units(device->first,
+                                wide_cstr(device->second),
+                                device->second.length,
+                                hooks.allocate_storage,
+                                hooks.delete_storage,
+                                hooks.user_data);
+    } else {
+        static constexpr char16_t kOctaneFolder[] = u"Octane";
+        (void)wide_append_units(device->first,
+                                kOctaneFolder,
+                                6u,
+                                hooks.allocate_storage,
+                                hooks.delete_storage,
+                                hooks.user_data);
+        (void)wide_append_units(device->first,
+                                &kBackslash,
+                                1u,
+                                hooks.allocate_storage,
+                                hooks.delete_storage,
+                                hooks.user_data);
+
+        const char16_t* const runtime_name =
+            hooks.get_runtime_app_name != nullptr ? hooks.get_runtime_app_name(hooks.user_data)
+                                                  : nullptr;
+        WideStringStorage temp_name{};
+        if (runtime_name != nullptr) {
+            std::uint32_t name_len = 0u;
+            while (runtime_name[name_len] != u'\0') {
+                ++name_len;
+            }
+            (void)wide_assign_units(temp_name,
+                                    runtime_name,
+                                    name_len,
+                                    hooks.allocate_storage,
+                                    hooks.delete_storage,
+                                    hooks.user_data);
+        }
+        (void)wide_append_units(device->first,
+                                wide_cstr(temp_name),
+                                temp_name.length,
+                                hooks.allocate_storage,
+                                hooks.delete_storage,
+                                hooks.user_data);
+        wide_reset_inline(temp_name, hooks.delete_storage, hooks.user_data);
+    }
+
+    (void)wide_append_units(device->first,
+                            &kBackslash,
+                            1u,
+                            hooks.allocate_storage,
+                            hooks.delete_storage,
+                            hooks.user_data);
+}
+
+// Original VA 0x535e30, RVA 0x135e30, Decomp/native/save_device_set_name.S.
+void save_device_set_name(SaveDevice* device,
+                          const char* narrow_name,
+                          const SaveDevicePathHooks& hooks) {
+    if (device == nullptr) {
+        return;
+    }
+
+    WideStringStorage temp{};
+    if (!wide_make_cp1252(temp,
+                          narrow_name,
+                          hooks.make_wide_override,
+                          hooks.allocate_storage,
+                          hooks.user_data)) {
+        return;
+    }
+
+    wide_reset_inline(device->second, hooks.delete_storage, hooks.user_data);
+    (void)wide_move_construct(&device->second, &temp);
+    if (temp.capacity >= 8u) {
+        wide_reset_inline(temp, hooks.delete_storage, hooks.user_data);
+    }
+
+    if (hooks.refresh_override != nullptr) {
+        hooks.refresh_override(device, hooks.user_data);
+    } else {
+        save_device_refresh(device, hooks);
+    }
 }
 
 } // namespace rr::recovered::vfs
