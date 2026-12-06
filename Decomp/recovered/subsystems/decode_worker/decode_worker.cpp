@@ -680,4 +680,138 @@ std::int32_t audio_input_read_loop(AudioDecoder* decoder,
     return signed_word(total);
 }
 
+std::uint32_t audio_bitstream_read16(AudioBitstreamState* state) {
+    if (state == nullptr || state->cursor == nullptr) {
+        return 0u;
+    }
+    const std::uint8_t* const bytes = state->cursor;
+    const std::uint32_t offset = state->bit_offset;
+    const std::uint32_t window = (static_cast<std::uint32_t>(bytes[0]) << 16u) |
+                                 (static_cast<std::uint32_t>(bytes[1]) << 8u) |
+                                 static_cast<std::uint32_t>(bytes[2]);
+    const std::uint32_t shifted = window << (offset & 31u);
+    const std::uint32_t next = offset + 16u;
+    // Explicit SAR-by-3 semantics avoid signed overflow and negative right shifts.
+    const std::int32_t advance =
+        (next & 0x80000000u) != 0u
+            ? -static_cast<std::int32_t>((~next) >> 3u) - 1
+            : static_cast<std::int32_t>(next >> 3u);
+    state->bit_offset = next & 7u;
+    state->cursor = reinterpret_cast<const std::uint8_t*>(
+        reinterpret_cast<std::uintptr_t>(bytes) +
+        static_cast<std::uintptr_t>(static_cast<std::ptrdiff_t>(advance)));
+    return (shifted & 0x00ffffffu) >> 8u;
+}
+
+int audio_frame_header_plausible(std::uint32_t header) {
+    if ((header & 0xffe00000u) != 0xffe00000u) {
+        return 0; // All eleven sync bits must be set.
+    }
+    if ((header & 0x00060000u) == 0u) {
+        return 0; // Layer value zero is reserved.
+    }
+    if ((header & 0x0000f000u) == 0x0000f000u) {
+        return 0; // Bitrate index fifteen is reserved; zero is accepted.
+    }
+    if ((header & 0x00000c00u) == 0x00000c00u) {
+        return 0; // Sample-rate index three is reserved.
+    }
+    return 1;
+}
+
+int audio_frame_headers_compatible(std::uint32_t first, std::uint32_t second) {
+    if (((first ^ second) & 0xfffe0c00u) != 0u) {
+        return 0;
+    }
+    const bool first_mono = (first & 0xc0u) == 0xc0u;
+    const bool second_mono = (second & 0xc0u) == 0xc0u;
+    return first_mono == second_mono ? 1 : 0;
+}
+
+int audio_frame_reuse_buffered(AudioDecoder* decoder,
+                               const AudioFrameReuseHooks& hooks) {
+    if (decoder == nullptr || decoder->format_state.frame_count == 0u) {
+        return 0;
+    }
+    if (decoder->frame_repeats == 0u) {
+        decoder->frame_repeats = decoder->format_state.frame_count - 1u;
+        return 0;
+    }
+    std::uint8_t* const destination = hooks.buffered;
+    decoder->state_6d08 = 1u;
+    decoder->state_6d04 = 1u;
+    --decoder->frame_repeats; // Unsigned decrement matches original across all nonzero values.
+    decoder->bitstream_bit_offset = 0u;
+
+    AudioBitstreamState local_bitstream{0u, destination};
+    AudioBitstreamState* const bitstream =
+        hooks.bitstream != nullptr ? hooks.bitstream : &local_bitstream;
+    bitstream->bit_offset = 0u;
+    bitstream->cursor = destination;
+
+    if (decoder->frame_mode == 3u) {
+        if (hooks.copy_bytes != nullptr) {
+            hooks.copy_bytes(destination,
+                             decoder->saved_frame_bytes,
+                             decoder->frame_copy_size,
+                             hooks.user_data);
+        } else if (destination != nullptr && decoder->frame_copy_size > 0u) {
+            std::memcpy(destination, decoder->saved_frame_bytes, decoder->frame_copy_size);
+        }
+    }
+    if (decoder->frame_read_prefix != 0u) {
+        decoder->frame_prefix =
+            hooks.read16 != nullptr
+                ? hooks.read16(decoder, bitstream, hooks.user_data)
+                : audio_bitstream_read16(bitstream);
+        decoder->bitstream_bit_offset = bitstream->bit_offset;
+    }
+    return 1;
+}
+
+void audio_unity_arrays_initialize(AudioDecoder* decoder) {
+    if (decoder == nullptr) {
+        return;
+    }
+    decoder->unity_word_2448 = 0u;
+    for (std::size_t i = 0u; i < 32u; ++i) {
+        // Preserve the observed second-array-before-first-array store order.
+        decoder->unity_second[i] = 1.0f;
+        decoder->unity_first[i] = 1.0f;
+    }
+}
+
+void audio_index_compact_even(AudioIndex* index) {
+    if (index == nullptr || index->count < 2u || index->entries == nullptr) {
+        return;
+    }
+    index->stride += index->stride;
+    index->count >>= 1u;
+    for (std::uint32_t i = 0u; i < index->count; ++i) {
+        index->entries[i] = index->entries[i * 2u];
+    }
+    index->covered_units = index->count * index->stride;
+}
+
+std::int32_t audio_resample_phase_at_count(const AudioDecoder* decoder,
+                                           std::int32_t count) {
+    std::int32_t phase = static_cast<std::int32_t>(kResampleInitialPhaseQ15);
+    if (count <= 0 || decoder == nullptr) {
+        return phase;
+    }
+    const std::uint32_t increment =
+        static_cast<std::uint32_t>(decoder->resample_step_q15) *
+        static_cast<std::uint32_t>(decoder->resample_chunk_input_limit);
+    do {
+        // x86 wraps the 32-bit addition before signed, truncation-toward-zero remainder.
+        const std::uint32_t sum = static_cast<std::uint32_t>(phase) + increment;
+        if ((sum & 0x80000000u) != 0u) {
+            phase = -static_cast<std::int32_t>((0u - sum) % 0x8000u);
+        } else {
+            phase = static_cast<std::int32_t>(sum % 0x8000u);
+        }
+    } while (--count != 0);
+    return phase;
+}
+
 } // namespace rr::recovered::decode_worker

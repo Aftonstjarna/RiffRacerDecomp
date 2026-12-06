@@ -1598,6 +1598,445 @@ void test_audio_input_read_loop() {
     assert(decoder.cached_position == 58u);
 }
 
+void test_audio_bitstream_read16() {
+    assert(audio_bitstream_read16(nullptr) == 0u);
+    AudioBitstreamState empty{};
+    assert(audio_bitstream_read16(&empty) == 0u);
+
+    // Sequential reads across all initial bit offsets 0..7.
+    std::uint8_t data[16]{};
+    for (std::size_t i = 0; i < sizeof(data); ++i) {
+        data[i] = static_cast<std::uint8_t>(0x11u * (i + 1u));
+    }
+    std::uint8_t saved[16]{};
+    std::memcpy(saved, data, sizeof(data));
+
+    for (std::uint32_t bit = 0u; bit < 8u; ++bit) {
+        AudioBitstreamState bs{bit, data};
+        for (std::uint32_t step = 0u; step < 6u; ++step) {
+            const std::uint8_t* const expected_ptr = data + 2u * step;
+            assert(bs.cursor == expected_ptr);
+            assert(bs.bit_offset == bit);
+
+            const std::uint32_t w = (static_cast<std::uint32_t>(expected_ptr[0]) << 16u) |
+                                    (static_cast<std::uint32_t>(expected_ptr[1]) << 8u) |
+                                    static_cast<std::uint32_t>(expected_ptr[2]);
+            const std::uint32_t expected_val = ((w << bit) & 0x00ffffffu) >> 8u;
+            const std::uint32_t got = audio_bitstream_read16(&bs);
+            assert(got == expected_val);
+            assert(got <= 0xffffu);
+            assert(bs.bit_offset == bit);
+            assert(bs.cursor == expected_ptr + 2);
+        }
+    }
+
+    // Final accessible 3-byte window (bytes 13..15) for bit_offset == 0 and 7.
+    {
+        AudioBitstreamState bs{0u, data + 13};
+        assert(audio_bitstream_read16(&bs) ==
+               ((static_cast<std::uint32_t>(data[13]) << 8u) | data[14]));
+        assert(bs.bit_offset == 0u && bs.cursor == data + 15);
+    }
+    {
+        AudioBitstreamState bs{7u, data + 13};
+        const std::uint32_t w = (static_cast<std::uint32_t>(data[13]) << 16u) |
+                                (static_cast<std::uint32_t>(data[14]) << 8u) |
+                                static_cast<std::uint32_t>(data[15]);
+        assert(audio_bitstream_read16(&bs) == (((w << 7u) & 0x00ffffffu) >> 8u));
+        assert(bs.bit_offset == 7u && bs.cursor == data + 15);
+    }
+
+    // Edge 32-bit offsets: masked shift count, wrapping addition, and SAR-by-3 advance.
+    const struct OffsetCase {
+        std::uint32_t offset;
+        std::uint32_t expected_bit_offset;
+        std::int32_t expected_advance;
+    } edge_cases[] = {
+        {8u, 0u, 3},
+        {24u, 0u, 5},
+        {32u, 0u, 6},
+        {33u, 1u, 6},
+        {0x7fffffefu, 7u, 0x0fffffff},
+        {0x7ffffff0u, 0u, -0x10000000}, // wraps to 0x80000000 -> SAR 3 = -0x10000000
+        {0x7fffffffu, 7u, -0x0fffffff}, // wraps to 0x8000000f -> SAR 3 = -0x0fffffff
+        {0x80000000u, 0u, -0x0ffffffe}, // 0x80000010 -> SAR 3 = -0x0ffffffe
+        {0xfffffff0u, 0u, 0},           // wraps to 0
+        {0xfffffff7u, 7u, 0},           // wraps to 7
+        {0xfffffff8u, 0u, 1},           // wraps to 8
+        {0xffffffffu, 7u, 1},           // wraps to 15
+    };
+    const std::uint8_t* const base = data + 1;
+    const std::uint32_t base_w = (static_cast<std::uint32_t>(base[0]) << 16u) |
+                                 (static_cast<std::uint32_t>(base[1]) << 8u) |
+                                 static_cast<std::uint32_t>(base[2]);
+    for (const OffsetCase& c : edge_cases) {
+        AudioBitstreamState bs{c.offset, base};
+        const std::uint32_t got = audio_bitstream_read16(&bs);
+        const std::uint32_t expected = ((base_w << (c.offset & 31u)) & 0x00ffffffu) >> 8u;
+        assert(got == expected);
+        assert(bs.bit_offset == c.expected_bit_offset);
+        const std::uintptr_t expected_addr =
+            reinterpret_cast<std::uintptr_t>(base) +
+            static_cast<std::uintptr_t>(static_cast<std::ptrdiff_t>(c.expected_advance));
+        assert(reinterpret_cast<std::uintptr_t>(bs.cursor) == expected_addr);
+    }
+    assert(std::memcmp(data, saved, sizeof(data)) == 0);
+}
+
+void test_audio_frame_header_plausible() {
+    // Representative accepted headers (including bitrate index 0).
+    assert(audio_frame_header_plausible(0xffe20000u) == 1);
+    assert(audio_frame_header_plausible(0xfffb9000u) == 1);
+    assert(audio_frame_header_plausible(0xffffffffu ^ 0x0000f400u) == 1);
+
+    // Exhaust all 8192 combinations of the 13 ignored bits on accepted + 4 rejected bases.
+    const std::uint32_t bases[5] = {
+        0xffe20000u, // valid
+        0xffc20000u, // missing sync bit 21
+        0xffe00000u, // layer == 0
+        0xffe2f000u, // bitrate index == 15
+        0xffe20c00u, // sample-rate index == 3
+    };
+    for (std::uint32_t bits = 0u; bits < 8192u; ++bits) {
+        const std::uint32_t extra =
+            (bits & 0x3ffu) | ((bits & 0x400u) << 6u) | ((bits & 0x1800u) << 8u);
+        for (std::size_t b = 0; b < 5u; ++b) {
+            assert(audio_frame_header_plausible(bases[b] | extra) == (b == 0u ? 1 : 0));
+        }
+    }
+
+    // Verify each of the 11 sync bits is required.
+    for (unsigned bit = 21u; bit < 32u; ++bit) {
+        assert(audio_frame_header_plausible(0xffe20000u ^ (1u << bit)) == 0);
+    }
+    // Verify layers 1, 2, 3 pass while 0 fails; bitrates 0..14 pass; rates 0..2 pass.
+    for (std::uint32_t layer = 0u; layer < 4u; ++layer) {
+        for (std::uint32_t br = 0u; br < 16u; ++br) {
+            for (std::uint32_t sr = 0u; sr < 4u; ++sr) {
+                const std::uint32_t hdr =
+                    0xffe00000u | (layer << 17u) | (br << 12u) | (sr << 10u);
+                const int want = (layer != 0u && br != 15u && sr != 3u) ? 1 : 0;
+                assert(audio_frame_header_plausible(hdr) == want);
+            }
+        }
+    }
+}
+
+void test_audio_frame_headers_compatible() {
+    assert(audio_frame_headers_compatible(0u, 0u) == 1);
+    assert(audio_frame_headers_compatible(0xffffffffu, 0xffffffffu) == 1);
+    assert(audio_frame_headers_compatible(0u, 0xffffffffu) == 0);
+    assert(audio_frame_headers_compatible(0xfffb9000u, 0xfffba200u) == 1);
+
+    // Every individual differing bit on zero and all-ones backgrounds.
+    for (unsigned bit = 0u; bit < 32u; ++bit) {
+        const std::uint32_t delta = 1u << bit;
+        const bool in_eq_mask = (delta & 0xfffe0c00u) != 0u;
+        // On background 0, flipping one bit of 0xc0 keeps mono false (0 vs 1/2 -> compatible).
+        const int want_on_zero = in_eq_mask ? 0 : 1;
+        // On background ~0, flipping one bit of 0xc0 turns mono (3) into non-mono (1/2 -> incompatible).
+        const int want_on_ones = (in_eq_mask || (delta & 0xc0u) != 0u) ? 0 : 1;
+        assert(audio_frame_headers_compatible(0u, delta) == want_on_zero);
+        assert(audio_frame_headers_compatible(delta, 0u) == want_on_zero);
+        assert(audio_frame_headers_compatible(~0u, ~delta) == want_on_ones);
+        assert(audio_frame_headers_compatible(~delta, ~0u) == want_on_ones);
+    }
+
+    // All 16 channel-mode pairs with arbitrary ignored-bit differences.
+    const std::uint32_t ignored_mask = ~(0xfffe0c00u | 0xc0u);
+    for (std::uint32_t a = 0u; a < 4u; ++a) {
+        for (std::uint32_t b = 0u; b < 4u; ++b) {
+            const std::uint32_t h1 = 0xfffa0800u | (a << 6u);
+            const std::uint32_t h2 = 0xfffa0800u | (b << 6u) | ignored_mask;
+            assert(audio_frame_headers_compatible(h1, h2) == ((a == 3u) == (b == 3u) ? 1 : 0));
+        }
+    }
+
+    // Breaking any bit in 0xfffe0c00 rejects across all channel modes.
+    for (unsigned bit = 0u; bit < 32u; ++bit) {
+        if (((1u << bit) & 0xfffe0c00u) == 0u) {
+            continue;
+        }
+        for (std::uint32_t a = 0u; a < 4u; ++a) {
+            for (std::uint32_t b = 0u; b < 4u; ++b) {
+                assert(audio_frame_headers_compatible(
+                           0xfffa0800u | (a << 6u),
+                           (0xfffa0800u ^ (1u << bit)) | (b << 6u)) == 0);
+            }
+        }
+    }
+}
+
+struct FrameReuseTestEnv {
+    std::vector<std::string> events;
+    std::size_t last_copy_size = 999u;
+    std::uint8_t seen_first_byte_in_read16 = 0u;
+    std::uint32_t read16_override = 0xbeefu;
+};
+
+void* hook_frame_copy(void* dst, const void* src, std::size_t bytes, void* user_data) {
+    auto* env = static_cast<FrameReuseTestEnv*>(user_data);
+    env->events.push_back("copy");
+    env->last_copy_size = bytes;
+    if (bytes > 0u) {
+        std::memcpy(dst, src, bytes);
+    }
+    return dst;
+}
+
+std::uint32_t hook_frame_read16(AudioDecoder* decoder,
+                                AudioBitstreamState* bs,
+                                void* user_data) {
+    auto* env = static_cast<FrameReuseTestEnv*>(user_data);
+    env->events.push_back("read16");
+    assert(decoder->state_6d04 == 1u && decoder->state_6d08 == 1u);
+    assert(decoder->bitstream_bit_offset == 0u && bs->bit_offset == 0u);
+    assert(bs->cursor != nullptr);
+    env->seen_first_byte_in_read16 = bs->cursor[0];
+    bs->bit_offset = 4u;
+    return env->read16_override;
+}
+
+void test_audio_frame_reuse_buffered() {
+    assert(audio_frame_reuse_buffered(nullptr) == 0);
+
+    AudioDecoder decoder{};
+    std::uint8_t buffer[64]{};
+    std::memset(buffer, 0xEE, sizeof(buffer));
+    AudioBitstreamState bs{7u, buffer + 30};
+    AudioFrameReuseHooks hooks{buffer + 8, &bs, nullptr, nullptr, nullptr};
+
+    // 1. frame_count == 0 -> returns 0 with zero writes to decoder, bitstream, or buffer.
+    std::memset(static_cast<void*>(&decoder), 0xAA, sizeof(decoder));
+    decoder.format_state.frame_count = 0u;
+    decoder.frame_repeats = 5u;
+    AudioDecoder snapshot = decoder;
+    assert(audio_frame_reuse_buffered(&decoder, hooks) == 0);
+    assert(std::memcmp(&decoder, &snapshot, sizeof(decoder)) == 0);
+    assert(bs.bit_offset == 7u && bs.cursor == buffer + 30);
+    assert(buffer[8] == 0xEE);
+
+    // 2. repeats == 0 with nonzero frame_count -> seeds repeats = frame_count - 1 and returns 0.
+    const std::uint32_t seed_counts[] = {1u, 2u, 0x80000000u, 0xffffffffu};
+    for (std::uint32_t fc : seed_counts) {
+        std::memset(static_cast<void*>(&decoder), 0xAA, sizeof(decoder));
+        decoder.format_state.frame_count = fc;
+        decoder.frame_repeats = 0u;
+        bs = AudioBitstreamState{5u, buffer + 20};
+        snapshot = decoder;
+        assert(audio_frame_reuse_buffered(&decoder, hooks) == 0);
+        snapshot.frame_repeats = fc - 1u;
+        assert(std::memcmp(&decoder, &snapshot, sizeof(decoder)) == 0);
+        assert(bs.bit_offset == 5u && bs.cursor == buffer + 20);
+    }
+
+    // 3. Nonzero repeats with mode == 3 and read_prefix != 0 using default memcpy + audio_bitstream_read16.
+    std::memset(static_cast<void*>(&decoder), 0xAA, sizeof(decoder));
+    std::memset(buffer, 0xCC, sizeof(buffer));
+    for (std::size_t i = 0; i < sizeof(decoder.saved_frame_bytes); ++i) {
+        decoder.saved_frame_bytes[i] = static_cast<std::uint8_t>(0x20u + i);
+    }
+    decoder.format_state.frame_count = 3u;
+    decoder.frame_repeats = 0x80000000u;
+    decoder.frame_mode = 3u;
+    decoder.frame_copy_size = 16u;
+    decoder.frame_read_prefix = 0xffffffffu;
+    decoder.bitstream_bit_offset = 7u;
+    bs = AudioBitstreamState{7u, buffer + 40};
+
+    snapshot = decoder;
+    assert(audio_frame_reuse_buffered(&decoder, hooks) == 1);
+    assert(decoder.frame_repeats == 0x7fffffffu);
+    assert(decoder.state_6d04 == 1u && decoder.state_6d08 == 1u);
+    assert(decoder.bitstream_bit_offset == 0u);
+    assert(decoder.frame_prefix == 0x2021u); // Big-endian first 16 bits of saved_frame_bytes!
+    assert(bs.bit_offset == 0u && bs.cursor == buffer + 10);
+    assert(std::memcmp(buffer + 8, decoder.saved_frame_bytes, 16u) == 0);
+    assert(buffer[7] == 0xCC && buffer[24] == 0xCC);
+    // Verify no other bytes of AudioDecoder changed.
+    snapshot.frame_repeats = 0x7fffffffu;
+    snapshot.state_6d04 = 1u;
+    snapshot.state_6d08 = 1u;
+    snapshot.bitstream_bit_offset = 0u;
+    snapshot.frame_prefix = 0x2021u;
+    assert(std::memcmp(&decoder, &snapshot, sizeof(decoder)) == 0);
+
+    // 4. Non-mode-3 skips copy; read_prefix == 0 skips read16.
+    std::memset(buffer, 0x77, sizeof(buffer));
+    decoder.frame_repeats = 1u;
+    decoder.frame_mode = 2u;
+    decoder.frame_read_prefix = 0u;
+    decoder.frame_prefix = 0x12345678u;
+    bs = AudioBitstreamState{3u, buffer + 50};
+    assert(audio_frame_reuse_buffered(&decoder, hooks) == 1);
+    assert(decoder.frame_repeats == 0u);
+    assert(decoder.frame_prefix == 0x12345678u);
+    assert(bs.bit_offset == 0u && bs.cursor == buffer + 8);
+    assert(buffer[8] == 0x77);
+
+    // 5. Hook ordering: copy_bytes (including copy_size == 0) executes before read16 hook.
+    FrameReuseTestEnv env{};
+    AudioFrameReuseHooks audited_hooks{
+        buffer + 8, &bs, &hook_frame_copy, &hook_frame_read16, &env};
+    decoder.frame_repeats = 2u;
+    decoder.frame_mode = 3u;
+    decoder.frame_copy_size = 0u;
+    decoder.frame_read_prefix = 1u;
+    buffer[8] = 0x99u;
+    assert(audio_frame_reuse_buffered(&decoder, audited_hooks) == 1);
+    assert(env.events == (std::vector<std::string>{"copy", "read16"}));
+    assert(env.last_copy_size == 0u);
+    assert(env.seen_first_byte_in_read16 == 0x99u);
+    assert(decoder.frame_prefix == 0xbeefu);
+    assert(decoder.bitstream_bit_offset == 4u);
+}
+
+void test_audio_unity_arrays_initialize() {
+    audio_unity_arrays_initialize(nullptr);
+
+    AudioDecoder decoder{};
+    AudioDecoder initial{};
+    for (unsigned mode = 0u; mode < 4u; ++mode) {
+        auto* raw = reinterpret_cast<std::uint8_t*>(&decoder);
+        for (std::size_t i = 0; i < sizeof(decoder); ++i) {
+            raw[i] = mode == 0u ? 0x00u
+                   : mode == 1u ? 0xffu
+                   : static_cast<std::uint8_t>((i * (mode == 2u ? 37u : 131u) + 19u) ^ (i >> 3u));
+        }
+        initial = decoder;
+
+        for (unsigned repeat = 0u; repeat < 2u; ++repeat) {
+            audio_unity_arrays_initialize(&decoder);
+            assert(decoder.unity_word_2448 == 0u);
+            for (std::size_t j = 0; j < 32u; ++j) {
+                std::uint32_t bits_first = 0u;
+                std::uint32_t bits_second = 0u;
+                std::memcpy(&bits_first, &decoder.unity_first[j], sizeof(bits_first));
+                std::memcpy(&bits_second, &decoder.unity_second[j], sizeof(bits_second));
+                assert(bits_first == 0x3f800000u);
+                assert(bits_second == 0x3f800000u);
+            }
+            // Every byte outside [0x2448, 0x254C) must remain identical to initial.
+            const auto* init_raw = reinterpret_cast<const std::uint8_t*>(&initial);
+            for (std::size_t i = 0; i < sizeof(decoder); ++i) {
+                if (i < 0x2448u || i >= 0x254cu) {
+                    assert(raw[i] == init_raw[i]);
+                }
+            }
+        }
+    }
+}
+
+void test_audio_index_compact_even() {
+    audio_index_compact_even(nullptr);
+
+    // Null entries with count 0 or 1 must return safely without mutating fields.
+    for (std::uint32_t n = 0u; n < 2u; ++n) {
+        AudioIndex idx{nullptr, 0xffffffffu, 0x89abcdefu, 0x13579bdfu, n, 0xfedcba98u};
+        audio_index_compact_even(&idx);
+        assert(idx.entries == nullptr && idx.stride == 0xffffffffu &&
+               idx.covered_units == 0x89abcdefu && idx.capacity == 0x13579bdfu &&
+               idx.count == n && idx.growth == 0xfedcba98u);
+    }
+
+    // Compact counts 0..65 across wrapping stride boundaries, repeating 10 passes each.
+    const std::uint32_t strides[] = {0u, 1u, 2u, 3u, 0x7fffffffu, 0x80000000u, 0xffffffffu, 0x12345678u};
+    for (std::uint32_t stride : strides) {
+        for (std::uint32_t n = 0u; n <= 65u; ++n) {
+            std::uint32_t storage[70]{};
+            std::uint32_t before[70]{};
+            for (std::uint32_t i = 0u; i < 70u; ++i) {
+                storage[i] = (i + n * 313u + stride) ^ 0xa5a55a5au;
+            }
+            AudioIndex idx{storage + 2, stride, 0x89abcdefu, 0x13579bdfu, n, 0xfedcba98u};
+            for (unsigned pass = 0u; pass < 10u; ++pass) {
+                const std::uint32_t old_count = idx.count;
+                const std::uint32_t old_stride = idx.stride;
+                const std::uint32_t old_covered = idx.covered_units;
+                std::memcpy(before, storage, sizeof(storage));
+
+                audio_index_compact_even(&idx);
+
+                const std::uint32_t exp_count = old_count < 2u ? old_count : (old_count >> 1u);
+                const std::uint32_t exp_stride = old_count < 2u ? old_stride : (old_stride * 2u);
+                const std::uint32_t exp_covered =
+                    old_count < 2u ? old_covered : (exp_count * exp_stride);
+                assert(idx.entries == storage + 2);
+                assert(idx.count == exp_count);
+                assert(idx.stride == exp_stride);
+                assert(idx.covered_units == exp_covered);
+                assert(idx.capacity == 0x13579bdfu);
+                assert(idx.growth == 0xfedcba98u);
+                for (std::uint32_t i = 0u; i < 70u; ++i) {
+                    const std::uint32_t expected =
+                        (old_count >= 2u && i >= 2u && i < exp_count + 2u)
+                            ? before[2u + (i - 2u) * 2u]
+                            : before[i];
+                    assert(storage[i] == expected);
+                }
+            }
+        }
+    }
+}
+
+void test_audio_resample_phase_at_count() {
+    // Nonpositive counts return 0x4000 even for null decoder.
+    assert(audio_resample_phase_at_count(nullptr, 0) == 0x4000);
+    assert(audio_resample_phase_at_count(nullptr, -1) == 0x4000);
+    assert(audio_resample_phase_at_count(nullptr, std::numeric_limits<std::int32_t>::min()) == 0x4000);
+    assert(audio_resample_phase_at_count(nullptr, 5) == 0x4000);
+
+    AudioDecoder decoder{};
+    std::memset(static_cast<void*>(&decoder), 0x5A, sizeof(decoder));
+
+    // Zero increment holds phase at 0x4000 across all positive counts.
+    decoder.resample_step_q15 = 0;
+    decoder.resample_chunk_input_limit = 1152;
+    assert(audio_resample_phase_at_count(&decoder, 10) == 0x4000);
+
+    // Unity 1:1 step (32768) wraps cleanly modulo 32768 back to 0x4000.
+    decoder.resample_step_q15 = 32768;
+    decoder.resample_chunk_input_limit = 1152;
+    assert(audio_resample_phase_at_count(&decoder, 1) == 0x4000);
+    assert(audio_resample_phase_at_count(&decoder, 17) == 0x4000);
+
+    // 1.5x step (49152) with chunk limit 1: 0x4000 + 0xc000 = 0x10000 -> 0 -> 0x4000 -> ...
+    decoder.resample_step_q15 = 49152;
+    decoder.resample_chunk_input_limit = 1;
+    assert(audio_resample_phase_at_count(&decoder, 1) == 0);
+    assert(audio_resample_phase_at_count(&decoder, 2) == 0x4000);
+    assert(audio_resample_phase_at_count(&decoder, 3) == 0);
+
+    // Negative / signed-overflow 32-bit wraparound cases (matches source-982 semantics).
+    // increment = 0x7fffffff * 1 = 0x7fffffff:
+    // step 1: sum = 0x4000 + 0x7fffffff = 0x80003fff (negative in i32: -0x7fffc001)
+    //         -(0x7fffc001 % 0x8000) = -0x4001 = -16385.
+    decoder.resample_step_q15 = 0x7fffffff;
+    decoder.resample_chunk_input_limit = 1;
+    const AudioDecoder before = decoder;
+    assert(audio_resample_phase_at_count(&decoder, 1) == -16385);
+    // step 2: sum = (-16385 as u32 = 0xffffbfff) + 0x7fffffff = 0x7fffbffe -> % 0x8000 = 0x3ffe (16382).
+    assert(audio_resample_phase_at_count(&decoder, 2) == 16382);
+    // Boundary sum == 0x80000000 -> negative remainder 0.
+    decoder.resample_step_q15 = static_cast<std::int32_t>(0x7fffc000u);
+    decoder.resample_chunk_input_limit = 1;
+    assert(audio_resample_phase_at_count(&decoder, 1) == 0);
+    // Negative increment (-1): 0x4000 - 1 = 0x3fff; after 0x4001 steps reaches -1.
+    decoder.resample_step_q15 = -1;
+    decoder.resample_chunk_input_limit = 1;
+    assert(audio_resample_phase_at_count(&decoder, 1) == 0x3fff);
+    assert(audio_resample_phase_at_count(&decoder, 0x4000) == 0);
+    assert(audio_resample_phase_at_count(&decoder, 0x4001) == -1);
+    assert(audio_resample_phase_at_count(&decoder, 0x4002) == -2);
+
+    // Ensure non-positive counts also leave decoder completely untouched.
+    decoder.resample_step_q15 = 0x7fffffff;
+    decoder.resample_chunk_input_limit = 1;
+    assert(audio_resample_phase_at_count(&decoder, 0) == 0x4000);
+    assert(audio_resample_phase_at_count(&decoder, -5) == 0x4000);
+    assert(std::memcmp(&decoder, &before, sizeof(decoder)) == 0);
+}
+
 } // namespace
 
 int main() {
@@ -1619,6 +2058,13 @@ int main() {
     test_audio_buffer_read_range_and_exact_callback();
     test_audio_input_read_dispatch();
     test_audio_input_read_loop();
+    test_audio_bitstream_read16();
+    test_audio_frame_header_plausible();
+    test_audio_frame_headers_compatible();
+    test_audio_frame_reuse_buffered();
+    test_audio_unity_arrays_initialize();
+    test_audio_index_compact_even();
+    test_audio_resample_phase_at_count();
     std::printf("PASS: test-decode-worker\n");
     return 0;
 }

@@ -56,8 +56,14 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    exact-read callback (`audio_buffer_read_range`,
    `audio_buffered_read_exact_callback`), audio input read dispatch &
    accumulating read loop (`audio_input_read_dispatch`,
-   `audio_input_read_loop`), stereo bridge, and Q15 resample output count
-   (`source-246`..`source-2240`).
+   `audio_input_read_loop`), bitstream 16-bit reader (`audio_bitstream_read16`),
+   frame header plausibility/compatibility (`audio_frame_header_plausible`,
+   `audio_frame_headers_compatible`), buffered frame reuse
+   (`audio_frame_reuse_buffered`), unity array initialization
+   (`audio_unity_arrays_initialize`), even-entry index compaction
+   (`audio_index_compact_even`), stereo bridge, and Q15 resample phase & output
+   count (`audio_resample_phase_at_count`, `audio_resample_output_count`,
+   `source-246`..`source-2240`; completes the `audio-*` batch cluster).
 6. **`network/`** (`integrated`): `WsNetworkCloudStorage`, `WsNetworkHTTP`,
    `HttpConnection` reset, HTTP response string erase / request header append,
    cloud device select, `ApplicationService` ctor, and the four

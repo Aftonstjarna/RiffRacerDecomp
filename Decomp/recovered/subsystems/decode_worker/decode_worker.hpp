@@ -119,26 +119,43 @@ static_assert(sizeof(AudioBuffer32) == 0x28, "AudioBuffer32 size");
 
 /// Embedded format-selection state inside AudioDecoder (+0x6DA8..+0x6EB7).
 struct DecodeFormatState {
-    std::int32_t format_id = 0;
-    std::uint32_t flags = 0;
-    std::uint8_t unknown_08[0x18]{};
-    std::uint8_t format_table[0xF0]{};
+    std::int32_t format_id = 0;         // +0x00 (+0x6DA8)
+    std::uint32_t flags = 0;            // +0x04 (+0x6DAC)
+    std::uint8_t unknown_08[0x0C]{};    // +0x08..+0x13 (+0x6DB0..+0x6DBB)
+    std::uint32_t frame_count = 0;      // +0x14 (+0x6DBC)
+    std::uint8_t unknown_18[0x08]{};    // +0x18..+0x1F (+0x6DC0..+0x6DC7)
+    std::uint8_t format_table[0xF0]{};  // +0x20..+0x10F (+0x6DC8..+0x6EB7)
 };
 
+static_assert(offsetof(DecodeFormatState, frame_count) == 0x14,
+              "DecodeFormatState frame_count offset");
 static_assert(sizeof(DecodeFormatState) == 0x110, "DecodeFormatState size");
 
 /// Unified 0x6FC8-byte AudioDecoder combining observed regions across decode,
-/// stream, buffer, backend, metadata, and resample routines.
+/// stream, buffer, backend, metadata, frame, bitstream, unity-array, and resample routines.
 struct AudioDecoder {
     std::uint8_t unknown_0000[0x0004]{};                 // +0x0000..+0x0003
     std::uint32_t state_0004 = 0;                        // +0x0004
-    std::uint8_t unknown_0008[0x4BA0 - 0x0008]{};        // +0x0008..+0x4B9F
+    std::uint8_t unknown_0008[0x2448 - 0x0008]{};        // +0x0008..+0x2447
+    std::uint32_t unity_word_2448 = 0;                   // +0x2448
+    float unity_first[32]{};                             // +0x244C..+0x24CB
+    float unity_second[32]{};                            // +0x24CC..+0x254B
+    std::uint8_t saved_frame_bytes[0x24]{};              // +0x254C..+0x256F
+    std::uint32_t frame_repeats = 0;                     // +0x2570
+    std::uint8_t unknown_2574[0x4BA0 - 0x2574]{};        // +0x2574..+0x4B9F
     std::int32_t resample_step_q15 = 0;                  // +0x4BA0
     std::uint8_t unknown_4BA4[0x4CB4 - 0x4BA4]{};        // +0x4BA4..+0x4CB3
     std::uint32_t stereo_callback_address = 0;           // +0x4CB4
-    std::uint8_t unknown_4CB8[0x4CEC - 0x4CB8]{};        // +0x4CB8..+0x4CEB
+    std::uint8_t unknown_4CB8[0x4CE8 - 0x4CB8]{};        // +0x4CB8..+0x4CE7
+    std::uint32_t frame_mode = 0;                        // +0x4CE8
     std::int32_t resample_chunk_input_limit = 0;         // +0x4CEC
-    std::uint8_t unknown_4CF0[0x6CD8 - 0x4CF0]{};        // +0x4CF0..+0x6CD7
+    std::uint8_t unknown_4CF0[0x4CF4 - 0x4CF0]{};        // +0x4CF0..+0x4CF3
+    std::uint32_t frame_read_prefix = 0;                 // +0x4CF4
+    std::uint8_t unknown_4CF8[0x4D4C - 0x4CF8]{};        // +0x4CF8..+0x4D4B
+    std::uint32_t bitstream_bit_offset = 0;              // +0x4D4C
+    std::uint8_t unknown_4D50[0x4DA0 - 0x4D50]{};        // +0x4D50..+0x4D9F (32-bit cursor at +0x4D50)
+    std::uint32_t frame_copy_size = 0;                   // +0x4DA0
+    std::uint8_t unknown_4DA4[0x6CD8 - 0x4DA4]{};        // +0x4DA4..+0x6CD7 (32-bit buffered at +0x6CA8)
     std::uint32_t state_6cd8 = 0;                        // +0x6CD8
     std::uint32_t state_6cdc = 0;                        // +0x6CDC
     std::uint32_t state_6ce0 = 0;                        // +0x6CE0
@@ -147,7 +164,8 @@ struct AudioDecoder {
     std::uint32_t state_6d00 = 0;                        // +0x6D00
     std::uint32_t state_6d04 = 0;                        // +0x6D04
     std::uint32_t state_6d08 = 0;                        // +0x6D08
-    std::uint8_t unknown_6D0C[0x6D3C - 0x6D0C]{};        // +0x6D0C..+0x6D3B
+    std::uint8_t unknown_6D0C[0x6D38 - 0x6D0C]{};        // +0x6D0C..+0x6D37
+    std::uint32_t frame_prefix = 0;                      // +0x6D38
     std::uint32_t backend_table_address = 0;             // +0x6D3C
     std::int32_t state_6d40 = 0;                         // +0x6D40
     std::uint32_t cached_position = 0;                   // +0x6D44
@@ -168,9 +186,18 @@ struct AudioDecoder {
 };
 
 static_assert(offsetof(AudioDecoder, state_0004) == 0x0004, "state_0004 offset");
+static_assert(offsetof(AudioDecoder, unity_word_2448) == 0x2448, "unity_word_2448 offset");
+static_assert(offsetof(AudioDecoder, unity_first) == 0x244C, "unity_first offset");
+static_assert(offsetof(AudioDecoder, unity_second) == 0x24CC, "unity_second offset");
+static_assert(offsetof(AudioDecoder, saved_frame_bytes) == 0x254C, "saved_frame_bytes offset");
+static_assert(offsetof(AudioDecoder, frame_repeats) == 0x2570, "frame_repeats offset");
 static_assert(offsetof(AudioDecoder, resample_step_q15) == 0x4BA0, "resample_step_q15 offset");
 static_assert(offsetof(AudioDecoder, stereo_callback_address) == 0x4CB4, "stereo_callback_address offset");
+static_assert(offsetof(AudioDecoder, frame_mode) == 0x4CE8, "frame_mode offset");
 static_assert(offsetof(AudioDecoder, resample_chunk_input_limit) == 0x4CEC, "resample_chunk_input_limit offset");
+static_assert(offsetof(AudioDecoder, frame_read_prefix) == 0x4CF4, "frame_read_prefix offset");
+static_assert(offsetof(AudioDecoder, bitstream_bit_offset) == 0x4D4C, "bitstream_bit_offset offset");
+static_assert(offsetof(AudioDecoder, frame_copy_size) == 0x4DA0, "frame_copy_size offset");
 static_assert(offsetof(AudioDecoder, state_6cd8) == 0x6CD8, "state_6cd8 offset");
 static_assert(offsetof(AudioDecoder, state_6cdc) == 0x6CDC, "state_6cdc offset");
 static_assert(offsetof(AudioDecoder, state_6ce0) == 0x6CE0, "state_6ce0 offset");
@@ -178,6 +205,7 @@ static_assert(offsetof(AudioDecoder, state_6ce4) == 0x6CE4, "state_6ce4 offset")
 static_assert(offsetof(AudioDecoder, state_6d00) == 0x6D00, "state_6d00 offset");
 static_assert(offsetof(AudioDecoder, state_6d04) == 0x6D04, "state_6d04 offset");
 static_assert(offsetof(AudioDecoder, state_6d08) == 0x6D08, "state_6d08 offset");
+static_assert(offsetof(AudioDecoder, frame_prefix) == 0x6D38, "frame_prefix offset");
 static_assert(offsetof(AudioDecoder, backend_table_address) == 0x6D3C, "backend_table_address offset");
 static_assert(offsetof(AudioDecoder, state_6d40) == 0x6D40, "state_6d40 offset");
 static_assert(offsetof(AudioDecoder, cached_position) == 0x6D44, "cached_position offset");
@@ -272,6 +300,37 @@ struct AudioInputReadLoopHooks {
     AudioInputReadFn (*resolve_read)(const AudioDecoder* decoder, void* user_data) = nullptr;
     void* user_data = nullptr;
 };
+
+/// Portable native-pointer bitstream cursor state (original AudioDecoder
+/// +0x4D4C bit_offset and +0x4D50 cursor, VA 0x58eab0).
+struct AudioBitstreamState {
+    std::uint32_t bit_offset = 0;
+    const std::uint8_t* cursor = nullptr;
+};
+
+/// Hooks and native-pointer bindings for buffered audio frame reuse (VA 0x58f4a0).
+struct AudioFrameReuseHooks {
+    std::uint8_t* buffered = nullptr;        // original AudioDecoder +0x6CA8
+    AudioBitstreamState* bitstream = nullptr; // optional native cursor synced with +0x4D4C/+0x4D50
+    void* (*copy_bytes)(void* dst, const void* src, std::size_t bytes, void* user_data) = nullptr;
+    std::uint32_t (*read16)(AudioDecoder* decoder,
+                            AudioBitstreamState* bitstream,
+                            void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Portable audio frame-index table (VA 0x5960b0; original x86 24-byte layout).
+struct AudioIndex {
+    std::uint32_t* entries = nullptr;  // original +0x00
+    std::uint32_t stride = 0;          // original +0x04
+    std::uint32_t covered_units = 0;   // original +0x08 (count * stride mod 2^32)
+    std::uint32_t capacity = 0;        // original +0x0C
+    std::uint32_t count = 0;           // original +0x10
+    std::uint32_t growth = 0;          // original +0x14 (untouched by compaction)
+};
+static_assert(sizeof(void*) != 4 || sizeof(AudioIndex) == 24, "AudioIndex 32-bit size");
+static_assert(sizeof(void*) != 4 || offsetof(AudioIndex, count) == 16, "AudioIndex 32-bit count offset");
+static_assert(sizeof(void*) != 4 || offsetof(AudioIndex, growth) == 20, "AudioIndex 32-bit growth offset");
 
 /// Packed 32-byte metadata state record (VA 0x58b2c0), preserving byte +7.
 #pragma pack(push, 1)
@@ -509,5 +568,38 @@ std::int32_t audio_input_read_loop(AudioDecoder* decoder,
                                    void* buffer,
                                    std::int32_t count,
                                    const AudioInputReadLoopHooks& hooks);
+
+/// Reads 16 shifted big-endian bits from a 3-byte window at state->cursor and
+/// advances bit_offset and cursor using x86 SAR-by-3 semantics (original VA 0x58eab0).
+std::uint32_t audio_bitstream_read16(AudioBitstreamState* state);
+
+/// Pure scalar MPEG audio frame header plausibility predicate: 11 sync bits,
+/// nonzero layer, bitrate index != 15, sample-rate index != 3 (original VA 0x58eb00).
+int audio_frame_header_plausible(std::uint32_t header);
+
+/// Pure scalar MPEG audio frame header compatibility predicate: equality under
+/// mask 0xfffe0c00 and agreement on mono mode (bits 7..6 == 3) (original VA 0x58f460).
+int audio_frame_headers_compatible(std::uint32_t first, std::uint32_t second);
+
+/// Reuses a buffered audio frame when format_state.frame_count and frame_repeats
+/// permit, resetting flags/bitstream, copying saved_frame_bytes in mode 3, and
+/// optionally reading a 16-bit prefix (original VA 0x58f4a0).
+int audio_frame_reuse_buffered(AudioDecoder* decoder,
+                               const AudioFrameReuseHooks& hooks = {});
+
+/// Clears unity_word_2448 (+0x2448) and initializes unity_second (+0x24CC) and
+/// unity_first (+0x244C) to 1.0f in the observed second-before-first store order
+/// (original VA 0x58a120).
+void audio_unity_arrays_initialize(AudioDecoder* decoder);
+
+/// Compacts even-indexed AudioIndex entries when count >= 2, doubling stride,
+/// halving count, and recomputing covered_units modulo 2^32 (original VA 0x5960b0).
+void audio_index_compact_even(AudioIndex* index);
+
+/// Iterates Q15 resample phase from 0x4000 for count > 0 steps using wrapped
+/// 32-bit increment (resample_step_q15 * resample_chunk_input_limit) and signed
+/// remainder modulo 32768 (original VA 0x5908d0).
+std::int32_t audio_resample_phase_at_count(const AudioDecoder* decoder,
+                                           std::int32_t count);
 
 } // namespace rr::recovered::decode_worker
