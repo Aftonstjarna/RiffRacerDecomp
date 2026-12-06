@@ -73,13 +73,14 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
    `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
    `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.
-10. **`worker/`** (`integrated`): consolidates 32 oracle-verified first-party
+10. **`worker/`** (`integrated`): consolidates 42 oracle-verified first-party
     worker thread lifecycle, application/embedded/state construction, resource
     handle & async state-machine update, request handoff, slot/record/reference
-    lifecycle, queue dispatch, cleanup, and full worker-view lifecycle,
-    reference-vector storage, and priority sort/heap/pivot routines
-    (`worker_dispatch`, `destroy_worker_thread`, `delete_worker_thread`,
-    `start_worker_thread`, `create_application_worker`,
+    lifecycle, queue dispatch, cleanup, worker-view lifecycle/storage/sort,
+    byte-vector growth/append/reallocation, narrow-string helpers, 12-byte
+    record destruction/reallocation, and pooled pair-vector reallocation
+    routines (`worker_dispatch`, `destroy_worker_thread`,
+    `delete_worker_thread`, `start_worker_thread`, `create_application_worker`,
     `construct_worker_state`, `construct_worker_embedded`,
     `construct_resource_name_handle`, `set_worker_resource_handle`,
     `update_worker_resource_states`, `worker_request`, `clear_record_range`,
@@ -90,8 +91,13 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `reallocate_worker_view_pointer_vector`,
     `release_worker_view_pointer_vector_storage`, `worker_view_pivot_order`,
     `worker_view_heap_push`, `worker_view_heap_sift`,
-    `worker_view_heap_prepare`, `worker_view_heap_finish`, and
-    `worker_view_pointer_small_sort`, `source-237`..`source-2223`).
+    `worker_view_heap_prepare`, `worker_view_heap_finish`,
+    `worker_view_pointer_small_sort`, `reallocate_worker_byte_vector`,
+    `ensure_worker_byte_vector_spare`, `append_worker_byte_vector`,
+    `construct_worker_empty_string`, `compose_worker_string`,
+    `replace_worker_narrow_range`, `destroy_worker_record12`,
+    `destroy_worker_record12_range`, `reallocate_worker_record12_vector`, and
+    `reallocate_worker_pair_vector`, `source-237`..`source-2223`).
 11. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
     prioritize first-party `ga*` / `el*` / `ws*` code over third-party libraries
     (Bullet, Lua, MSVC STL, mpg123), and require genuine `original_*` /

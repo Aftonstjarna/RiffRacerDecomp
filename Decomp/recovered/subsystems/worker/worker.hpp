@@ -6,6 +6,10 @@
 // construction, release, reference-vector storage, and priority sort/heap/pivot
 // operations:
 //   - worker-resource-name-handle-construct (VA 0x418010, RVA 0x18010, source-1710)
+//   - worker-pair-vector-reallocate         (VA 0x41C5E0, RVA 0x1C5E0, source-1982)
+//   - worker-record12-reallocate            (VA 0x41DA10, RVA 0x1DA10, source-1984)
+//   - worker-record12-range-destroy         (VA 0x41DB40, RVA 0x1DB40, source-2020)
+//   - worker-record12-destroy-one           (VA 0x41DDE0, RVA 0x1DDE0, source-1964)
 //   - worker-view-release                   (VA 0x421E00, RVA 0x21E00, source-2216)
 //   - worker-state-construct                (VA 0x4242E0, RVA 0x242E0, source-410)
 //   - worker-view-pivot-order               (VA 0x42C5C0, RVA 0x2C5C0, source-1553)
@@ -20,6 +24,7 @@
 //   - worker-ref-pointer-range-copy         (VA 0x43F030, RVA 0x3F030, source-1509)
 //   - worker-resource-handle-set            (VA 0x43F140, RVA 0x3F140, source-1903)
 //   - worker-view-construct                 (VA 0x454790, RVA 0x54790, source-2205)
+//   - worker-empty-string-construct         (VA 0x4571B0, RVA 0x571B0, source-1508)
 //   - worker-embedded-construct             (VA 0x482BC0, RVA 0x82BC0, source-2000)
 //   - worker-delete                         (VA 0x48DB80, RVA 0x8DB80, source-240)
 //   - worker-destroy                        (VA 0x48DBB0, RVA 0x8DBB0, source-238)
@@ -35,8 +40,13 @@
 //   - worker-reference-range-clear          (VA 0x499710, RVA 0x99710, source-1163)
 //   - worker-record-range-clear             (VA 0x49A940, RVA 0x9A940, source-1125)
 //   - worker-request                        (VA 0x4A1870, RVA 0xA1870, source-247)
+//   - worker-byte-vector-ensure-spare       (VA 0x519D50, RVA 0x119D50, source-1216)
+//   - worker-byte-vector-reallocate         (VA 0x51A450, RVA 0x11A450, source-1910)
 //   - worker-thread-create                  (VA 0x528120, RVA 0x127120, source-1972)
 //   - worker-resource-state-update          (VA 0x59EFD0, RVA 0x19DFD0, source-1712)
+//   - worker-byte-vector-append             (VA 0x5C20E0, RVA 0x1C20E0, source-1210)
+//   - worker-narrow-range-replace           (VA 0x5C2140, RVA 0x1C2140, source-1292)
+//   - worker-string-compose                 (VA 0x5C21D0, RVA 0x1C21D0, source-1268)
 //
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -65,6 +75,9 @@ inline constexpr float kWorkerViewHalfFovAngle = 0.52359879f; // 0x3f060a92
 inline constexpr float kWorkerViewAspect4x3 = 4.0f / 3.0f;   // 0x3faaaaab
 inline constexpr float kWorkerViewAspect16x9 = 16.0f / 9.0f; // 0x3fe38e39
 inline constexpr std::uint32_t kWorkerViewVectorMaxCapacity = 0x3fffffffu;
+inline constexpr std::uint32_t kWorkerPairVectorMaxCapacity = 0x1fffffffu;
+inline constexpr std::uint32_t kWorkerRecord12VectorMaxCapacity = 0x15555555u;
+inline constexpr const char* kWorkerVectorTooLongMessage = "vector<T> too long";
 inline constexpr std::size_t kWorkerViewSortKeyOffset = 0x188u;
 inline constexpr std::uint8_t kRecordResetByte600 = 0x80u;
 inline constexpr std::uint32_t kWorkerSlotCount = 2u;
@@ -985,5 +998,216 @@ void worker_view_heap_finish(WorkerViewSortItem** first,
 /// Stable insertion sort over half-open [first, last) by signed priority at +0x188
 /// (original VA 0x42C920, RVA 0x2C920, source-1535).
 void worker_view_pointer_small_sort(WorkerViewSortItem** first, WorkerViewSortItem** last);
+
+// ---------------------------------------------------------------------------
+// Worker byte-vector storage/growth/append, narrow-string helpers,
+// 12-byte record destruction/reallocation, and pooled pair-vector reallocation.
+// ---------------------------------------------------------------------------
+
+/// Dynamic byte vector (VAs 0x5C20E0, 0x519D50, 0x51A450;
+/// source-1210, source-1216, source-1910).
+struct WorkerByteVector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+/// Explicit allocation, move, error, and sub-step hooks for WorkerByteVector
+/// operations (VAs 0x51A450, 0x519D50, 0x5C20E0).
+struct WorkerByteVectorHooks {
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void* (*move_bytes)(void* dst, const void* src, std::size_t bytes, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    /// Optional overrides for chained sub-calls; when null, the integrated
+    /// subsystem routines are called directly.
+    void (*reallocate_override)(WorkerByteVector* vector,
+                                std::uint32_t capacity,
+                                void* user_data) = nullptr;
+    void (*ensure_spare_override)(WorkerByteVector* vector,
+                                  std::uint32_t count,
+                                  void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for compose_worker_string (VA 0x5C21D0, source-1268).
+struct WorkerStringComposeHooks {
+    InlineNarrowText* (*append_substring)(InlineNarrowText* target,
+                                          const InlineNarrowText* source,
+                                          std::uint32_t offset,
+                                          std::uint32_t count,
+                                          void* user_data) = nullptr;
+    InlineNarrowText* (*move_construct)(InlineNarrowText* output,
+                                        InlineNarrowText* source,
+                                        void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for replace_worker_narrow_range (VA 0x5C2140, source-1292).
+struct WorkerNarrowRangeReplaceHooks {
+    InlineNarrowText* (*erase)(InlineNarrowText* target,
+                               std::uint32_t offset,
+                               std::uint32_t count,
+                               void* user_data) = nullptr;
+    InlineNarrowText* (*replace)(InlineNarrowText* target,
+                                 std::uint32_t offset,
+                                 std::uint32_t count,
+                                 const char* source,
+                                 std::uint32_t source_count,
+                                 void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Portable representation of the 12-byte worker record (original PE32:
+/// +0x00 opaque word, +0x04 signed resource handle, +0x08 vbtable(+4) object;
+/// VAs 0x41DDE0, 0x41DB40, 0x41DA10; source-1964, source-2020, source-1984).
+struct WorkerRecord12 {
+    std::uint32_t opaque = 0;          // original +0x00
+    std::int32_t handle = -1;          // original +0x04
+    WorkerVb4Object* object = nullptr; // original +0x08
+};
+
+/// Dynamic vector of WorkerRecord12 records (VA 0x41DA10, source-1984).
+struct WorkerRecord12Vector {
+    WorkerRecord12* begin = nullptr;
+    WorkerRecord12* end = nullptr;
+    WorkerRecord12* capacity_end = nullptr;
+};
+
+/// Explicit pool and virtual-base release hooks for WorkerRecord12 destruction
+/// (VAs 0x41DDE0, 0x41DB40; source-1964, source-2020).
+struct WorkerRecord12DestroyHooks {
+    WorkerResourceNamePool* (*get_pool)(void* user_data) = nullptr;
+    void (*remove_handle)(WorkerResourceNamePool* pool,
+                          std::int32_t handle,
+                          void* user_data) = nullptr;
+    WorkerReleaseHooks release_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for reallocate_worker_record12_vector (VA 0x41DA10, source-1984).
+/// When copy_construct / destroy_range are null, integrated record copy/retain and
+/// destroy_worker_record12_range are used.
+struct WorkerRecord12VectorHooks {
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    void (*copy_construct)(WorkerRecord12* first,
+                           WorkerRecord12* last,
+                           WorkerRecord12* destination,
+                           std::uint32_t capacity,
+                           void* user_data) = nullptr;
+    void (*destroy_range)(WorkerRecord12* first,
+                          WorkerRecord12* last,
+                          std::int32_t count,
+                          void* user_data) = nullptr;
+    WorkerRecord12DestroyHooks destroy_hooks{};
+    void* user_data = nullptr;
+};
+
+/// 8-byte worker pair: pooled string offset and opaque value (VA 0x41C5E0, source-1982).
+struct WorkerPair {
+    std::uint32_t name_offset = 0;
+    std::uint32_t value = 0;
+};
+static_assert(sizeof(WorkerPair) == 8u, "WorkerPair size mismatch");
+
+/// Dynamic vector of WorkerPair elements (VA 0x41C5E0, source-1982).
+struct WorkerPairVector {
+    WorkerPair* begin = nullptr;
+    WorkerPair* end = nullptr;
+    WorkerPair* capacity_end = nullptr;
+};
+
+/// Explicit hooks for reallocate_worker_pair_vector (VA 0x41C5E0, source-1982).
+struct WorkerPairVectorHooks {
+    const std::uint8_t* pool_base = nullptr;
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    void (*construct_name)(std::uint32_t* slot, const char* text, void* user_data) = nullptr;
+    void (*release_name)(std::uint32_t* slot, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Reallocates a WorkerByteVector to `capacity` bytes (original VA 0x51A450,
+/// RVA 0x11A450, source-1910): allocates when nonzero, unconditionally moves
+/// logical bytes, reloads begin/end before computing final size and freeing old
+/// storage, and updates begin/capacity_end/end. Returns false on allocation failure
+/// when on_bad_alloc returns without throwing.
+bool reallocate_worker_byte_vector(WorkerByteVector& vector,
+                                   std::uint32_t capacity,
+                                   const WorkerByteVectorHooks& hooks = {});
+
+/// Ensures at least `count` spare bytes in a WorkerByteVector (original VA 0x519D50,
+/// RVA 0x119D50, source-1216) using 32-bit unsigned capacity checks, length-error
+/// guard ("vector<T> too long"), and 1.5x geometric growth delegating to
+/// reallocate_worker_byte_vector (or hooks.reallocate_override). Returns false if
+/// on_length_error or allocation failure returns without throwing.
+bool ensure_worker_byte_vector_spare(WorkerByteVector& vector,
+                                     std::uint32_t count,
+                                     const WorkerByteVectorHooks& hooks = {});
+
+/// Appends one byte from `source` to a WorkerByteVector (original VA 0x5C20E0,
+/// RVA 0x1C20E0, source-1210), preserving internal-element offsets across growth
+/// via ensure_worker_byte_vector_spare (or hooks.ensure_spare_override), writing
+/// when end is non-null, and advancing end by 1.
+bool append_worker_byte_vector(WorkerByteVector& vector,
+                               const std::uint8_t* source,
+                               const WorkerByteVectorHooks& hooks = {});
+
+/// Initializes an InlineNarrowText to an empty inline string (capacity 15,
+/// length 0, buffer[0] = 0; original VA 0x4571B0, RVA 0x571B0, source-1508),
+/// leaving buffer[1..15] untouched, and returns `destination`.
+InlineNarrowText* construct_worker_empty_string(InlineNarrowText* destination);
+
+/// Appends all of `right` onto `left` (offset 0, count 0xffffffff) and
+/// move-constructs the returned string into `output` (original VA 0x5C21D0,
+/// RVA 0x1C21D0, source-1268), returning `output`.
+InlineNarrowText* compose_worker_string(InlineNarrowText* output,
+                                        InlineNarrowText* left,
+                                        const InlineNarrowText* right,
+                                        const WorkerStringComposeHooks& hooks = {});
+
+/// Converts iterator pointers into 32-bit unsigned offset/count with the
+/// original null-pointer rules and dispatches to erase or replace (original
+/// VA 0x5C2140, RVA 0x1C2140, source-1292), returning `&target`.
+InlineNarrowText* replace_worker_narrow_range(InlineNarrowText& target,
+                                              const char* first,
+                                              const char* last,
+                                              const char* source_first,
+                                              const char* source_last,
+                                              const WorkerNarrowRangeReplaceHooks& hooks = {});
+
+/// Destroys one WorkerRecord12 (original VA 0x41DDE0, RVA 0x1DDE0, source-1964):
+/// releases optional vbtable(+4) object refcount (before loading handle), then
+/// decrements and conditionally removes any nonnegative pool handle and sets
+/// handle = -1. Leaves opaque and object intact.
+void destroy_worker_record12(WorkerRecord12& record,
+                             const WorkerRecord12DestroyHooks& hooks = {});
+
+/// Destroys a half-open range [first, last) of WorkerRecord12 entries in forward
+/// order (original VA 0x41DB40, RVA 0x1DB40, source-2020).
+void destroy_worker_record12_range(WorkerRecord12* first,
+                                   WorkerRecord12* last,
+                                   const WorkerRecord12DestroyHooks& hooks = {});
+
+/// Reallocates a WorkerRecord12Vector to `capacity` entries (original VA 0x41DA10,
+/// RVA 0x1DA10, source-1984): guards capacity > 0x15555555, allocates, copy-constructs
+/// existing records (freeing replacement on exception), destroys and frees old storage,
+/// and updates begin/end/capacity_end. Returns false if on_bad_alloc returns without throwing.
+bool reallocate_worker_record12_vector(WorkerRecord12Vector& vector,
+                                       std::uint32_t capacity,
+                                       const WorkerRecord12VectorHooks& hooks = {});
+
+/// Reallocates a WorkerPairVector to `capacity` pairs (original VA 0x41C5E0,
+/// RVA 0x1C5E0, source-1982): guards capacity > 0x1fffffff, allocates, reconstructs
+/// pooled strings from `pool_base + name_offset + 4` and copies values (rolling back
+/// on exception), releases old names and buffer, and updates begin/end/capacity_end.
+/// Returns false if on_bad_alloc returns without throwing.
+bool reallocate_worker_pair_vector(WorkerPairVector& vector,
+                                   std::uint32_t capacity,
+                                   const WorkerPairVectorHooks& hooks = {});
 
 } // namespace rr::recovered::worker

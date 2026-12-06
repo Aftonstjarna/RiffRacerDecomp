@@ -14,6 +14,7 @@
 
 namespace {
 
+using rr::recovered::InlineNarrowText;
 using namespace rr::recovered::worker;
 
 struct Vb0Pair {
@@ -2059,6 +2060,670 @@ void test_worker_view_heap_and_small_sort() {
     }
 }
 
+// 25. worker-byte-vector-reallocate, ensure-spare, append
+//     (source-1910 VA 0x51A450, source-1216 VA 0x519D50, source-1210 VA 0x5C20E0)
+void test_worker_byte_vector_lifecycle() {
+    // A. reallocate_worker_byte_vector: call order, zero-byte move, reload end during move, bad alloc.
+    {
+        struct Env {
+            WorkerByteVector* vec = nullptr;
+            std::vector<std::string> log;
+            std::size_t alloc_bytes = 0u;
+            void* freed_ptr = nullptr;
+            bool fail_alloc = false;
+            bool mutate_end_in_move = false;
+        };
+        auto alloc_fn = [](std::size_t bytes, void* ud) -> void* {
+            auto* env = static_cast<Env*>(ud);
+            env->alloc_bytes = bytes;
+            env->log.push_back("alloc:" + std::to_string(bytes));
+            if (env->fail_alloc) {
+                return nullptr;
+            }
+            return std::malloc(bytes);
+        };
+        auto free_fn = [](void* ptr, void* ud) {
+            auto* env = static_cast<Env*>(ud);
+            env->freed_ptr = ptr;
+            env->log.push_back("free");
+            std::free(ptr);
+        };
+        auto move_fn = [](void* dst, const void* src, std::size_t bytes, void* ud) -> void* {
+            auto* env = static_cast<Env*>(ud);
+            env->log.push_back("move:" + std::to_string(bytes));
+            if (bytes != 0u) {
+                std::memmove(dst, src, bytes);
+            }
+            if (env->mutate_end_in_move && env->vec != nullptr) {
+                env->vec->end = env->vec->begin + 2;
+            }
+            return dst;
+        };
+        auto bad_alloc_fn = [](void* ud) {
+            static_cast<Env*>(ud)->log.push_back("bad_alloc");
+        };
+
+        // Empty null -> 0 capacity still calls move_bytes(0), skips alloc & free.
+        WorkerByteVector v{};
+        Env env{&v, {}, 0u, nullptr, false, false};
+        WorkerByteVectorHooks hooks{alloc_fn, free_fn, move_fn, bad_alloc_fn, nullptr, nullptr, nullptr, &env};
+        assert(reallocate_worker_byte_vector(v, 0u, hooks));
+        assert(v.begin == nullptr && v.end == nullptr && v.capacity_end == nullptr);
+        assert(env.log.size() == 1u && env.log[0] == "move:0");
+
+        // Allocation failure returns false and leaves vector intact.
+        env.log.clear();
+        env.fail_alloc = true;
+        assert(!reallocate_worker_byte_vector(v, 8u, hooks));
+        assert(v.begin == nullptr && v.end == nullptr && v.capacity_end == nullptr);
+        assert(env.log.size() == 2u && env.log[0] == "alloc:8" && env.log[1] == "bad_alloc");
+
+        // Populated reallocation with move callback shrinking end (verifies reload of end).
+        env.log.clear();
+        env.fail_alloc = false;
+        auto* initial = static_cast<std::uint8_t*>(std::malloc(4u));
+        initial[0] = 0x11u;
+        initial[1] = 0x22u;
+        initial[2] = 0x33u;
+        initial[3] = 0x44u;
+        v.begin = initial;
+        v.end = initial + 4;
+        v.capacity_end = initial + 4;
+        env.mutate_end_in_move = true;
+        assert(reallocate_worker_byte_vector(v, 10u, hooks));
+        assert(env.freed_ptr == initial);
+        assert(v.begin != nullptr && v.begin != initial);
+        assert(v.end - v.begin == 2); // Reloaded end after move callback!
+        assert(v.capacity_end - v.begin == 10);
+        assert(v.begin[0] == 0x11u && v.begin[1] == 0x22u);
+        assert(env.log.size() == 3u && env.log[0] == "alloc:10" && env.log[1] == "move:4" &&
+               env.log[2] == "free");
+
+        // Reallocate to 0 frees old block and clears pointers.
+        env.log.clear();
+        env.mutate_end_in_move = false;
+        v.end = v.begin;
+        assert(reallocate_worker_byte_vector(v, 0u, hooks));
+        assert(v.begin == nullptr && v.end == nullptr && v.capacity_end == nullptr);
+        assert(env.log.size() == 2u && env.log[0] == "move:0" && env.log[1] == "free");
+    }
+
+    // B. ensure_worker_byte_vector_spare: sufficient spare, 1.5x growth, required > 1.5x,
+    //    1.5x overflow clamp, and length error.
+    {
+        struct Env {
+            std::uint32_t last_cap = 0u;
+            int realloc_calls = 0;
+            std::string error_msg;
+        };
+        auto realloc_override = [](WorkerByteVector*, std::uint32_t cap, void* ud) {
+            auto* env = static_cast<Env*>(ud);
+            ++env->realloc_calls;
+            env->last_cap = cap;
+        };
+        auto length_err = [](const char* msg, void* ud) {
+            static_cast<Env*>(ud)->error_msg = msg;
+        };
+
+        Env env{};
+        WorkerByteVectorHooks hooks{};
+        hooks.reallocate_override = realloc_override;
+        hooks.on_length_error = length_err;
+        hooks.user_data = &env;
+
+        // Already sufficient spare -> no reallocation.
+        WorkerByteVector v{
+            reinterpret_cast<std::uint8_t*>(0x1000u),
+            reinterpret_cast<std::uint8_t*>(0x1004u),
+            reinterpret_cast<std::uint8_t*>(0x100au),
+        };
+        assert(ensure_worker_byte_vector_spare(v, 0u, hooks));
+        assert(ensure_worker_byte_vector_spare(v, 6u, hooks));
+        assert(env.realloc_calls == 0);
+
+        // 1.5x growth wins over required (cap=10, size=10, count=1 -> grown=15).
+        v.end = v.capacity_end;
+        assert(ensure_worker_byte_vector_spare(v, 1u, hooks));
+        assert(env.realloc_calls == 1 && env.last_cap == 15u);
+
+        // Required wins over 1.5x (cap=10, size=10, count=20 -> required=30).
+        assert(ensure_worker_byte_vector_spare(v, 20u, hooks));
+        assert(env.realloc_calls == 2 && env.last_cap == 30u);
+
+        // 1.5x overflow clamps grown to 0 -> uses required (cap=0xc0000000, size=0xc0000000, count=5).
+        WorkerByteVector huge{
+            reinterpret_cast<std::uint8_t*>(0x1000u),
+            reinterpret_cast<std::uint8_t*>(0xc0001000u),
+            reinterpret_cast<std::uint8_t*>(0xc0001000u),
+        };
+        assert(ensure_worker_byte_vector_spare(huge, 5u, hooks));
+        assert(env.realloc_calls == 3 && env.last_cap == 0xc0000005u);
+
+        // Length error when 0xffffffff - size < count.
+        assert(!ensure_worker_byte_vector_spare(huge, 0x40000000u, hooks));
+        assert(env.error_msg == kWorkerVectorTooLongMessage);
+        assert(env.realloc_calls == 3);
+    }
+
+    // C. append_worker_byte_vector: full integrated chain, internal aliasing across relocation,
+    //    and null-destination advancement.
+    {
+        WorkerByteVector v{};
+        const std::uint8_t seed[4] = {0x41u, 0x42u, 0x43u, 0x44u};
+        for (std::uint8_t b : seed) {
+            assert(append_worker_byte_vector(v, &b));
+        }
+        assert(v.end - v.begin == 4);
+        assert(v.begin[0] == 0x41u && v.begin[1] == 0x42u && v.begin[2] == 0x43u &&
+               v.begin[3] == 0x44u);
+
+        // Force exact capacity == size so next append relocates, passing internal pointer &v.begin[2].
+        assert(reallocate_worker_byte_vector(v, 4u));
+        std::uint8_t* const before_ptr = v.begin;
+        assert(v.end == v.capacity_end);
+        assert(append_worker_byte_vector(v, v.begin + 2));
+        assert(v.begin != before_ptr);
+        assert(v.end - v.begin == 5);
+        assert(v.begin[4] == 0x43u); // Preserved internal offset across reallocation!
+
+        // Append trailing NUL byte (as at caller 0x5c1de6).
+        const std::uint8_t nul = 0u;
+        assert(append_worker_byte_vector(v, &nul));
+        assert(v.end - v.begin == 6 && v.begin[5] == 0u);
+
+        // Clean up allocated storage.
+        v.end = v.begin;
+        assert(reallocate_worker_byte_vector(v, 0u));
+        assert(v.begin == nullptr);
+
+        // Null destination after no-op ensure_spare_override still advances end to 1 without deref.
+        struct NoOpEnv {
+            int calls = 0;
+            std::uint32_t last_count = 0u;
+        } noop{};
+        WorkerByteVectorHooks hooks{};
+        hooks.ensure_spare_override = [](WorkerByteVector*, std::uint32_t c, void* ud) {
+            auto* e = static_cast<NoOpEnv*>(ud);
+            ++e->calls;
+            e->last_count = c;
+        };
+        hooks.user_data = &noop;
+        WorkerByteVector null_vec{};
+        const std::uint8_t x = 0x5au;
+        assert(append_worker_byte_vector(null_vec, &x, hooks));
+        assert(noop.calls == 1 && noop.last_count == 1u);
+        assert(reinterpret_cast<std::uintptr_t>(null_vec.end) == 1u);
+    }
+}
+
+// 26. worker-empty-string-construct, worker-string-compose, worker-narrow-range-replace
+//     (source-1508 VA 0x4571B0, source-1268 VA 0x5C21D0, source-1292 VA 0x5C2140)
+void test_worker_narrow_string_helpers() {
+    // A. construct_worker_empty_string
+    {
+        InlineNarrowText text{};
+        std::memset(text.buffer, 0xaau, sizeof(text.buffer));
+        text.length = 0x12345678u;
+        text.capacity = 0xdeadbeefu;
+
+        InlineNarrowText* ret = construct_worker_empty_string(&text);
+        assert(ret == &text);
+        assert(text.capacity == 15u);
+        assert(text.length == 0u);
+        assert(text.buffer[0] == 0u);
+        for (std::size_t i = 1; i < sizeof(text.buffer); ++i) {
+            assert(text.buffer[i] == 0xaau); // Tail bytes untouched.
+        }
+    }
+
+    // B. compose_worker_string
+    {
+        struct Env {
+            InlineNarrowText* alt_return = nullptr;
+            InlineNarrowText* move_ret = nullptr;
+            std::vector<std::string> log;
+            InlineNarrowText* seen_move_src = nullptr;
+        };
+        auto append_fn = [](InlineNarrowText* target,
+                            const InlineNarrowText* source,
+                            std::uint32_t offset,
+                            std::uint32_t count,
+                            void* ud) -> InlineNarrowText* {
+            auto* env = static_cast<Env*>(ud);
+            assert(offset == 0u);
+            assert(count == 0xffffffffu);
+            assert(target != nullptr && source != nullptr);
+            env->log.push_back("append");
+            return env->alt_return;
+        };
+        auto move_fn = [](InlineNarrowText* output,
+                          InlineNarrowText* source,
+                          void* ud) -> InlineNarrowText* {
+            auto* env = static_cast<Env*>(ud);
+            env->seen_move_src = source;
+            env->log.push_back("move");
+            assert(output != nullptr);
+            return env->move_ret;
+        };
+
+        InlineNarrowText output{}, left{}, right{}, alt{}, dummy{};
+        Env env{&alt, &dummy, {}, nullptr};
+        WorkerStringComposeHooks hooks{append_fn, move_fn, &env};
+        InlineNarrowText* ret = compose_worker_string(&output, &left, &right, hooks);
+        assert(ret == &output);
+        assert(env.log.size() == 2u && env.log[0] == "append" && env.log[1] == "move");
+        assert(env.seen_move_src == &alt); // Passes append's return value, not blindly left!
+    }
+
+    // C. replace_worker_narrow_range
+    {
+        struct Env {
+            int erase_calls = 0;
+            int replace_calls = 0;
+            std::uint32_t offset = 0u;
+            std::uint32_t count = 0u;
+            const char* src = nullptr;
+            std::uint32_t src_count = 0u;
+        };
+        auto erase_fn = [](InlineNarrowText* t, std::uint32_t off, std::uint32_t cnt, void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            ++e->erase_calls;
+            e->offset = off;
+            e->count = cnt;
+            return t;
+        };
+        auto replace_fn = [](InlineNarrowText* t,
+                             std::uint32_t off,
+                             std::uint32_t cnt,
+                             const char* src,
+                             std::uint32_t src_cnt,
+                             void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            ++e->replace_calls;
+            e->offset = off;
+            e->count = cnt;
+            e->src = src;
+            e->src_count = src_cnt;
+            return t;
+        };
+
+        // Inline storage (capacity < 16): erase and replace.
+        InlineNarrowText inline_text{};
+        std::memcpy(inline_text.buffer, "abcdefgh", 9u);
+        inline_text.length = 8u;
+        inline_text.capacity = 15u;
+        const char* const ibase = reinterpret_cast<const char*>(inline_text.buffer);
+
+        Env env{};
+        WorkerNarrowRangeReplaceHooks hooks{erase_fn, replace_fn, &env};
+        const char src_buf[] = "XYZ";
+        assert(replace_worker_narrow_range(inline_text, ibase + 2, ibase + 5, src_buf, src_buf, hooks) ==
+               &inline_text);
+        assert(env.erase_calls == 1 && env.replace_calls == 0);
+        assert(env.offset == 2u && env.count == 3u);
+
+        assert(replace_worker_narrow_range(inline_text, ibase + 1, ibase + 6, src_buf, src_buf + 3, hooks) ==
+               &inline_text);
+        assert(env.erase_calls == 1 && env.replace_calls == 1);
+        assert(env.offset == 1u && env.count == 5u && env.src == src_buf && env.src_count == 3u);
+
+        // Heap storage (capacity >= 16) + null first / null last rules.
+        char heap_buf[] = "0123456789abcdef!";
+        const char* heap_ptr = heap_buf;
+        InlineNarrowText heap_text{};
+        std::memcpy(heap_text.buffer, &heap_ptr, sizeof(heap_ptr));
+        heap_text.length = 17u;
+        heap_text.capacity = 31u;
+
+        assert(replace_worker_narrow_range(heap_text, heap_buf + 4, heap_buf + 10, src_buf, src_buf + 2, hooks) ==
+               &heap_text);
+        assert(env.replace_calls == 2 && env.offset == 4u && env.count == 6u && env.src_count == 2u);
+
+        // first == nullptr -> offset == 0; last == nullptr -> count == 0.
+        assert(replace_worker_narrow_range(heap_text, nullptr, nullptr, src_buf, src_buf, hooks) ==
+               &heap_text);
+        assert(env.erase_calls == 2 && env.offset == 0u && env.count == 0u);
+
+        // first == nullptr, last != nullptr -> offset == 0, count == (uint32_t)(uintptr_t)last.
+        const char* const synthetic_last = reinterpret_cast<const char*>(0x2au);
+        assert(replace_worker_narrow_range(heap_text, nullptr, synthetic_last, src_buf, src_buf, hooks) ==
+               &heap_text);
+        assert(env.erase_calls == 3 && env.offset == 0u && env.count == 0x2au);
+    }
+}
+
+// 27. worker-record12-destroy-one, worker-record12-range-destroy, worker-record12-reallocate
+//     (source-1964 VA 0x41DDE0, source-2020 VA 0x41DB40, source-1984 VA 0x41DA10)
+void test_worker_record12_lifecycle() {
+    struct PoolEnv {
+        WorkerResourceNamePool pool{};
+        std::int16_t index_map[8]{};
+        WorkerResourceNameRecord records[8]{};
+        std::vector<std::int32_t> removed_handles;
+        std::vector<WorkerReleaseOwner*> released_owners;
+        int get_pool_calls = 0;
+        WorkerRecord12* mutate_record = nullptr;
+        std::int32_t mutate_handle_to = -1;
+
+        void init() {
+            for (int i = 0; i < 8; ++i) {
+                index_map[i] = static_cast<std::int16_t>(7 - i);
+                records[7 - i].pool_offset = i * 16;
+                records[7 - i].references = static_cast<std::uint32_t>(i + 1);
+            }
+            pool.index_map = index_map;
+            pool.records = records;
+            removed_handles.clear();
+            released_owners.clear();
+            get_pool_calls = 0;
+            mutate_record = nullptr;
+        }
+    };
+
+    auto get_pool_fn = [](void* ud) -> WorkerResourceNamePool* {
+        auto* e = static_cast<PoolEnv*>(ud);
+        ++e->get_pool_calls;
+        return &e->pool;
+    };
+    auto remove_handle_fn = [](WorkerResourceNamePool* p, std::int32_t h, void* ud) {
+        auto* e = static_cast<PoolEnv*>(ud);
+        assert(p == &e->pool);
+        e->removed_handles.push_back(h);
+    };
+    auto release_owner_fn = [](WorkerReleaseOwner* owner, int flags, void* ud) {
+        auto* e = static_cast<PoolEnv*>(ud);
+        assert(flags == 1);
+        assert(owner->references == 0u);
+        e->released_owners.push_back(owner);
+        if (e->mutate_record != nullptr) {
+            e->mutate_record->handle = e->mutate_handle_to;
+        }
+    };
+
+    // A. destroy_worker_record12: callback mutating handle, wraparound refcount, opaque/object preserved.
+    {
+        PoolEnv penv{};
+        penv.init();
+        Vb4Pair obj_release{}, obj_wrap{};
+        obj_release.init(1u);
+        obj_wrap.init(0u); // Wraps to 0xffffffffu, must not release.
+
+        WorkerRecord12DestroyHooks dhooks{
+            get_pool_fn,
+            remove_handle_fn,
+            WorkerReleaseHooks{release_owner_fn, &penv},
+            &penv,
+        };
+
+        // Release callback mutates handle from -5 to 0 (whose refcount is 1 -> removed!).
+        WorkerRecord12 rec{0x12345678u, -5, &obj_release.obj};
+        penv.mutate_record = &rec;
+        penv.mutate_handle_to = 0;
+        destroy_worker_record12(rec, dhooks);
+        assert(rec.opaque == 0x12345678u);
+        assert(rec.object == &obj_release.obj);
+        assert(rec.handle == -1);
+        assert(penv.released_owners.size() == 1u && penv.released_owners[0] == &obj_release.owner);
+        assert(penv.removed_handles.size() == 1u && penv.removed_handles[0] == 0);
+        assert(penv.get_pool_calls == 2); // Once for decrement, once reloaded for remove.
+        assert(penv.records[penv.index_map[0]].references == 0u);
+
+        // Wrapping refcount + negative handle does not release or touch pool.
+        penv.mutate_record = nullptr;
+        WorkerRecord12 rec2{0x99u, -2, &obj_wrap.obj};
+        destroy_worker_record12(rec2, dhooks);
+        assert(obj_wrap.owner.references == 0xffffffffu);
+        assert(rec2.handle == -2); // Negative handle stays untouched.
+        assert(penv.released_owners.size() == 1u);
+        assert(penv.get_pool_calls == 2);
+    }
+
+    // B. destroy_worker_record12_range: empty and multi-element range.
+    {
+        PoolEnv penv{};
+        penv.init();
+        WorkerRecord12DestroyHooks dhooks{
+            get_pool_fn,
+            remove_handle_fn,
+            WorkerReleaseHooks{release_owner_fn, &penv},
+            &penv,
+        };
+
+        WorkerRecord12 empty[1]{};
+        destroy_worker_record12_range(empty, empty, dhooks);
+        assert(penv.get_pool_calls == 0 && penv.released_owners.empty());
+
+        Vb4Pair a{}, b{};
+        a.init(1u);
+        b.init(2u);
+        WorkerRecord12 arr[3]{
+            {1u, 0, &a.obj},    // handle 0 has refs=1 -> removed; a releases
+            {2u, -3, nullptr},  // untouched
+            {3u, 1, &b.obj},    // handle 1 has refs=2 -> becomes 1, not removed; b becomes 1
+        };
+        destroy_worker_record12_range(arr, arr + 3, dhooks);
+        assert(arr[0].handle == -1 && arr[1].handle == -3 && arr[2].handle == -1);
+        assert(a.owner.references == 0u && b.owner.references == 1u);
+        assert(penv.released_owners.size() == 1u && penv.released_owners[0] == &a.owner);
+        assert(penv.removed_handles.size() == 1u && penv.removed_handles[0] == 0);
+        assert(penv.records[penv.index_map[1]].references == 1u);
+    }
+
+    // C. reallocate_worker_record12_vector: integrated retain/destroy, overflow, bad alloc, exception rollback.
+    {
+        PoolEnv penv{};
+        penv.init();
+        Vb4Pair r0{}, r1{};
+        r0.init(5u);
+        r1.init(7u);
+
+        WorkerRecord12DestroyHooks dhooks{
+            get_pool_fn,
+            remove_handle_fn,
+            WorkerReleaseHooks{release_owner_fn, &penv},
+            &penv,
+        };
+
+        struct VecEnv {
+            int allocs = 0;
+            int frees = 0;
+            int bad_allocs = 0;
+            bool fail_alloc = false;
+            bool throw_on_copy = false;
+            void* last_freed = nullptr;
+        } venv{};
+
+        WorkerRecord12VectorHooks vhooks{};
+        vhooks.allocate = [](std::size_t bytes, void* ud) -> void* {
+            auto* e = static_cast<VecEnv*>(ud);
+            ++e->allocs;
+            return e->fail_alloc ? nullptr : std::malloc(bytes);
+        };
+        vhooks.deallocate = [](void* ptr, void* ud) {
+            auto* e = static_cast<VecEnv*>(ud);
+            ++e->frees;
+            e->last_freed = ptr;
+            std::free(ptr);
+        };
+        vhooks.on_bad_alloc = [](void* ud) { ++static_cast<VecEnv*>(ud)->bad_allocs; };
+        vhooks.destroy_hooks = dhooks;
+        vhooks.user_data = &venv;
+
+        // Overflow guard (> 0x15555555) and allocation failure.
+        WorkerRecord12Vector vec{};
+        assert(!reallocate_worker_record12_vector(vec, kWorkerRecord12VectorMaxCapacity + 1u, vhooks));
+        assert(venv.bad_allocs == 1 && venv.allocs == 0);
+        venv.fail_alloc = true;
+        assert(!reallocate_worker_record12_vector(vec, 4u, vhooks));
+        assert(venv.bad_allocs == 2 && venv.allocs == 1);
+        venv.fail_alloc = false;
+
+        // Populate initial storage and reallocate to larger capacity -> refcounts remain balanced!
+        auto* initial = static_cast<WorkerRecord12*>(std::malloc(2u * sizeof(WorkerRecord12)));
+        initial[0] = WorkerRecord12{0xaau, 2, &r0.obj};
+        initial[1] = WorkerRecord12{0xbbu, -1, &r1.obj};
+        vec.begin = initial;
+        vec.end = initial + 2;
+        vec.capacity_end = initial + 2;
+
+        const std::uint32_t h2_refs_before = penv.records[penv.index_map[2]].references;
+        assert(reallocate_worker_record12_vector(vec, 6u, vhooks));
+        assert(venv.last_freed == initial && venv.frees == 1);
+        assert(vec.begin != nullptr && vec.begin != initial);
+        assert(vec.end - vec.begin == 2 && vec.capacity_end - vec.begin == 6);
+        assert(vec.begin[0].opaque == 0xaau && vec.begin[0].handle == 2 &&
+               vec.begin[0].object == &r0.obj);
+        assert(vec.begin[1].opaque == 0xbbu && vec.begin[1].handle == -1 &&
+               vec.begin[1].object == &r1.obj);
+        assert(r0.owner.references == 5u && r1.owner.references == 7u);
+        assert(penv.records[penv.index_map[2]].references == h2_refs_before);
+
+        // Exception during copy_construct frees replacement and preserves vector.
+        WorkerRecord12* const saved_begin = vec.begin;
+        vhooks.copy_construct = [](WorkerRecord12*, WorkerRecord12*, WorkerRecord12*, std::uint32_t, void*) {
+            throw 42;
+        };
+        bool caught = false;
+        try {
+            (void)reallocate_worker_record12_vector(vec, 12u, vhooks);
+        } catch (int code) {
+            caught = (code == 42);
+        }
+        assert(caught);
+        assert(venv.frees == 2); // Replacement was freed on unwind.
+        assert(vec.begin == saved_begin);
+
+        // Clean up live vector storage.
+        vhooks.copy_construct = nullptr;
+        destroy_worker_record12_range(vec.begin, vec.end, dhooks);
+        vec.end = vec.begin;
+        assert(reallocate_worker_record12_vector(vec, 0u, vhooks));
+        assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+        assert(r0.owner.references == 4u && r1.owner.references == 6u);
+        assert(penv.records[penv.index_map[2]].references == h2_refs_before - 1u);
+    }
+}
+
+// 28. worker-pair-vector-reallocate (source-1982 VA 0x41C5E0)
+void test_worker_pair_vector_reallocate() {
+    // Build a small pool buffer with 4-byte headers before each C-string at pool_base + offset + 4.
+    std::uint8_t pool_buf[128]{};
+    std::memcpy(pool_buf + 0 + 4, "alpha", 6u);
+    std::memcpy(pool_buf + 32 + 4, "beta", 5u);
+    std::memcpy(pool_buf + 64 + 4, "gamma", 6u);
+
+    struct Env {
+        std::vector<std::string> events;
+        int bad_allocs = 0;
+        bool fail_alloc = false;
+        int throw_on_construct = -1;
+        int construct_count = 0;
+        void* last_freed = nullptr;
+    };
+
+    auto alloc_fn = [](std::size_t bytes, void* ud) -> void* {
+        auto* e = static_cast<Env*>(ud);
+        e->events.push_back("alloc:" + std::to_string(bytes));
+        return e->fail_alloc ? nullptr : std::malloc(bytes);
+    };
+    auto free_fn = [](void* ptr, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->last_freed = ptr;
+        e->events.push_back("free");
+        std::free(ptr);
+    };
+    auto bad_alloc_fn = [](void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        ++e->bad_allocs;
+        e->events.push_back("bad_alloc");
+    };
+    auto construct_name_fn = [](std::uint32_t* slot, const char* text, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        if (e->throw_on_construct == e->construct_count) {
+            throw 99;
+        }
+        ++e->construct_count;
+        e->events.push_back(std::string("construct:") + text);
+        *slot = static_cast<std::uint32_t>(1000u + e->construct_count);
+    };
+    auto release_name_fn = [](std::uint32_t* slot, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->events.push_back("release:" + std::to_string(*slot));
+        *slot = 0u;
+    };
+
+    Env env{};
+    WorkerPairVectorHooks hooks{
+        pool_buf, alloc_fn, free_fn, bad_alloc_fn, construct_name_fn, release_name_fn, &env};
+
+    // Overflow guard (> 0x1fffffff) and null allocation.
+    WorkerPairVector vec{};
+    assert(!reallocate_worker_pair_vector(vec, kWorkerPairVectorMaxCapacity + 1u, hooks));
+    assert(env.bad_allocs == 1);
+    env.fail_alloc = true;
+    assert(!reallocate_worker_pair_vector(vec, 3u, hooks));
+    assert(env.bad_allocs == 2);
+    env.fail_alloc = false;
+
+    // Populated reallocation verifies exact call order: alloc -> constructs -> releases -> free.
+    auto* initial = static_cast<WorkerPair*>(std::malloc(3u * sizeof(WorkerPair)));
+    initial[0] = WorkerPair{0u, 0x84000000u};
+    initial[1] = WorkerPair{32u, 0x84010101u};
+    initial[2] = WorkerPair{64u, 0x84020202u};
+    vec.begin = initial;
+    vec.end = initial + 3;
+    vec.capacity_end = initial + 3;
+
+    env.events.clear();
+    env.construct_count = 0;
+    assert(reallocate_worker_pair_vector(vec, 5u, hooks));
+    assert(env.last_freed == initial);
+    assert(vec.begin != nullptr && vec.begin != initial);
+    assert(vec.end - vec.begin == 3 && vec.capacity_end - vec.begin == 5);
+    assert(vec.begin[0].name_offset == 1001u && vec.begin[0].value == 0x84000000u);
+    assert(vec.begin[1].name_offset == 1002u && vec.begin[1].value == 0x84010101u);
+    assert(vec.begin[2].name_offset == 1003u && vec.begin[2].value == 0x84020202u);
+    assert(env.events.size() == 8u);
+    assert(env.events[0] == "alloc:40");
+    assert(env.events[1] == "construct:alpha");
+    assert(env.events[2] == "construct:beta");
+    assert(env.events[3] == "construct:gamma");
+    assert(env.events[4] == "release:0");
+    assert(env.events[5] == "release:32");
+    assert(env.events[6] == "release:64");
+    assert(env.events[7] == "free");
+
+    // Exception rollback on 3rd element releases the 2 constructed names and frees replacement.
+    vec.begin[0].name_offset = 0u;
+    vec.begin[1].name_offset = 32u;
+    vec.begin[2].name_offset = 64u;
+    WorkerPair* const saved_begin = vec.begin;
+    env.events.clear();
+    env.construct_count = 0;
+    env.throw_on_construct = 2;
+    bool caught = false;
+    try {
+        (void)reallocate_worker_pair_vector(vec, 8u, hooks);
+    } catch (int code) {
+        caught = (code == 99);
+    }
+    assert(caught);
+    assert(vec.begin == saved_begin);
+    assert(env.events.size() == 6u);
+    assert(env.events[0] == "alloc:64");
+    assert(env.events[1] == "construct:alpha");
+    assert(env.events[2] == "construct:beta");
+    assert(env.events[3] == "release:1001");
+    assert(env.events[4] == "release:1002");
+    assert(env.events[5] == "free");
+
+    // Clean up storage via 0-capacity reallocate.
+    env.throw_on_construct = -1;
+    vec.end = vec.begin;
+    assert(reallocate_worker_pair_vector(vec, 0u, hooks));
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -2086,6 +2751,10 @@ int main() {
     test_worker_view_pointer_vector_reallocate_and_release();
     test_worker_view_pivot_order();
     test_worker_view_heap_and_small_sort();
-    std::printf("test-worker: all 32 consolidated worker routines passed\n");
+    test_worker_byte_vector_lifecycle();
+    test_worker_narrow_string_helpers();
+    test_worker_record12_lifecycle();
+    test_worker_pair_vector_reallocate();
+    std::printf("test-worker: all 42 consolidated worker routines passed\n");
     return 0;
 }
