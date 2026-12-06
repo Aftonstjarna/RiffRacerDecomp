@@ -3,7 +3,10 @@
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 //
 // Portable C++17 representation derived from Decomp/recovered/render_helpers.{hpp,cpp},
-// Decomp/native/{shader_base_destructor,shader_boolean_callback,device_indexed_handle_select}.S,
+// Decomp/native/{shader_base_destructor,shader_boolean_callback,shader_boolean_register,
+//   shader_basic2d_ctor,shader_drawprim_ctor,shader_depthwrite_ctor,shader_drift_ctor,
+//   shader_fxaa_ctor,shader_global_resource_construct,shader_camera_environment_set,
+//   shader_skin_matrix_array_set,shader_material_diffuse_set,device_indexed_handle_select}.S,
 // and consolidated oracle-verified batches:
 //   Shader: source-56, source-60, source-200, source-203, source-249, source-251,
 //           source-252, source-253, source-383, source-570
@@ -24,16 +27,30 @@
 namespace rr::recovered::render {
 
 inline constexpr std::uint32_t kWsShaderVtable = 0x009fe7e0u;
+inline constexpr std::uint32_t kWsShaderBasic2dVtable = 0x009fe83cu;
+inline constexpr std::uint32_t kWsShaderDrawPrimVtable = 0x00a00cd4u;
 inline constexpr std::uint32_t kWsShaderShadowDrawVtable = 0x00a013d8u;
 inline constexpr std::uint32_t kWsShaderCarLightsVtable = 0x00a0145cu;
 inline constexpr std::uint32_t kWsShaderSeaVtable = 0x00a015d0u;
+inline constexpr std::uint32_t kWsShaderDepthWriteVtable = 0x00a01638u;
 inline constexpr std::uint32_t kWsShaderCarGlassVtable = 0x00a016d8u;
+inline constexpr std::uint32_t kWsShaderDriftVtable = 0x00a01734u;
 inline constexpr std::uint32_t kWsShaderNormalMappedVtable = 0x00a01808u;
+inline constexpr std::uint32_t kWsShaderFxaaVtable = 0x00a01888u;
 inline constexpr std::uint32_t kWsShaderGlassVtable = 0x00a01940u;
+inline constexpr std::uint32_t kWsShaderDecalVtable = 0x00a02270u;
+inline constexpr std::uint32_t kWsShaderCarPaintVtable = 0x00a02304u;
+inline constexpr std::uint32_t kWsShaderShadowGenVtable = 0x00a023b8u;
+inline constexpr std::uint32_t kWsShaderDebugVtable = 0x00a02414u;
 
+inline constexpr std::uint32_t kDecalProgramIndex = 128u;
+inline constexpr std::uint32_t kCarPaintProgramIndex = 140u;
 inline constexpr std::uint32_t kCarGlassProgramIndex = 141u;
 inline constexpr std::uint32_t kCarLightsProgramIndex = 142u;
 inline constexpr std::uint32_t kSeaProgramIndex = 145u;
+inline constexpr std::uint32_t kFxaaProgramIndex = 188u;
+inline constexpr std::uint32_t kDriftProgramIndex = 0xe0u;
+inline constexpr std::uint32_t kShaderBooleanCallbackSlot = 0x14bu;
 
 struct ShaderBase {
     std::uint32_t vtable = 0;
@@ -56,6 +73,28 @@ struct ShaderBooleanState {
 
 static_assert(offsetof(ShaderBooleanState, enabled) == 0x14,
               "ShaderBooleanState enabled offset mismatch");
+
+using ShaderBooleanCallbackFn = void (*)(ShaderBooleanState& state,
+                                         const std::uint8_t* value);
+
+// Registration descriptor for shader_boolean_register (VA 0x510ee0, global 0xbbd4c0).
+struct ShaderBooleanCallbackDescriptor {
+    std::uint32_t header_00 = 0;
+    std::uint8_t flags = 0; // bit 0: already registered
+    std::uint8_t padding_05[3]{};
+    std::uint32_t reserved_08 = 0;
+    ShaderBooleanCallbackDescriptor* self_descriptor = nullptr;
+    ShaderBooleanCallbackFn callback = nullptr;
+};
+
+struct ShaderBooleanRegisterHooks {
+    void (*remove_slot)(ShaderBooleanCallbackDescriptor* descriptor,
+                        void* user_data) = nullptr;
+    void (*register_slot)(ShaderBooleanCallbackDescriptor* descriptor,
+                          std::uint32_t slot,
+                          void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
 
 struct DeviceHandleTable {
     static constexpr std::size_t kPrimaryHandleCount = 0x107;
@@ -432,6 +471,173 @@ struct SeaShader {
     float matrix[16]{};
     std::uint8_t flag_c8 = 0;
     std::uint8_t untouched_tail[3]{};
+};
+
+// wsShaderBasic2d (VA 0x52ca50, vtable 0x009fe83c).
+struct Basic2dShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;
+    std::uint32_t pixel_shader = 0;
+    std::uint32_t reserved_0c = 0;
+    ConstantTable* vertex_constants = nullptr;
+    ConstantTable* pixel_constants = nullptr;
+    ParameterHandle common_handles[16]{};
+    ParameterHandle world_view_projection = nullptr;   // +0x58
+    ParameterHandle texture_matrix = nullptr;          // +0x5c
+    ParameterHandle palette_v = nullptr;               // +0x60
+    ParameterHandle vertex_light_points = nullptr;     // +0x64
+    ParameterHandle pixel_light_points = nullptr;      // +0x68
+    ParameterHandle light_falloff_distance = nullptr;  // +0x6c
+    ParameterHandle attenuation_factor = nullptr;      // +0x70
+    ParameterHandle light_diffuse = nullptr;           // +0x74
+    ParameterHandle light_specular = nullptr;          // +0x78
+    ParameterHandle light_ambient = nullptr;           // +0x7c
+    ParameterHandle camera_pos = nullptr;              // +0x80
+    ParameterHandle world_matrix = nullptr;            // +0x84
+    ParameterHandle world_inverse = nullptr;           // +0x88
+    ParameterHandle fake_wall = nullptr;               // +0x8c
+    ParameterHandle fake_floor = nullptr;              // +0x90
+    ParameterHandle screen_size = nullptr;             // +0x94
+    float matrix_98[16]{};                             // +0x98 (64 bytes zeroed)
+    float matrix_d8[16]{};                             // +0xd8 (64 bytes zeroed)
+    float matrix_118[16]{};                            // +0x118 (64 bytes zeroed)
+    std::uint8_t is_index_3 = 0;                       // +0x158 (index == 3)
+    std::uint8_t padding_159[3]{};
+};
+
+// wsShaderDrift (VA 0x5788c0, vtable 0x00a01734, inherits wsShaderBasic2d with index 0xe0).
+struct DriftShader {
+    Basic2dShader basic2d{};
+    ParameterHandle vertex_drift_icon_params = nullptr; // +0x15c
+    ParameterHandle pixel_drift_icon_params = nullptr;  // +0x160
+    float icon_matrix_164[16]{};                        // +0x164 (64 bytes zeroed)
+};
+
+// wsShaderDrawPrim (VA 0x5675a0, vtable 0x00a00cd4).
+struct DrawPrimShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;
+    std::uint32_t pixel_shader = 0;
+    std::uint32_t reserved_0c = 0;
+    ConstantTable* vertex_constants = nullptr;
+    ConstantTable* pixel_constants = nullptr;
+    ParameterHandle common_handles[16]{};
+    std::uint32_t untouched_58[16]{};            // +0x58..+0x94 (untouched by ctor)
+    ParameterHandle texture_matrix = nullptr;    // +0x98
+    ParameterHandle world_view_projection = nullptr; // +0x9c
+    ParameterHandle world_matrix = nullptr;      // +0xa0
+    ParameterHandle inv_proj = nullptr;          // +0xa4
+    ParameterHandle inv_view_proj = nullptr;     // +0xa8
+    ParameterHandle softness = nullptr;          // +0xac
+    ParameterHandle distortion_scale = nullptr;  // +0xb0
+    ParameterHandle eye_dir = nullptr;           // +0xb4
+    ParameterHandle light_pos = nullptr;         // +0xb8
+    ParameterHandle light_col = nullptr;         // +0xbc
+    std::uint8_t is_index_11 = 0;                // +0xc0 (index == 0x11)
+    std::uint8_t padding_c1[3]{};
+};
+
+// wsShaderDepthWrite (VA 0x577f00, vtable 0x00a01638).
+struct DepthWriteShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;
+    std::uint32_t pixel_shader = 0;
+    std::uint32_t reserved_0c = 0;
+    ConstantTable* vertex_constants = nullptr;
+    ConstantTable* pixel_constants = nullptr;
+    ParameterHandle common_handles[16]{};
+    std::uint32_t shader_index = 0;              // +0x58
+    std::uint32_t argument_5c = 0;               // +0x5c
+    ParameterHandle world_view_projection = nullptr; // +0x60
+    float transform[16]{};                       // +0x64..+0xa0 (identity)
+    ParameterHandle world_matrix = nullptr;      // +0xa4
+    ParameterHandle world_rot = nullptr;         // +0xa8
+};
+
+// wsShaderFXAA (VA 0x5794f0, vtable 0x00a01888, fixed program index 188).
+struct FxaaShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;
+    std::uint32_t pixel_shader = 0;
+    std::uint32_t reserved_0c = 0;
+    ConstantTable* vertex_constants = nullptr;
+    ConstantTable* pixel_constants = nullptr;
+    ParameterHandle common_handles[16]{};
+    ParameterHandle world_view_projection = nullptr; // +0x58
+    ParameterHandle vertex_buffer_info = nullptr;    // +0x5c
+    ParameterHandle pixel_buffer_info = nullptr;     // +0x60
+    ParameterHandle final_tone = nullptr;            // +0x64
+    float width = 0.0f;                              // +0x68
+    float height = 0.0f;                             // +0x6c
+    float half_texel_x = 0.0f;                       // +0x70 (0.5f / width)
+    float half_texel_y = 0.0f;                       // +0x74 (0.5f / height)
+    float inv_width = 0.0f;                          // +0x78 (1.0f / width)
+    float inv_height = 0.0f;                         // +0x7c (1.0f / height)
+    std::uint32_t reserved_80 = 0;                   // +0x80
+    std::uint32_t reserved_84 = 0;                   // +0x84
+};
+
+// wsShaderDecal (VA 0x57ffe0, vtable 0x00a02270, fixed program index 128).
+struct DecalShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;
+    std::uint32_t pixel_shader = 0;
+    std::uint32_t reserved_0c = 0;
+    ConstantTable* vertex_constants = nullptr;
+    ConstantTable* pixel_constants = nullptr;
+    ParameterHandle common_handles[16]{};
+    ParameterHandle world_view_projection = nullptr; // +0x58
+};
+
+// wsShaderCarPaint (VA 0x580150, vtable 0x00a02304, fixed program index 140).
+struct CarPaintShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;
+    std::uint32_t pixel_shader = 0;
+    std::uint32_t reserved_0c = 0;
+    ConstantTable* vertex_constants = nullptr;
+    ConstantTable* pixel_constants = nullptr;
+    ParameterHandle common_handles[16]{};
+    std::uint32_t argument_58 = 0;                    // +0x58
+    std::uint32_t member_5c = 0;                      // +0x5c
+    ParameterHandle world_view_projection = nullptr;  // +0x60
+    ParameterHandle inverse_view = nullptr;           // +0x64
+    ParameterHandle camera_position = nullptr;        // +0x68
+    ParameterHandle mud_scratch_chrome_blend = nullptr; // +0x6c
+    float transform[16]{};                            // +0x70..+0xac (identity)
+    std::uint32_t member_b0 = 0;                      // +0xb0
+    std::uint32_t member_b4 = 0;                      // +0xb4
+};
+
+// wsShaderShadowGen (VA 0x580810, vtable 0x00a023b8).
+struct ShadowGenShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;
+    std::uint32_t pixel_shader = 0;
+    std::uint32_t reserved_0c = 0;
+    ConstantTable* vertex_constants = nullptr;
+    ConstantTable* pixel_constants = nullptr;
+    ParameterHandle common_handles[16]{};
+    ParameterHandle world_view_projection = nullptr; // +0x58
+    ParameterHandle skin_matrix_array = nullptr;     // +0x5c
+    float transform[16]{};                           // +0x60..+0x9c (identity)
+    std::uint32_t shader_index = 0;                  // +0xa0
+};
+
+// wsShaderDebug (VA 0x580ad0, vtable 0x00a02414).
+struct DebugShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;
+    std::uint32_t pixel_shader = 0;
+    std::uint32_t reserved_0c = 0;
+    ConstantTable* vertex_constants = nullptr;
+    ConstantTable* pixel_constants = nullptr;
+    ParameterHandle common_handles[16]{};
+    float colour[4]{};                               // +0x58..+0x64
+    ParameterHandle world_view_projection = nullptr; // +0x68
+    ParameterHandle diffuse = nullptr;               // +0x6c
+    float transform[16]{};                           // +0x70..+0xac (identity)
+    ParameterHandle texture_dims = nullptr;          // +0xb0
 };
 
 // ---------------------------------------------------------------------------
@@ -813,6 +1019,61 @@ void notify_shader_bindings_slot12(ShaderBindings& bindings);
 
 // source-570: shader-slot-select (VA 0x5301b0..0x5301f5).
 void* select_shader_slot(const ShaderSlotTable& table, std::uint32_t index);
+
+// ---------------------------------------------------------------------------
+// Consolidated Native Shader Registration and Derived Constructors (10)
+// ---------------------------------------------------------------------------
+
+// Decomp/native/shader_boolean_register.S (VA 0x510ee0..0x510f28).
+void register_shader_boolean_callback(ShaderBooleanCallbackDescriptor& descriptor,
+                                      ShaderBooleanCallbackFn callback,
+                                      const ShaderBooleanRegisterHooks& hooks = {});
+
+// Decomp/native/shader_basic2d_ctor.S (VA 0x52ca50..0x52cc23, wsShaderBasic2d).
+Basic2dShader& init_basic2d_shader(Basic2dShader& shader,
+                                   std::uint32_t index,
+                                   const ShaderCtorHooks& hooks = {});
+
+// Decomp/native/shader_drift_ctor.S (VA 0x5788c0..0x578955, wsShaderDrift).
+DriftShader& init_drift_shader(DriftShader& shader,
+                               const ShaderCtorHooks& hooks = {});
+
+// Decomp/native/shader_drawprim_ctor.S (VA 0x5675a0..0x5676e7, wsShaderDrawPrim).
+DrawPrimShader& init_draw_prim_shader(DrawPrimShader& shader,
+                                      std::uint32_t index,
+                                      const ShaderCtorHooks& hooks = {});
+
+// Decomp/native/shader_depthwrite_ctor.S (VA 0x577f00..0x578047, wsShaderDepthWrite).
+DepthWriteShader& init_depth_write_shader(DepthWriteShader& shader,
+                                          std::uint32_t index,
+                                          std::uint32_t argument_5c,
+                                          const ShaderCtorHooks& hooks = {});
+
+// Decomp/native/shader_fxaa_ctor.S (VA 0x5794f0..0x57964f, wsShaderFXAA).
+FxaaShader& init_fxaa_shader(FxaaShader& shader,
+                             std::uint32_t viewport_width,
+                             std::uint32_t viewport_height,
+                             const ShaderCtorHooks& hooks = {});
+
+// Decomp/native/shader_global_resource_construct.S (VA 0x57ffe0..0x580067, wsShaderDecal).
+DecalShader& init_decal_shader(DecalShader& shader,
+                               const ShaderCtorHooks& hooks = {});
+
+// Decomp/native/shader_camera_environment_set.S (VA 0x580150..0x5802cb, wsShaderCarPaint).
+CarPaintShader& init_car_paint_shader(CarPaintShader& shader,
+                                      std::uint32_t argument_58,
+                                      const ShaderCtorHooks& hooks = {});
+
+// Decomp/native/shader_skin_matrix_array_set.S (VA 0x580810..0x58093d, wsShaderShadowGen).
+ShadowGenShader& init_shadow_gen_shader(ShadowGenShader& shader,
+                                        std::uint32_t index,
+                                        const ShaderCtorHooks& hooks = {});
+
+// Decomp/native/shader_material_diffuse_set.S (VA 0x580ad0..0x580c33, wsShaderDebug).
+DebugShader& init_debug_shader(DebugShader& shader,
+                               std::uint32_t index,
+                               const float (&colour)[4],
+                               const ShaderCtorHooks& hooks = {});
 
 // ---------------------------------------------------------------------------
 // Consolidated Device, Query, Window, Buffer, and GraphicsEntry Routines

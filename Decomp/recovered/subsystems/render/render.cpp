@@ -532,6 +532,309 @@ void* select_shader_slot(const ShaderSlotTable& table, std::uint32_t index) {
 }
 
 // ---------------------------------------------------------------------------
+// Consolidated Native Shader Registration and Derived Constructors (10)
+// ---------------------------------------------------------------------------
+
+void register_shader_boolean_callback(ShaderBooleanCallbackDescriptor& descriptor,
+                                      ShaderBooleanCallbackFn callback,
+                                      const ShaderBooleanRegisterHooks& hooks) {
+    if (callback == nullptr) {
+        return;
+    }
+    if ((descriptor.flags & 1u) != 0u && hooks.remove_slot != nullptr) {
+        hooks.remove_slot(&descriptor, hooks.user_data);
+    }
+    descriptor.self_descriptor = &descriptor;
+    descriptor.callback = callback;
+    if (hooks.register_slot != nullptr) {
+        hooks.register_slot(&descriptor, kShaderBooleanCallbackSlot, hooks.user_data);
+    }
+}
+
+Basic2dShader& init_basic2d_shader(Basic2dShader& shader,
+                                   std::uint32_t index,
+                                   const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    const ShaderProgramEntry entry = resolve_indexed_program(index, hooks);
+    shader.base.vtable = kWsShaderBasic2dVtable;
+    shader.vertex_shader = entry.vertex_shader;
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.pixel_constants = entry.pixel_constants;
+
+    shader.world_view_projection =
+        lookup_slot9_by_name(shader.vertex_constants, "matWorldViewProj");
+    shader.texture_matrix =
+        lookup_slot9_by_name(shader.vertex_constants, "gMtxTexture");
+
+    static constexpr ParamLookupSpec<Basic2dShader> kSpecs[] = {
+        {true, "g_paletteV", &Basic2dShader::palette_v},
+        {true, "lightDiffuse", &Basic2dShader::light_diffuse},
+        {true, "lightSpecular", &Basic2dShader::light_specular},
+        {true, "lightAmbient", &Basic2dShader::light_ambient},
+        {false, "lightPoints", &Basic2dShader::vertex_light_points},
+        {true, "lightPoints", &Basic2dShader::pixel_light_points},
+        {true, "g_lightFalloffDistance", &Basic2dShader::light_falloff_distance},
+        {true, "g_attenuationFactor", &Basic2dShader::attenuation_factor},
+        {false, "cameraPos", &Basic2dShader::camera_pos},
+        {false, "matWorld", &Basic2dShader::world_matrix},
+        {false, "matWorldInverse", &Basic2dShader::world_inverse},
+        {false, "g_fakeWall", &Basic2dShader::fake_wall},
+        {false, "g_fakeFloor", &Basic2dShader::fake_floor},
+        {true, "g_screenSize", &Basic2dShader::screen_size},
+    };
+    run_table_lookups(shader, kSpecs, hooks);
+
+    std::memset(shader.matrix_98, 0, sizeof(shader.matrix_98));
+    std::memset(shader.matrix_d8, 0, sizeof(shader.matrix_d8));
+    std::memset(shader.matrix_118, 0, sizeof(shader.matrix_118));
+    shader.is_index_3 = (index == 3u) ? 1u : 0u;
+    return shader;
+}
+
+DriftShader& init_drift_shader(DriftShader& shader, const ShaderCtorHooks& hooks) {
+    init_basic2d_shader(shader.basic2d, kDriftProgramIndex, hooks);
+    shader.basic2d.base.vtable = kWsShaderDriftVtable;
+    shader.vertex_drift_icon_params =
+        lookup_slot9_by_name(shader.basic2d.vertex_constants, "driftIconParams");
+    shader.pixel_drift_icon_params =
+        lookup_slot9_by_name(shader.basic2d.pixel_constants, "driftIconParams");
+    std::memset(shader.icon_matrix_164, 0, sizeof(shader.icon_matrix_164));
+    return shader;
+}
+
+DrawPrimShader& init_draw_prim_shader(DrawPrimShader& shader,
+                                      std::uint32_t index,
+                                      const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    const ShaderProgramEntry entry = resolve_indexed_program(index, hooks);
+    shader.base.vtable = kWsShaderDrawPrimVtable;
+    shader.vertex_shader = entry.vertex_shader;
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.pixel_constants = entry.pixel_constants;
+
+    static constexpr ParamLookupSpec<DrawPrimShader> kSpecs[] = {
+        {false, "matWorldViewProj", &DrawPrimShader::world_view_projection},
+        {false, "gMtxTexture", &DrawPrimShader::texture_matrix},
+        {false, "matWorld", &DrawPrimShader::world_matrix},
+        {true, "matInvProj", &DrawPrimShader::inv_proj},
+        {true, "matInvViewProj", &DrawPrimShader::inv_view_proj},
+        {true, "g_softness", &DrawPrimShader::softness},
+        {true, "g_distortionScale", &DrawPrimShader::distortion_scale},
+        {true, "datLightPos", &DrawPrimShader::light_pos},
+        {true, "datLightCol", &DrawPrimShader::light_col},
+    };
+    run_table_lookups(shader, kSpecs, hooks);
+
+    // Written before the final eyeDir lookup in original VA 0x5676a6..0x5676c1.
+    shader.is_index_11 = (index == 0x11u) ? 1u : 0u;
+    shader.eye_dir = lookup_via_table(shader.pixel_constants, "eyeDir", hooks);
+
+    notify_common_hook(shader,
+                       shader.vertex_constants,
+                       shader.pixel_constants,
+                       shader.common_handles,
+                       hooks);
+    return shader;
+}
+
+DepthWriteShader& init_depth_write_shader(DepthWriteShader& shader,
+                                          std::uint32_t index,
+                                          std::uint32_t argument_5c,
+                                          const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    shader.shader_index = index;
+    shader.base.vtable = kWsShaderDepthWriteVtable;
+    shader.argument_5c = argument_5c;
+
+    const ShaderProgramEntry entry = resolve_indexed_program(index, hooks);
+    shader.vertex_shader = entry.vertex_shader;
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.pixel_constants = entry.pixel_constants;
+
+    static constexpr ParamLookupSpec<DepthWriteShader> kSpecs[] = {
+        {false, "matWorldViewProj", &DepthWriteShader::world_view_projection},
+        {false, "matWorld", &DepthWriteShader::world_matrix},
+        {false, "matWorldRot", &DepthWriteShader::world_rot},
+    };
+    run_table_lookups(shader, kSpecs, hooks);
+
+    fill_identity_4x4(shader.transform);
+    notify_common_hook(shader,
+                       shader.vertex_constants,
+                       shader.pixel_constants,
+                       shader.common_handles,
+                       hooks);
+    return shader;
+}
+
+FxaaShader& init_fxaa_shader(FxaaShader& shader,
+                             std::uint32_t viewport_width,
+                             std::uint32_t viewport_height,
+                             const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    shader.base.vtable = kWsShaderFxaaVtable;
+
+    const ShaderProgramEntry entry =
+        resolve_fixed_program(kFxaaProgramIndex, hooks);
+
+    // Vertex pointers are installed and queried before pixel pointers in VA 0x57953e..0x5795a0.
+    shader.vertex_shader = entry.vertex_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.world_view_projection =
+        lookup_slot9_by_name(shader.vertex_constants, "matWorldViewProj");
+    shader.vertex_buffer_info =
+        lookup_slot9_by_name(shader.vertex_constants, "gBufferInfo");
+
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.pixel_constants = entry.pixel_constants;
+    shader.pixel_buffer_info =
+        lookup_slot9_by_name(shader.pixel_constants, "gBufferInfo");
+    shader.final_tone =
+        lookup_slot9_by_name(shader.pixel_constants, "g_finalTone");
+
+    // Preserve exact unsigned-32 -> IEEE-754 binary64 -> binary32 rounding (0xa071b0)
+    // and 0.5f (0xa06508) / 1.0f (0xa06558) divisions.
+    const float width_f = static_cast<float>(static_cast<double>(viewport_width));
+    const float height_f = static_cast<float>(static_cast<double>(viewport_height));
+    shader.width = width_f;
+    shader.height = height_f;
+    shader.reserved_80 = 0;
+    shader.reserved_84 = 0;
+    shader.half_texel_x = 0.5f / width_f;
+    shader.half_texel_y = 0.5f / height_f;
+    shader.inv_width = 1.0f / width_f;
+    shader.inv_height = 1.0f / height_f;
+    return shader;
+}
+
+DecalShader& init_decal_shader(DecalShader& shader, const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    shader.base.vtable = kWsShaderDecalVtable;
+
+    const ShaderProgramEntry entry =
+        resolve_fixed_program(kDecalProgramIndex, hooks);
+    shader.vertex_shader = entry.vertex_shader;
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.pixel_constants = entry.pixel_constants;
+
+    shader.world_view_projection =
+        lookup_slot9_by_name(shader.vertex_constants, "matWorldViewProj");
+
+    notify_common_hook(shader,
+                       shader.vertex_constants,
+                       shader.pixel_constants,
+                       shader.common_handles,
+                       hooks);
+    return shader;
+}
+
+CarPaintShader& init_car_paint_shader(CarPaintShader& shader,
+                                      std::uint32_t argument_58,
+                                      const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    shader.base.vtable = kWsShaderCarPaintVtable;
+    shader.argument_58 = argument_58;
+    shader.member_5c = 0;
+    shader.member_b0 = 0;
+    shader.member_b4 = 0;
+    fill_identity_4x4(shader.transform);
+
+    const ShaderProgramEntry entry =
+        resolve_fixed_program(kCarPaintProgramIndex, hooks);
+    shader.vertex_shader = entry.vertex_shader;
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.pixel_constants = entry.pixel_constants;
+
+    static constexpr ParamLookupSpec<CarPaintShader> kSpecs[] = {
+        {false, "matWorldViewProj", &CarPaintShader::world_view_projection},
+        {false, "matInvView", &CarPaintShader::inverse_view},
+        {false, "vCameraPos", &CarPaintShader::camera_position},
+        {false, "mudScratchChromeBlend", &CarPaintShader::mud_scratch_chrome_blend},
+    };
+    run_table_lookups(shader, kSpecs, hooks);
+
+    notify_common_hook(shader,
+                       shader.vertex_constants,
+                       shader.pixel_constants,
+                       shader.common_handles,
+                       hooks);
+    return shader;
+}
+
+ShadowGenShader& init_shadow_gen_shader(ShadowGenShader& shader,
+                                        std::uint32_t index,
+                                        const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    shader.shader_index = index;
+    shader.base.vtable = kWsShaderShadowGenVtable;
+    fill_identity_4x4(shader.transform);
+
+    const ShaderProgramEntry entry = resolve_indexed_program(index, hooks);
+    shader.vertex_shader = entry.vertex_shader;
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.pixel_constants = entry.pixel_constants;
+
+    static constexpr ParamLookupSpec<ShadowGenShader> kSpecs[] = {
+        {false, "matWorldViewProj", &ShadowGenShader::world_view_projection},
+        {false, "skinMatrixArray", &ShadowGenShader::skin_matrix_array},
+    };
+    run_table_lookups(shader, kSpecs, hooks);
+
+    notify_common_hook(shader,
+                       shader.vertex_constants,
+                       shader.pixel_constants,
+                       shader.common_handles,
+                       hooks);
+    return shader;
+}
+
+DebugShader& init_debug_shader(DebugShader& shader,
+                               std::uint32_t index,
+                               const float (&colour)[4],
+                               const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    shader.base.vtable = kWsShaderDebugVtable;
+    std::memcpy(shader.colour, colour, sizeof(shader.colour));
+    fill_identity_4x4(shader.transform);
+
+    const ShaderProgramEntry entry = resolve_indexed_program(index, hooks);
+    shader.vertex_shader = entry.vertex_shader;
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.pixel_constants = entry.pixel_constants;
+
+    static constexpr ParamLookupSpec<DebugShader> kSpecs[] = {
+        {false, "matWorldViewProj", &DebugShader::world_view_projection},
+        {true, "diffuse", &DebugShader::diffuse},
+        {true, "g_vTextureDims", &DebugShader::texture_dims},
+    };
+    run_table_lookups(shader, kSpecs, hooks);
+    return shader;
+}
+
+// ---------------------------------------------------------------------------
 // Consolidated Device, Query, Window, Buffer, and GraphicsEntry Routines
 // ---------------------------------------------------------------------------
 

@@ -21,9 +21,17 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `volume_bars`) and deduplicates `snap_sections_to_bars` and
    `measure_section_loudness`.
 2. **`render/`** (`integrated`): consolidates `elMatrix.scaleBy`, `wsShader`
-   ctors/dtor (`base`, `glass`, `normalmapped`, `shadowdraw`, `carlights`,
-   `carglass`, `sea`), parameter lookup, slot selection, manager release,
-   slot12 notify, shader boolean callback, device handle select, device
+   ctors/dtor (`base`, `basic2d`, `drift`, `drawprim`, `depthwrite`, `fxaa`,
+   `decal`, `carpaint`, `shadowgen`, `debug`, `glass`, `normalmapped`,
+   `shadowdraw`, `carlights`, `carglass`, `sea`), parameter lookup, slot
+   selection, manager release, slot12 notify, shader boolean callback and
+   registration (`register_shader_boolean_callback`; `shader_boolean_register.S`,
+   `shader_basic2d_ctor.S`, `shader_drift_ctor.S`, `shader_drawprim_ctor.S`,
+   `shader_depthwrite_ctor.S`, `shader_fxaa_ctor.S`,
+   `shader_global_resource_construct.S`, `shader_camera_environment_set.S`,
+   `shader_skin_matrix_array_set.S`, `shader_material_diffuse_set.S`; completes
+   all non-limit individual `wsShader` constructors and registration routines in
+   `Decomp/native/shader_*.S`), device handle select, device
    lifecycle (`destroy`, `defaults`, texture cache, pending targets), query
    create/release (`source-31`, `source-94`), presentation parameters & minimum
    caps (`source-198`, `source-406`), window frame, secondary window, and

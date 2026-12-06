@@ -3184,6 +3184,690 @@ int main() {
         assert(std::memcmp(dst, src, sizeof(dst)) == 0);
     }
 
-    std::cout << "PASS: subsystems/render all 50 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, and record-container suites\n";
+    // 51. shader_boolean_register.S: register_shader_boolean_callback
+    {
+        struct RegLog {
+            std::vector<std::string> events;
+            ShaderBooleanCallbackDescriptor* expected_desc = nullptr;
+            ShaderBooleanCallbackFn expected_old_cb = nullptr;
+            ShaderBooleanCallbackFn expected_new_cb = nullptr;
+        };
+        ShaderBooleanCallbackDescriptor desc{};
+        desc.header_00 = 0x11223344u;
+        desc.reserved_08 = 0x55667788u;
+        desc.flags = 0x01u;
+        ShaderBooleanCallbackDescriptor sentinel_desc{};
+        desc.self_descriptor = &sentinel_desc;
+        desc.callback = nullptr;
+
+        RegLog log{{}, &desc, nullptr, apply_shader_boolean_callback};
+        ShaderBooleanRegisterHooks hooks{};
+        hooks.user_data = &log;
+        hooks.remove_slot = [](ShaderBooleanCallbackDescriptor* d, void* ud) {
+            auto* l = static_cast<RegLog*>(ud);
+            assert(d == l->expected_desc);
+            // Must observe pre-update self_descriptor & callback during remove.
+            assert(d->self_descriptor != d);
+            assert(d->callback == l->expected_old_cb);
+            l->events.push_back("remove");
+        };
+        hooks.register_slot = [](ShaderBooleanCallbackDescriptor* d,
+                                 std::uint32_t slot,
+                                 void* ud) {
+            auto* l = static_cast<RegLog*>(ud);
+            assert(d == l->expected_desc);
+            assert(slot == kShaderBooleanCallbackSlot);
+            assert(d->self_descriptor == d);
+            assert(d->callback == l->expected_new_cb);
+            l->events.push_back("register");
+        };
+
+        // Null callback does nothing even when bit 0 is set.
+        register_shader_boolean_callback(desc, nullptr, hooks);
+        assert(log.events.empty());
+        assert(desc.self_descriptor == &sentinel_desc);
+        assert(desc.callback == nullptr);
+
+        // Flags bit 0 set: remove_slot first, then write fields, then register_slot(0x14b).
+        register_shader_boolean_callback(desc, apply_shader_boolean_callback, hooks);
+        assert((log.events == std::vector<std::string>{"remove", "register"}));
+        assert(desc.self_descriptor == &desc);
+        assert(desc.callback == apply_shader_boolean_callback);
+        assert(desc.header_00 == 0x11223344u && desc.reserved_08 == 0x55667788u);
+
+        // Flags bit 0 clear (other bits set): skips remove_slot, writes fields, calls register_slot.
+        log.events.clear();
+        desc.flags = 0xfeu;
+        desc.self_descriptor = &sentinel_desc;
+        desc.callback = nullptr;
+        register_shader_boolean_callback(desc, apply_shader_boolean_callback, hooks);
+        assert((log.events == std::vector<std::string>{"register"}));
+        assert(desc.self_descriptor == &desc);
+        assert(desc.callback == apply_shader_boolean_callback);
+
+        // Invoke registered callback end-to-end.
+        ShaderBooleanState bstate{};
+        const std::uint8_t on = 7u;
+        desc.callback(bstate, &on);
+        assert(bstate.enabled == 1u);
+    }
+
+    // 52. shader_basic2d_ctor.S: init_basic2d_shader (wsShaderBasic2d)
+    {
+        static const char kB2Handles[16] = {1};
+        const char* v_names[] = {
+            "matWorldViewProj", "gMtxTexture", "lightPoints", "cameraPos",
+            "matWorld", "matWorldInverse", "g_fakeWall", "g_fakeFloor"
+        };
+        const char* p_names[] = {
+            "g_paletteV", "lightDiffuse", "lightSpecular", "lightAmbient",
+            "lightPoints", "g_lightFalloffDistance", "g_attenuationFactor", "g_screenSize"
+        };
+        MockConstantTable vtab{}, ptab{};
+        init_mock_table(vtab);
+        init_mock_table(ptab);
+        vtab.count = 8;
+        for (int i = 0; i < 8; ++i) {
+            vtab.handles[i] = &kB2Handles[i];
+            vtab.names[i] = v_names[i];
+        }
+        ptab.count = 8;
+        for (int i = 0; i < 8; ++i) {
+            ptab.handles[i] = &kB2Handles[8 + i];
+            ptab.names[i] = p_names[i];
+        }
+
+        ShaderProgramEntry programs[6]{};
+        programs[3] = {0x3001u, &vtab.base, 0x3002u, &ptab.base};
+        programs[4] = {0x4001u, &vtab.base, 0x4002u, &ptab.base};
+
+        struct B2Ctx {
+            std::vector<std::pair<bool, std::string>> order;
+            bool common_called = false;
+            ConstantTable* pixel = nullptr;
+        };
+        B2Ctx ctx{{}, false, &ptab.base};
+        ShaderCtorHooks hooks{};
+        hooks.programs = programs;
+        hooks.program_count = 6;
+        hooks.user_data = &ctx;
+        hooks.lookup_parameter = [](ConstantTable* tbl, const char* name, void* ud) {
+            auto* c = static_cast<B2Ctx*>(ud);
+            c->order.emplace_back(tbl == c->pixel, name);
+            return lookup_shader_parameter(tbl, name);
+        };
+        hooks.init_common = [](ShaderBase&, ConstantTable*, ConstantTable*,
+                               ParameterHandle*, void*, void* ud) {
+            static_cast<B2Ctx*>(ud)->common_called = true;
+        };
+
+        Basic2dShader b2{};
+        for (float& f : b2.matrix_98) f = 9.0f;
+        for (float& f : b2.matrix_d8) f = 8.0f;
+        for (float& f : b2.matrix_118) f = 7.0f;
+        b2.padding_159[0] = 0xabu;
+        b2.padding_159[1] = 0xcdu;
+        b2.padding_159[2] = 0xefu;
+
+        init_basic2d_shader(b2, 3u, hooks);
+        assert(b2.base.vtable == kWsShaderBasic2dVtable);
+        assert(b2.vertex_shader == 0x3001u && b2.pixel_shader == 0x3002u);
+        assert(b2.world_view_projection == &kB2Handles[0]);
+        assert(b2.texture_matrix == &kB2Handles[1]);
+        assert(b2.vertex_light_points == &kB2Handles[2]);
+        assert(b2.camera_pos == &kB2Handles[3]);
+        assert(b2.world_matrix == &kB2Handles[4]);
+        assert(b2.world_inverse == &kB2Handles[5]);
+        assert(b2.fake_wall == &kB2Handles[6]);
+        assert(b2.fake_floor == &kB2Handles[7]);
+        assert(b2.palette_v == &kB2Handles[8]);
+        assert(b2.light_diffuse == &kB2Handles[9]);
+        assert(b2.light_specular == &kB2Handles[10]);
+        assert(b2.light_ambient == &kB2Handles[11]);
+        assert(b2.pixel_light_points == &kB2Handles[12]);
+        assert(b2.light_falloff_distance == &kB2Handles[13]);
+        assert(b2.attenuation_factor == &kB2Handles[14]);
+        assert(b2.screen_size == &kB2Handles[15]);
+        assert(b2.is_index_3 == 1u);
+        assert(!ctx.common_called);
+        assert(b2.padding_159[0] == 0xabu && b2.padding_159[1] == 0xcdu &&
+               b2.padding_159[2] == 0xefu);
+        for (float f : b2.matrix_98) assert(f == 0.0f);
+        for (float f : b2.matrix_d8) assert(f == 0.0f);
+        for (float f : b2.matrix_118) assert(f == 0.0f);
+
+        const std::vector<std::pair<bool, std::string>> expected_order = {
+            {true, "g_paletteV"},
+            {true, "lightDiffuse"},
+            {true, "lightSpecular"},
+            {true, "lightAmbient"},
+            {false, "lightPoints"},
+            {true, "lightPoints"},
+            {true, "g_lightFalloffDistance"},
+            {true, "g_attenuationFactor"},
+            {false, "cameraPos"},
+            {false, "matWorld"},
+            {false, "matWorldInverse"},
+            {false, "g_fakeWall"},
+            {false, "g_fakeFloor"},
+            {true, "g_screenSize"},
+        };
+        assert(ctx.order == expected_order);
+
+        // Non-3 index clears is_index_3.
+        init_basic2d_shader(b2, 4u, hooks);
+        assert(b2.is_index_3 == 0u);
+        assert(b2.vertex_shader == 0x4001u && b2.pixel_shader == 0x4002u);
+    }
+
+    // 53. shader_drift_ctor.S: init_drift_shader (wsShaderDrift)
+    {
+        static const char kDriftHandles[4] = {1};
+        MockConstantTable vtab{}, ptab{};
+        init_mock_table(vtab);
+        init_mock_table(ptab);
+        vtab.count = 3;
+        vtab.handles[0] = &kDriftHandles[0];
+        vtab.names[0] = "matWorldViewProj";
+        vtab.handles[1] = &kDriftHandles[1];
+        vtab.names[1] = "gMtxTexture";
+        vtab.handles[2] = &kDriftHandles[2];
+        vtab.names[2] = "driftIconParams";
+        ptab.count = 1;
+        ptab.handles[0] = &kDriftHandles[3];
+        ptab.names[0] = "driftIconParams";
+
+        struct DriftCtx {
+            std::uint32_t requested_index = 0xffffffffu;
+            bool common_called = false;
+            ShaderProgramEntry entry{};
+        };
+        DriftCtx ctx{0xffffffffu, false, {0xe001u, &vtab.base, 0xe002u, &ptab.base}};
+        ShaderCtorHooks hooks{};
+        hooks.user_data = &ctx;
+        hooks.resolve_program = [](std::uint32_t index, void* ud) {
+            auto* c = static_cast<DriftCtx*>(ud);
+            c->requested_index = index;
+            return c->entry;
+        };
+        hooks.init_common = [](ShaderBase&, ConstantTable*, ConstantTable*,
+                               ParameterHandle*, void*, void* ud) {
+            static_cast<DriftCtx*>(ud)->common_called = true;
+        };
+
+        DriftShader drift{};
+        for (float& f : drift.icon_matrix_164) f = 42.0f;
+        for (float& f : drift.basic2d.matrix_98) f = 13.0f;
+        init_drift_shader(drift, hooks);
+
+        assert(ctx.requested_index == kDriftProgramIndex);
+        assert(drift.basic2d.base.vtable == kWsShaderDriftVtable);
+        assert(drift.basic2d.world_view_projection == &kDriftHandles[0]);
+        assert(drift.basic2d.texture_matrix == &kDriftHandles[1]);
+        assert(drift.basic2d.is_index_3 == 0u);
+        assert(drift.vertex_drift_icon_params == &kDriftHandles[2]);
+        assert(drift.pixel_drift_icon_params == &kDriftHandles[3]);
+        for (float f : drift.basic2d.matrix_98) assert(f == 0.0f);
+        for (float f : drift.icon_matrix_164) assert(f == 0.0f);
+        assert(!ctx.common_called);
+    }
+
+    // 54. shader_drawprim_ctor.S: init_draw_prim_shader (wsShaderDrawPrim)
+    {
+        static const char kDpHandles[10] = {1};
+        const char* v_names[] = {"matWorldViewProj", "gMtxTexture", "matWorld"};
+        const char* p_names[] = {
+            "matInvProj", "matInvViewProj", "g_softness", "g_distortionScale",
+            "datLightPos", "datLightCol", "eyeDir"
+        };
+        MockConstantTable vtab{}, ptab{};
+        init_mock_table(vtab);
+        init_mock_table(ptab);
+        vtab.count = 3;
+        for (int i = 0; i < 3; ++i) {
+            vtab.handles[i] = &kDpHandles[i];
+            vtab.names[i] = v_names[i];
+        }
+        ptab.count = 7;
+        for (int i = 0; i < 7; ++i) {
+            ptab.handles[i] = &kDpHandles[3 + i];
+            ptab.names[i] = p_names[i];
+        }
+
+        ShaderProgramEntry programs[0x12]{};
+        programs[0x10] = {0x1001u, &vtab.base, 0x1002u, &ptab.base};
+        programs[0x11] = {0x1101u, &vtab.base, 0x1102u, &ptab.base};
+
+        struct DpCtx {
+            DrawPrimShader* shader = nullptr;
+            std::vector<std::string> order;
+            std::uint8_t flag_seen_at_eye_dir = 0xffu;
+            bool common_called = false;
+        };
+        DrawPrimShader dp{};
+        for (std::uint32_t i = 0; i < 16u; ++i) dp.untouched_58[i] = 0xde000000u + i;
+
+        DpCtx ctx{&dp, {}, 0xffu, false};
+        ShaderCtorHooks hooks{};
+        hooks.programs = programs;
+        hooks.program_count = 0x12;
+        hooks.user_data = &ctx;
+        hooks.lookup_parameter = [](ConstantTable* tbl, const char* name, void* ud) {
+            auto* c = static_cast<DpCtx*>(ud);
+            c->order.emplace_back(name);
+            if (std::strcmp(name, "eyeDir") == 0) {
+                c->flag_seen_at_eye_dir = c->shader->is_index_11;
+            }
+            return lookup_shader_parameter(tbl, name);
+        };
+        hooks.init_common = [](ShaderBase& base, ConstantTable*, ConstantTable*,
+                               ParameterHandle*, void* obj, void* ud) {
+            auto* c = static_cast<DpCtx*>(ud);
+            assert(obj == c->shader && &base == &c->shader->base);
+            c->common_called = true;
+        };
+
+        init_draw_prim_shader(dp, 0x11u, hooks);
+        assert(dp.base.vtable == kWsShaderDrawPrimVtable);
+        assert(dp.is_index_11 == 1u);
+        assert(ctx.flag_seen_at_eye_dir == 1u);
+        assert(dp.world_view_projection == &kDpHandles[0]);
+        assert(dp.texture_matrix == &kDpHandles[1]);
+        assert(dp.world_matrix == &kDpHandles[2]);
+        assert(dp.inv_proj == &kDpHandles[3]);
+        assert(dp.inv_view_proj == &kDpHandles[4]);
+        assert(dp.softness == &kDpHandles[5]);
+        assert(dp.distortion_scale == &kDpHandles[6]);
+        assert(dp.light_pos == &kDpHandles[7]);
+        assert(dp.light_col == &kDpHandles[8]);
+        assert(dp.eye_dir == &kDpHandles[9]);
+        assert(ctx.common_called);
+        for (std::uint32_t i = 0; i < 16u; ++i) {
+            assert(dp.untouched_58[i] == 0xde000000u + i);
+        }
+        assert((ctx.order == std::vector<std::string>{
+            "matWorldViewProj", "gMtxTexture", "matWorld", "matInvProj",
+            "matInvViewProj", "g_softness", "g_distortionScale", "datLightPos",
+            "datLightCol", "eyeDir"
+        }));
+
+        // Non-0x11 index clears is_index_11 before eyeDir lookup.
+        ctx.order.clear();
+        ctx.flag_seen_at_eye_dir = 0xffu;
+        init_draw_prim_shader(dp, 0x10u, hooks);
+        assert(dp.is_index_11 == 0u && ctx.flag_seen_at_eye_dir == 0u);
+    }
+
+    // 55. shader_depthwrite_ctor.S: init_depth_write_shader (wsShaderDepthWrite)
+    {
+        static const char kDwHandles[3] = {1};
+        MockConstantTable vtab{}, ptab{};
+        init_mock_table(vtab);
+        init_mock_table(ptab);
+        vtab.count = 3;
+        vtab.handles[0] = &kDwHandles[0];
+        vtab.names[0] = "matWorldViewProj";
+        vtab.handles[1] = &kDwHandles[1];
+        vtab.names[1] = "matWorld";
+        vtab.handles[2] = &kDwHandles[2];
+        vtab.names[2] = "matWorldRot";
+
+        ShaderProgramEntry programs[8]{};
+        programs[5] = {0x5001u, &vtab.base, 0x5002u, &ptab.base};
+
+        struct DwCtx {
+            DepthWriteShader* shader = nullptr;
+            std::vector<std::string> order;
+            float seen_transform0_at_rot = 0.0f;
+            bool common_called = false;
+        };
+        DepthWriteShader dw{};
+        for (float& f : dw.transform) f = 99.0f;
+
+        DwCtx ctx{&dw, {}, 0.0f, false};
+        ShaderCtorHooks hooks{};
+        hooks.programs = programs;
+        hooks.program_count = 8;
+        hooks.user_data = &ctx;
+        hooks.lookup_parameter = [](ConstantTable* tbl, const char* name, void* ud) {
+            auto* c = static_cast<DwCtx*>(ud);
+            c->order.emplace_back(name);
+            if (std::strcmp(name, "matWorldRot") == 0) {
+                // Transform is initialized AFTER the 3 lookups in VA 0x577f9b..0x57802e.
+                c->seen_transform0_at_rot = c->shader->transform[0];
+            }
+            return lookup_shader_parameter(tbl, name);
+        };
+        hooks.init_common = [](ShaderBase&, ConstantTable*, ConstantTable*,
+                               ParameterHandle*, void* obj, void* ud) {
+            auto* c = static_cast<DwCtx*>(ud);
+            assert(obj == c->shader);
+            // Identity transform must be written before init_common runs.
+            assert_identity_4x4(c->shader->transform);
+            c->common_called = true;
+        };
+
+        init_depth_write_shader(dw, 5u, 0x12345678u, hooks);
+        assert(dw.base.vtable == kWsShaderDepthWriteVtable);
+        assert(dw.shader_index == 5u && dw.argument_5c == 0x12345678u);
+        assert(dw.world_view_projection == &kDwHandles[0]);
+        assert(dw.world_matrix == &kDwHandles[1]);
+        assert(dw.world_rot == &kDwHandles[2]);
+        assert(ctx.seen_transform0_at_rot == 99.0f);
+        assert_identity_4x4(dw.transform);
+        assert(ctx.common_called);
+        assert((ctx.order == std::vector<std::string>{
+            "matWorldViewProj", "matWorld", "matWorldRot"
+        }));
+    }
+
+    // 56. shader_fxaa_ctor.S: init_fxaa_shader (wsShaderFXAA)
+    {
+        static const char kFxHandles[4] = {1};
+        MockConstantTable vtab{}, ptab1{}, ptab2{};
+        init_mock_table(vtab);
+        init_mock_table(ptab1);
+        init_mock_table(ptab2);
+        vtab.count = 2;
+        vtab.handles[0] = &kFxHandles[0];
+        vtab.names[0] = "matWorldViewProj";
+        vtab.handles[1] = &kFxHandles[1];
+        vtab.names[1] = "gBufferInfo";
+        ptab1.count = 2;
+        ptab1.handles[0] = &kFxHandles[2];
+        ptab1.names[0] = "gBufferInfo";
+        ptab1.handles[1] = nullptr;
+        ptab1.names[1] = nullptr;
+        ptab2.count = 1;
+        ptab2.handles[0] = &kFxHandles[3];
+        ptab2.names[0] = "g_finalTone";
+
+        struct FxCtx {
+            FxaaShader* shader = nullptr;
+            ConstantTable* sentinel_pixel = nullptr;
+            ConstantTable* swapped_pixel = nullptr;
+            bool saw_pre_pixel_during_vertex = false;
+            std::uint32_t requested_index = 0xffffffffu;
+            bool common_called = false;
+            ShaderProgramEntry entry{};
+        };
+        FxaaShader fx{};
+        fx.pixel_constants = &ptab2.base; // Sentinel before ctor overwrites pixel pointers.
+        fx.reserved_80 = 0xaaaa0080u;
+        fx.reserved_84 = 0xbbbb0084u;
+
+        FxCtx ctx{&fx, &ptab2.base, &ptab2.base, false, 0xffffffffu, false,
+                  {0xbc01u, &vtab.base, 0xbc02u, &ptab1.base}};
+        vtab.hook_ctx = &ctx;
+        vtab.on_query = [](MockConstantTable* self, const char* name) {
+            auto* c = static_cast<FxCtx*>(self->hook_ctx);
+            if (std::strcmp(name, "matWorldViewProj") == 0) {
+                c->saw_pre_pixel_during_vertex =
+                    (c->shader->pixel_constants == c->sentinel_pixel);
+            }
+        };
+        ptab1.hook_ctx = &ctx;
+        ptab1.on_query = [](MockConstantTable* self, const char* name) {
+            auto* c = static_cast<FxCtx*>(self->hook_ctx);
+            if (std::strcmp(name, "gBufferInfo") == 0) {
+                // Swap pixel_constants mid-ctor to confirm reload before g_finalTone.
+                c->shader->pixel_constants = c->swapped_pixel;
+            }
+        };
+
+        ShaderCtorHooks hooks{};
+        hooks.user_data = &ctx;
+        hooks.resolve_program = [](std::uint32_t index, void* ud) {
+            auto* c = static_cast<FxCtx*>(ud);
+            c->requested_index = index;
+            return c->entry;
+        };
+        hooks.init_common = [](ShaderBase&, ConstantTable*, ConstantTable*,
+                               ParameterHandle*, void*, void* ud) {
+            static_cast<FxCtx*>(ud)->common_called = true;
+        };
+
+        init_fxaa_shader(fx, 1920u, 1080u, hooks);
+        assert(ctx.requested_index == kFxaaProgramIndex);
+        assert(ctx.saw_pre_pixel_during_vertex);
+        assert(!ctx.common_called);
+        assert(fx.base.vtable == kWsShaderFxaaVtable);
+        assert(fx.vertex_shader == 0xbc01u && fx.pixel_shader == 0xbc02u);
+        assert(fx.world_view_projection == &kFxHandles[0]);
+        assert(fx.vertex_buffer_info == &kFxHandles[1]);
+        assert(fx.pixel_buffer_info == &kFxHandles[2]);
+        assert(fx.final_tone == &kFxHandles[3]);
+        assert(fx.width == 1920.0f && fx.height == 1080.0f);
+        assert(fx.half_texel_x == 0.5f / 1920.0f);
+        assert(fx.half_texel_y == 0.5f / 1080.0f);
+        assert(fx.inv_width == 1.0f / 1920.0f);
+        assert(fx.inv_height == 1.0f / 1080.0f);
+        assert(fx.reserved_80 == 0u && fx.reserved_84 == 0u);
+
+        // Verify high-bit unsigned 32-bit dimension conversion (0xa071b0 +2^32 path).
+        ptab1.on_query = nullptr;
+        vtab.on_query = nullptr;
+        init_fxaa_shader(fx, 0x80000000u, 0xffffffffu, hooks);
+        assert(fx.width == 2147483648.0f);
+        assert(fx.height == 4294967296.0f);
+        assert(fx.half_texel_x == 0.5f / 2147483648.0f);
+        assert(fx.inv_height == 1.0f / 4294967296.0f);
+    }
+
+    // 57. shader_global_resource_construct.S: init_decal_shader (wsShaderDecal)
+    {
+        static const char kDecalHandle = 1;
+        MockConstantTable vtab{}, ptab{};
+        init_mock_table(vtab);
+        init_mock_table(ptab);
+        vtab.count = 1;
+        vtab.handles[0] = &kDecalHandle;
+        vtab.names[0] = "matWorldViewProj";
+
+        struct DecalCtx {
+            DecalShader* shader = nullptr;
+            std::uint32_t requested_index = 0xffffffffu;
+            bool common_called = false;
+            ShaderProgramEntry entry{};
+        };
+        DecalShader decal{};
+        DecalCtx ctx{&decal, 0xffffffffu, false,
+                     {0x8001u, &vtab.base, 0x8002u, &ptab.base}};
+        ShaderCtorHooks hooks{};
+        hooks.user_data = &ctx;
+        hooks.resolve_program = [](std::uint32_t index, void* ud) {
+            auto* c = static_cast<DecalCtx*>(ud);
+            c->requested_index = index;
+            return c->entry;
+        };
+        hooks.init_common = [](ShaderBase& base, ConstantTable* vc, ConstantTable* pc,
+                               ParameterHandle*, void* obj, void* ud) {
+            auto* c = static_cast<DecalCtx*>(ud);
+            assert(obj == c->shader && &base == &c->shader->base);
+            assert(vc == c->shader->vertex_constants && pc == c->shader->pixel_constants);
+            c->common_called = true;
+        };
+
+        init_decal_shader(decal, hooks);
+        assert(ctx.requested_index == kDecalProgramIndex);
+        assert(decal.base.vtable == kWsShaderDecalVtable);
+        assert(decal.vertex_shader == 0x8001u && decal.pixel_shader == 0x8002u);
+        assert(decal.world_view_projection == &kDecalHandle);
+        assert(ctx.common_called);
+    }
+
+    // 58. shader_camera_environment_set.S: init_car_paint_shader (wsShaderCarPaint)
+    {
+        static const char kCpHandles[4] = {1};
+        const char* v_names[] = {
+            "matWorldViewProj", "matInvView", "vCameraPos", "mudScratchChromeBlend"
+        };
+        MockConstantTable vtab{}, ptab{};
+        init_mock_table(vtab);
+        init_mock_table(ptab);
+        vtab.count = 4;
+        for (int i = 0; i < 4; ++i) {
+            vtab.handles[i] = &kCpHandles[i];
+            vtab.names[i] = v_names[i];
+        }
+
+        struct CpCtx {
+            CarPaintShader* shader = nullptr;
+            std::uint32_t requested_index = 0xffffffffu;
+            std::vector<std::string> order;
+            bool common_called = false;
+            ShaderProgramEntry entry{};
+        };
+        CarPaintShader cp{};
+        cp.member_5c = 0x1111u;
+        cp.member_b0 = 0x2222u;
+        cp.member_b4 = 0x3333u;
+
+        CpCtx ctx{&cp, 0xffffffffu, {}, false,
+                  {0x8c01u, &vtab.base, 0x8c02u, &ptab.base}};
+        ShaderCtorHooks hooks{};
+        hooks.user_data = &ctx;
+        hooks.resolve_program = [](std::uint32_t index, void* ud) {
+            auto* c = static_cast<CpCtx*>(ud);
+            c->requested_index = index;
+            return c->entry;
+        };
+        hooks.lookup_parameter = [](ConstantTable* tbl, const char* name, void* ud) {
+            auto* c = static_cast<CpCtx*>(ud);
+            c->order.emplace_back(name);
+            return lookup_shader_parameter(tbl, name);
+        };
+        hooks.init_common = [](ShaderBase&, ConstantTable*, ConstantTable*,
+                               ParameterHandle*, void* obj, void* ud) {
+            auto* c = static_cast<CpCtx*>(ud);
+            assert(obj == c->shader);
+            c->common_called = true;
+        };
+
+        init_car_paint_shader(cp, 0x42424242u, hooks);
+        assert(ctx.requested_index == kCarPaintProgramIndex);
+        assert(cp.base.vtable == kWsShaderCarPaintVtable);
+        assert(cp.argument_58 == 0x42424242u);
+        assert(cp.member_5c == 0u && cp.member_b0 == 0u && cp.member_b4 == 0u);
+        assert_identity_4x4(cp.transform);
+        assert(cp.world_view_projection == &kCpHandles[0]);
+        assert(cp.inverse_view == &kCpHandles[1]);
+        assert(cp.camera_position == &kCpHandles[2]);
+        assert(cp.mud_scratch_chrome_blend == &kCpHandles[3]);
+        assert(ctx.common_called);
+        assert((ctx.order == std::vector<std::string>{
+            "matWorldViewProj", "matInvView", "vCameraPos", "mudScratchChromeBlend"
+        }));
+    }
+
+    // 59. shader_skin_matrix_array_set.S: init_shadow_gen_shader (wsShaderShadowGen)
+    {
+        static const char kSgHandles[2] = {1};
+        MockConstantTable vtab{}, ptab{};
+        init_mock_table(vtab);
+        init_mock_table(ptab);
+        vtab.count = 2;
+        vtab.handles[0] = &kSgHandles[0];
+        vtab.names[0] = "matWorldViewProj";
+        vtab.handles[1] = &kSgHandles[1];
+        vtab.names[1] = "skinMatrixArray";
+
+        ShaderProgramEntry programs[10]{};
+        programs[7] = {0x7001u, &vtab.base, 0x7002u, &ptab.base};
+
+        struct SgCtx {
+            ShadowGenShader* shader = nullptr;
+            std::vector<std::string> order;
+            bool common_called = false;
+        };
+        ShadowGenShader sg{};
+        SgCtx ctx{&sg, {}, false};
+        ShaderCtorHooks hooks{};
+        hooks.programs = programs;
+        hooks.program_count = 10;
+        hooks.user_data = &ctx;
+        hooks.lookup_parameter = [](ConstantTable* tbl, const char* name, void* ud) {
+            auto* c = static_cast<SgCtx*>(ud);
+            c->order.emplace_back(name);
+            return lookup_shader_parameter(tbl, name);
+        };
+        hooks.init_common = [](ShaderBase&, ConstantTable*, ConstantTable*,
+                               ParameterHandle*, void* obj, void* ud) {
+            auto* c = static_cast<SgCtx*>(ud);
+            assert(obj == c->shader);
+            c->common_called = true;
+        };
+
+        init_shadow_gen_shader(sg, 7u, hooks);
+        assert(sg.base.vtable == kWsShaderShadowGenVtable);
+        assert(sg.shader_index == 7u);
+        assert_identity_4x4(sg.transform);
+        assert(sg.vertex_shader == 0x7001u && sg.pixel_shader == 0x7002u);
+        assert(sg.world_view_projection == &kSgHandles[0]);
+        assert(sg.skin_matrix_array == &kSgHandles[1]);
+        assert(ctx.common_called);
+        assert((ctx.order == std::vector<std::string>{
+            "matWorldViewProj", "skinMatrixArray"
+        }));
+    }
+
+    // 60. shader_material_diffuse_set.S: init_debug_shader (wsShaderDebug)
+    {
+        static const char kDbgHandles[3] = {1};
+        MockConstantTable vtab{}, ptab{};
+        init_mock_table(vtab);
+        init_mock_table(ptab);
+        vtab.count = 1;
+        vtab.handles[0] = &kDbgHandles[0];
+        vtab.names[0] = "matWorldViewProj";
+        ptab.count = 2;
+        ptab.handles[0] = &kDbgHandles[1];
+        ptab.names[0] = "diffuse";
+        ptab.handles[1] = &kDbgHandles[2];
+        ptab.names[1] = "g_vTextureDims";
+
+        ShaderProgramEntry programs[12]{};
+        programs[9] = {0x9001u, &vtab.base, 0x9002u, &ptab.base};
+
+        struct DbgCtx {
+            std::vector<std::pair<bool, std::string>> order;
+            ConstantTable* pixel = nullptr;
+            bool common_called = false;
+        };
+        DbgCtx ctx{{}, &ptab.base, false};
+        ShaderCtorHooks hooks{};
+        hooks.programs = programs;
+        hooks.program_count = 12;
+        hooks.user_data = &ctx;
+        hooks.lookup_parameter = [](ConstantTable* tbl, const char* name, void* ud) {
+            auto* c = static_cast<DbgCtx*>(ud);
+            c->order.emplace_back(tbl == c->pixel, name);
+            return lookup_shader_parameter(tbl, name);
+        };
+        hooks.init_common = [](ShaderBase&, ConstantTable*, ConstantTable*,
+                               ParameterHandle*, void*, void* ud) {
+            static_cast<DbgCtx*>(ud)->common_called = true;
+        };
+
+        const float colour[4] = {-0.0f, 0.25f, 0.5f, 1.0f};
+        DebugShader dbg{};
+        init_debug_shader(dbg, 9u, colour, hooks);
+        assert(dbg.base.vtable == kWsShaderDebugVtable);
+        assert(dbg.vertex_shader == 0x9001u && dbg.pixel_shader == 0x9002u);
+        assert(std::signbit(dbg.colour[0]));
+        assert(dbg.colour[1] == 0.25f && dbg.colour[2] == 0.5f && dbg.colour[3] == 1.0f);
+        assert_identity_4x4(dbg.transform);
+        assert(dbg.world_view_projection == &kDbgHandles[0]);
+        assert(dbg.diffuse == &kDbgHandles[1]);
+        assert(dbg.texture_dims == &kDbgHandles[2]);
+        assert(!ctx.common_called);
+        assert((ctx.order == std::vector<std::pair<bool, std::string>>{
+            {false, "matWorldViewProj"},
+            {true, "diffuse"},
+            {true, "g_vTextureDims"},
+        }));
+    }
+
+    std::cout << "PASS: subsystems/render all 60 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, and record-container suites\n";
     return 0;
 }
