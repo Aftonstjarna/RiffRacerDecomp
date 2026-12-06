@@ -197,12 +197,14 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `reallocate_opaque_record12_vector`, `ensure_opaque_record12_vector_spare`,
     `assign_nested_vector12_range`, and `copy_nested_record12_pair`;
     `source-237`..`source-2223`; completes `record12-*` and `nested-*`).
-11. **`core/`** (`integrated`): consolidates 24 oracle-verified first-party
-    byte/UTF-16 buffer utilities, fixed-stride opaque record copy/assign/init
-    routines, 32-bit vector growth and `vectorfast<T>` length-guard helpers,
-    fixed-stride pool allocation and locked allocator statistics snapshots,
-    three-pointer record disposal, pointer-stack recycling, stateful PRNG, and
-    object channel-flag predicates (`byte_range_compare`,
+11. **`core/`** (`integrated`): consolidates 31 first-party byte/UTF-16 buffer
+    utilities, fixed-stride opaque record copy/assign/init routines, 32-bit
+    vector growth and `vectorfast<T>` length-guard helpers, fixed-stride pool
+    allocation, global 512 MiB arena initialization & initial-block setup,
+    32-byte pool table initialization & chain bitmap marking, 128 KiB string
+    pool allocation/commit/coalescing release, locked allocator statistics
+    snapshots, three-pointer record disposal, pointer-stack recycling, stateful
+    PRNG, and object channel-flag predicates (`byte_range_compare`,
     `byte_range_transform_callback`, `byte_widen_terminated`,
     `utf16_terminated_length`, `record40_copy_assign`, `record40_range_copy`,
     `copy_record520_range`, `construct_record520_range`,
@@ -212,12 +214,19 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `record88_copy_construct`, `u32_vector_growth_capacity`,
     `fast_vector_ensure_one_spare`, `fixed_stride_pool_allocate`,
     `allocator_statistics_snapshot`, `dispose_three_pointer_record`,
-    `recycle_record_pointer_stack`, `random_range_inclusive`, and
-    `object_flags_channel_enabled`; `source-419`..`source-2225`; completes
-    `byte-*`, `utf16-*`, `record16-*`, `four-*`, `record32-*`, `record36-*`,
-    `record40-*`, `record52-*`, `block64-*`, `record88-*`, `record513-*`,
-    `record520-*`, `u32-*`, `fast-*`, `fixed-*`, `allocator-*`, `three-*`,
-    `record-*`, `random-*`, and `object-*`).
+    `recycle_record_pointer_stack`, `random_range_inclusive`,
+    `object_flags_channel_enabled`, `arena_build_initial_block`,
+    `arena_initialize_once`, `pool32_table_initialize`,
+    `pool32_chain_set_bitmap`, `pool_block_commit`, `pool_string_allocate`, and
+    `pool_slot_release`; `source-419`..`source-2225` plus
+    `arena_build_initial_block.S`, `arena_initialize_once.S`,
+    `pool32_table_initialize.S`, `pool32_chain_set_bitmap.S`,
+    `pool_block_commit.S`, `pool_string_allocate.S`, and `pool_slot_release.S`;
+    completes `byte-*`, `utf16-*`, `record16-*`, `four-*`, `record32-*`,
+    `record36-*`, `record40-*`, `record52-*`, `block64-*`, `record88-*`,
+    `record513-*`, `record520-*`, `u32-*`, `fast-*`, `fixed-*`, `allocator-*`,
+    `three-*`, `record-*`, `random-*`, and `object-*` batch clusters plus all
+    `Decomp/native/{arena,pool,pool32}_*.S` routines).
 12. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
     prioritize first-party `ga*` / `el*` / `ws*` code over third-party libraries
     (Bullet, Lua, MSVC STL, mpg123), and require genuine `original_*` /

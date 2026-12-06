@@ -569,4 +569,286 @@ bool object_flags_channel_enabled(const ObjectFlags& object,
     return (object.channel_mask & (std::uint32_t{1u} << (channel & 31u))) != 0u;
 }
 
+void arena_build_initial_block(GlobalArenaState* state,
+                               const GlobalArenaHooks& hooks) {
+    const std::uint32_t base = state->arena_base;
+    state->size_a = kGlobalArenaSize;
+    state->size_b = kGlobalArenaSize;
+    state->raw_base = base;
+    state->base_copy = base;
+    state->size_c = kGlobalArenaSize;
+
+    for (std::uint32_t i = 0u; i < kGlobalArenaListHeadCount; ++i) {
+        const std::uint32_t sentinel = state->list_heads_va + i * 8u;
+        state->list_heads[i].bk = sentinel;
+        state->list_heads[i].fd = sentinel;
+    }
+
+    std::uint32_t pad = base & 7u;
+    if (pad != 0u) {
+        pad = (0u - pad) & 7u;
+    }
+
+    const std::uint32_t aligned = base + pad;
+    const std::uint32_t free_size = kGlobalArenaUsableSize - pad;
+    state->aligned_base = aligned;
+    state->free_size = free_size;
+
+    if (hooks.write_u32 != nullptr) {
+        hooks.write_u32(aligned + 4u,
+                        free_size | kGlobalArenaInitialHeaderFlag,
+                        hooks.user_data);
+    }
+
+    state->free_block = aligned;
+
+    if (hooks.write_u32 != nullptr) {
+        hooks.write_u32(aligned + free_size + 4u,
+                        kGlobalArenaFencepostHeader,
+                        hooks.user_data);
+    }
+}
+
+void arena_initialize_once(GlobalArenaState* state,
+                           const GlobalArenaHooks& hooks) {
+    if (state->arena_base != 0u) {
+        return;
+    }
+
+    if (hooks.initialize_critical_section != nullptr) {
+        hooks.initialize_critical_section(state->lock_a, hooks.user_data);
+        hooks.initialize_critical_section(state->lock_b, hooks.user_data);
+    }
+
+    const std::uint32_t allocated =
+        hooks.virtual_alloc != nullptr
+            ? hooks.virtual_alloc(0u,
+                                  kGlobalArenaSize,
+                                  kVirtualAllocCommitReserve,
+                                  kVirtualAllocPageReadWrite,
+                                  hooks.user_data)
+            : 0u;
+    state->arena_base = allocated;
+    state->arena_size = kGlobalArenaSize;
+
+    if (hooks.build_initial_block != nullptr) {
+        hooks.build_initial_block(state, hooks);
+    } else {
+        arena_build_initial_block(state, hooks);
+    }
+}
+
+void pool32_table_initialize(Pool32Table* table, std::uint32_t unused_argument) {
+    (void)unused_argument;
+
+    table->flag = 0u;
+    for (std::size_t i = 0u; i < kPool32TableEntryCount; ++i) {
+        table->entries[i].words[2] = 0u;
+        table->entries[i].words[1] = 0u;
+        table->entries[i].words[0] = 0u;
+    }
+}
+
+void pool32_chain_set_bitmap(const Pool32Node* head,
+                             const Pool32BitmapState& state) {
+    if (head == nullptr) {
+        return;
+    }
+
+    const std::uintptr_t base_addr =
+        reinterpret_cast<std::uintptr_t>(state.pool_base);
+    const Pool32Node* node = head;
+    do {
+        const std::uintptr_t node_addr = reinterpret_cast<std::uintptr_t>(node);
+        const std::uint32_t byte_delta =
+            static_cast<std::uint32_t>(node_addr - base_addr);
+        const std::uint32_t bit_index = (byte_delta >> 5u) * 2u;
+        if (bit_index < state.bit_count && state.bitmap != nullptr) {
+            const std::uint32_t word_index = bit_index >> 5u;
+            const std::uint32_t bit_offset = bit_index - (word_index << 5u);
+            const std::uint32_t mask = std::uint32_t{1u} << bit_offset;
+            state.bitmap[word_index] &= ~mask;
+            state.bitmap[word_index] |= mask;
+        }
+        node = node->next;
+    } while (node != nullptr);
+}
+
+void pool_block_commit(std::uint32_t* offset_slot,
+                       StringPoolArena& arena,
+                       std::uint8_t* block,
+                       const char* source,
+                       std::uint32_t aligned_bytes) {
+    const std::uint32_t old_header = load_le32(block);
+    const bool was_terminal = ((old_header >> 30u) & 1u) != 0u;
+    const std::size_t length = std::strlen(source);
+
+    const std::uint32_t old_block_bytes =
+        (old_header & kStringPoolForwardSpanMask) << 3u;
+    const std::uint32_t prev_span_bits =
+        old_header & kStringPoolBackwardSpanMask;
+    const std::uint32_t alloc_units =
+        (aligned_bytes >> 3u) & kStringPoolForwardSpanMask;
+    store_le32(block, kStringPoolAllocatedBit | prev_span_bits | alloc_units);
+
+    std::memcpy(block + 4u, source, length + 1u);
+    *offset_slot = static_cast<std::uint32_t>(block - arena.base);
+
+    if (aligned_bytes == old_block_bytes) {
+        if (was_terminal) {
+            store_le32(block, load_le32(block) | kStringPoolTerminalBit);
+        }
+        return;
+    }
+
+    const std::uint32_t remainder_bytes = old_block_bytes - aligned_bytes;
+    std::uint8_t* const remainder_block = block + aligned_bytes;
+    std::uint32_t remainder_header =
+        ((remainder_bytes >> 3u) & kStringPoolForwardSpanMask) |
+        ((aligned_bytes & 0x3fff8u) << 12u);
+    store_le32(remainder_block, remainder_header);
+
+    if (was_terminal) {
+        remainder_header |= kStringPoolTerminalBit;
+        store_le32(remainder_block, remainder_header);
+        return;
+    }
+
+    std::uint8_t* const next_block = remainder_block + remainder_bytes;
+    const std::uint32_t next_header = load_le32(next_block);
+    const std::uint32_t updated_next =
+        (next_header & ~kStringPoolBackwardSpanMask) |
+        ((remainder_bytes << 12u) & kStringPoolBackwardSpanMask);
+    store_le32(next_block, updated_next);
+}
+
+void pool_string_allocate(std::uint32_t* offset_slot,
+                          const char* source,
+                          StringPoolArena* arena,
+                          const StringPoolHooks& hooks) {
+    if (arena->base == nullptr) {
+        std::uint8_t* const raw =
+            hooks.allocate_arena != nullptr
+                ? static_cast<std::uint8_t*>(
+                      hooks.allocate_arena(kStringPoolArenaSize, hooks.user_data))
+                : nullptr;
+        arena->base = raw;
+        arena->size = kStringPoolArenaSize;
+        if (raw == nullptr) {
+            return;
+        }
+        if (hooks.zero_arena != nullptr) {
+            hooks.zero_arena(raw, kStringPoolArenaSize, hooks.user_data);
+        } else {
+            std::memset(raw, 0, kStringPoolArenaSize);
+        }
+        store_le32(raw, kStringPoolInitialHeader0);
+        store_le32(raw + 8u, kStringPoolInitialHeader8);
+    }
+
+    if (source[0] == '\0') {
+        *offset_slot = 0u;
+        return;
+    }
+
+    const std::uint32_t length =
+        static_cast<std::uint32_t>(std::strlen(source));
+    std::uint32_t aligned_bytes = length + 5u;
+    const std::uint32_t rem = aligned_bytes & 7u;
+    if (rem != 0u) {
+        aligned_bytes += 8u - rem;
+    }
+
+    std::uint8_t* cursor = arena->base;
+    for (;;) {
+        const std::uint32_t header = load_le32(cursor);
+        const std::uint32_t block_bytes =
+            (header & kStringPoolForwardSpanMask) << 3u;
+        if ((header & kStringPoolAllocatedBit) == 0u &&
+            block_bytes >= aligned_bytes) {
+            if (hooks.commit_block != nullptr) {
+                hooks.commit_block(offset_slot,
+                                   arena,
+                                   cursor,
+                                   source,
+                                   aligned_bytes,
+                                   hooks.user_data);
+            } else {
+                pool_block_commit(offset_slot,
+                                  *arena,
+                                  cursor,
+                                  source,
+                                  aligned_bytes);
+            }
+            return;
+        }
+        if ((header & kStringPoolTerminalBit) != 0u) {
+            return;
+        }
+        cursor += block_bytes;
+    }
+}
+
+void pool_slot_release(std::uint32_t* offset_slot, StringPoolArena& arena) {
+    const std::uint32_t offset = *offset_slot;
+    if (offset == 0u) {
+        return;
+    }
+
+    std::uint8_t* block = arena.base + offset;
+    std::uint32_t header = load_le32(block) & ~kStringPoolAllocatedBit;
+    store_le32(block, header);
+    std::uint32_t block_bytes = (header & kStringPoolForwardSpanMask) << 3u;
+
+    const bool check_successor =
+        ((header & kStringPoolTerminalBit) == 0u) ||
+        (static_cast<std::size_t>(offset) +
+             static_cast<std::size_t>(block_bytes) + 4u <=
+         arena.size);
+    if (check_successor) {
+        const std::uint32_t next_header = load_le32(block + block_bytes);
+        if ((next_header & kStringPoolAllocatedBit) == 0u) {
+            block_bytes += (next_header & kStringPoolForwardSpanMask) << 3u;
+            header = (header & ~kStringPoolForwardSpanMask) |
+                     ((block_bytes >> 3u) & kStringPoolForwardSpanMask);
+            store_le32(block, header);
+            if ((next_header & kStringPoolTerminalBit) != 0u) {
+                header |= kStringPoolTerminalBit;
+                store_le32(block, header);
+            }
+        }
+    }
+
+    const std::uint32_t current_header = load_le32(block);
+    const std::uint32_t prev_span_bytes = (current_header >> 12u) & 0x3fff8u;
+    const bool is_terminal = ((current_header >> 30u) & 1u) != 0u;
+    std::uint8_t* const prev_block = block - prev_span_bytes;
+    if (prev_block != arena.base) {
+        const std::uint32_t prev_header = load_le32(prev_block);
+        if ((prev_header & kStringPoolAllocatedBit) == 0u) {
+            block_bytes += (prev_header & kStringPoolForwardSpanMask) << 3u;
+            std::uint32_t updated_prev =
+                (prev_header & ~kStringPoolForwardSpanMask) |
+                ((block_bytes >> 3u) & kStringPoolForwardSpanMask);
+            store_le32(prev_block, updated_prev);
+            if (is_terminal) {
+                updated_prev |= kStringPoolTerminalBit;
+                store_le32(prev_block, updated_prev);
+            }
+            block = prev_block;
+        }
+    }
+
+    if (!is_terminal) {
+        std::uint8_t* const following_block = block + block_bytes;
+        const std::uint32_t following_header = load_le32(following_block);
+        const std::uint32_t updated_following =
+            (following_header & ~kStringPoolBackwardSpanMask) |
+            ((block_bytes << 12u) & kStringPoolBackwardSpanMask);
+        store_le32(following_block, updated_following);
+    }
+
+    *offset_slot = 0u;
+}
+
 } // namespace rr::recovered::core

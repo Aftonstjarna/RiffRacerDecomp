@@ -27,11 +27,19 @@
 //   - fast-vector-length-guard        (VA 0x561740, RVA 0x161740, source-1685)
 //   - record52-default-initialize     (VA 0x568200, RVA 0x168200, source-770)
 //   - byte-range-transform-callback   (VA 0x5C2740, RVA 0x1C2740, source-510)
+//   - pool32-table-initialize         (VA 0x41CD30, RVA 0x1CD30, pool32_table_initialize.S)
+//   - pool-string-allocate            (VA 0x426A30, RVA 0x26A30, pool_string_allocate.S)
+//   - pool-block-commit               (VA 0x426AF0, RVA 0x26AF0, pool_block_commit.S)
+//   - pool-slot-release               (VA 0x426BE0, RVA 0x26BE0, pool_slot_release.S)
+//   - arena-initialize-once           (VA 0x452D30, RVA 0x52D30, arena_initialize_once.S)
+//   - pool32-chain-set-bitmap         (VA 0x453580, RVA 0x53580, pool32_chain_set_bitmap.S)
+//   - arena-build-initial-block       (VA 0x4B4380, RVA 0xB4380, arena_build_initial_block.S)
 //
 // Completes the byte-*, utf16-*, record16-*, four-*, record32-*, record36-*,
 // record40-*, record52-*, block64-*, record88-*, record513-*, record520-*,
 // u32-*, fast-*, fixed-*, allocator-*, three-*, record-*, random-*, and
-// object-* batch clusters.
+// object-* batch clusters, plus all Decomp/native/{arena,pool,pool32}_*.S
+// routines.
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
 #include <cstddef>
@@ -53,6 +61,23 @@ inline constexpr std::size_t kRecord520Stride = 520u;
 inline constexpr std::uint32_t kU32VectorMaxSize = 0x3fffffffu;
 inline constexpr const char* kFastVectorLengthErrorMessage = "vectorfast<T> too long";
 inline constexpr const char* kFixedStridePoolLengthErrorMessage = "vector<T> too long";
+inline constexpr std::uint32_t kGlobalArenaSize = 0x20000000u;
+inline constexpr std::uint32_t kGlobalArenaUsableSize = 0x1fffffe0u;
+inline constexpr std::uint32_t kGlobalArenaInitialHeaderFlag = 1u;
+inline constexpr std::uint32_t kGlobalArenaFencepostHeader = 0x20u;
+inline constexpr std::uint32_t kGlobalArenaListHeadCount = 32u;
+inline constexpr std::uint32_t kGlobalArenaDefaultListHeadsVa = 0x00c00b7cu;
+inline constexpr std::uint32_t kVirtualAllocCommitReserve = 0x3000u;
+inline constexpr std::uint32_t kVirtualAllocPageReadWrite = 4u;
+inline constexpr std::size_t kPool32TableEntryCount = 0x160u;
+inline constexpr std::size_t kPool32NodeStride = 32u;
+inline constexpr std::size_t kStringPoolArenaSize = 0x20000u;
+inline constexpr std::uint32_t kStringPoolInitialHeader0 = 0x80000001u;
+inline constexpr std::uint32_t kStringPoolInitialHeader8 = 0x4000bfffu;
+inline constexpr std::uint32_t kStringPoolAllocatedBit = 0x80000000u;
+inline constexpr std::uint32_t kStringPoolTerminalBit = 0x40000000u;
+inline constexpr std::uint32_t kStringPoolForwardSpanMask = 0x00007fffu;
+inline constexpr std::uint32_t kStringPoolBackwardSpanMask = 0x3fff8000u;
 
 /// Explicit callback hook for byte_range_transform_callback (VA 0x5C2740,
 /// source-510). Receives each source byte sign-extended to int (-128..127)
@@ -499,5 +524,184 @@ std::uint32_t random_range_inclusive(RiffRandom* rng,
 /// 0x443110, RVA 0x43110, source-674).
 bool object_flags_channel_enabled(const ObjectFlags& object,
                                   std::uint32_t channel);
+
+/// Intrusive free-list sentinel pair `(fd, bk)` initialized for each of the 32
+/// bins in `arena_build_initial_block` (original 0xc00b84..0xc00c83).
+struct ArenaListHeadPair {
+    std::uint32_t fd = 0; // +0x08 from bin sentinel address
+    std::uint32_t bk = 0; // +0x0c from bin sentinel address
+};
+static_assert(sizeof(ArenaListHeadPair) == 8u, "ArenaListHeadPair size mismatch");
+
+/// Explicit state replacing the global 512 MiB arena globals read/written by
+/// `arena_initialize_once` (VA 0x452D30), `arena_build_initial_block`
+/// (VA 0x4B4380), and `allocator_statistics_snapshot` (VA 0x4B53C0).
+struct GlobalArenaState {
+    std::uint32_t arena_base = 0;      // original 0xbfcbec
+    std::uint32_t arena_size = 0;      // original 0xbfcc08
+    std::uint32_t free_size = 0;       // original 0xc00b6c (initial_bytes)
+    std::uint32_t raw_base = 0;        // original 0xc00b70
+    std::uint32_t aligned_base = 0;    // original 0xc00b78 (end_marker)
+    std::uint32_t list_heads_va = kGlobalArenaDefaultListHeadsVa; // original 0xc00b7c
+    ArenaListHeadPair list_heads[kGlobalArenaListHeadCount]{};    // original 0xc00b84..0xc00c83
+    std::uint32_t size_a = 0;          // original 0xc00d04 (total_bytes)
+    std::uint32_t size_b = 0;          // original 0xc00d08 (recorded_size)
+    std::uint32_t base_copy = 0;       // original 0xc00d0c (region_start)
+    std::uint32_t size_c = 0;          // original 0xc00d10 (region_size)
+    std::uint32_t free_block = 0;      // original 0xc00d18
+    void* lock_a = nullptr;            // original 0xbfcbd0
+    void* lock_b = nullptr;            // original 0xbfcbf0
+};
+
+/// Explicit OS/memory hooks for `arena_initialize_once` (VA 0x452D30) and
+/// `arena_build_initial_block` (VA 0x4B4380). When `build_initial_block` is
+/// null, `arena_initialize_once` invokes `arena_build_initial_block` directly.
+struct GlobalArenaHooks {
+    void (*initialize_critical_section)(void* lock, void* user_data) = nullptr;
+    std::uint32_t (*virtual_alloc)(std::uint32_t address,
+                                   std::uint32_t size,
+                                   std::uint32_t allocation_type,
+                                   std::uint32_t protect,
+                                   void* user_data) = nullptr;
+    void (*write_u32)(std::uint32_t address,
+                      std::uint32_t value,
+                      void* user_data) = nullptr;
+    void (*build_initial_block)(GlobalArenaState* state,
+                                const GlobalArenaHooks& hooks) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// One 12-byte entry cleared by `pool32_table_initialize` (VA 0x41CD30).
+struct Pool32TableEntry {
+    std::uint32_t words[3]{};
+};
+static_assert(sizeof(Pool32TableEntry) == 12u, "Pool32TableEntry size mismatch");
+
+/// 352-entry (`0x160`) 12-byte table followed immediately by the 1-byte
+/// initialized flag at offset `0x1080` (original 0xbfbab0..0xbfcb30; VA 0x41CD30).
+struct Pool32Table {
+    Pool32TableEntry entries[kPool32TableEntryCount]{};
+    std::uint8_t flag = 0;
+};
+static_assert(offsetof(Pool32Table, flag) == 0x1080u,
+              "Pool32Table flag offset mismatch");
+
+/// 32-byte intrusive pool node walked by `pool32_chain_set_bitmap`
+/// (VA 0x453580). Preserves exact 32-byte stride on both 32-bit and 64-bit
+/// targets (and exact `+0x0c` `next` offset on 32-bit).
+struct Pool32Node {
+    std::uint32_t words00[3]{}; // +0x00..+0x0b
+    Pool32Node* next = nullptr; // +0x0c (32-bit) / +0x10 (64-bit)
+    std::uint8_t tail[sizeof(void*) == 4u ? 16u : 8u]{};
+};
+static_assert(sizeof(Pool32Node) == kPool32NodeStride,
+              "Pool32Node size must be 32 bytes");
+static_assert(sizeof(void*) != 4u || offsetof(Pool32Node, next) == 0x0cu,
+              "Pool32Node next 32-bit offset mismatch");
+
+/// Explicit bitmap environment for `pool32_chain_set_bitmap` (VA 0x453580),
+/// replacing globals at `0xbfcc0c` (`pool_base`), `0xc007b0` (`bitmap`), and
+/// `0xc007b4` (`bit_count`).
+struct Pool32BitmapState {
+    const void* pool_base = nullptr; // original 0xbfcc0c
+    std::uint32_t* bitmap = nullptr; // original 0xc007b0
+    std::uint32_t bit_count = 0;     // original 0xc007b4
+};
+
+/// Explicit state for the 128 KiB string-pool arena (original global pointer
+/// at `0xbfcb38`; VAs 0x426A30, 0x426AF0, 0x426BE0).
+struct StringPoolArena {
+    std::uint8_t* base = nullptr;
+    std::size_t size = kStringPoolArenaSize;
+};
+
+/// Explicit allocation/zeroing/commit hooks for `pool_string_allocate`
+/// (VA 0x426A30). When `zero_arena` is null, `std::memset` zeros the newly
+/// allocated 128 KiB buffer; when `commit_block` is null, `pool_block_commit`
+/// is invoked directly.
+struct StringPoolHooks {
+    void* (*allocate_arena)(std::size_t size, void* user_data) = nullptr;
+    void (*zero_arena)(void* ptr, std::size_t size, void* user_data) = nullptr;
+    void (*commit_block)(std::uint32_t* offset_slot,
+                         StringPoolArena* arena,
+                         std::uint8_t* block,
+                         const char* source,
+                         std::uint32_t aligned_bytes,
+                         void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Initializes the 512 MiB global arena metadata (`size_a`, `size_b`, `size_c`
+/// = `0x20000000`, `raw_base` = `base_copy` = `arena_base`), 32 self-linked
+/// intrusive list-head pairs, 8-byte-aligned initial free block
+/// (`aligned_base`, `free_size = 0x1fffffe0 - pad`, `free_block`), top header
+/// (`free_size | 1`), and trailing fencepost (`0x20`) at
+/// `aligned_base + free_size + 4` (original VA 0x4B4380, RVA 0xB4380,
+/// `Decomp/native/arena_build_initial_block.S`).
+void arena_build_initial_block(GlobalArenaState* state,
+                               const GlobalArenaHooks& hooks);
+
+/// One-time bootstrap for the global 512 MiB arena: returns immediately when
+/// `state->arena_base != 0`, otherwise initializes `lock_a` and `lock_b`,
+/// allocates `0x20000000` bytes with `MEM_COMMIT|MEM_RESERVE` (`0x3000`) and
+/// `PAGE_READWRITE` (`4`), records `arena_base` and `arena_size`, and invokes
+/// `arena_build_initial_block` (or `hooks.build_initial_block`) (original VA
+/// 0x452D30, RVA 0x52D30, `Decomp/native/arena_initialize_once.S`).
+void arena_initialize_once(GlobalArenaState* state,
+                           const GlobalArenaHooks& hooks);
+
+/// Clears `table->flag` to 0 and then zeroes all `0x160` (352) 12-byte table
+/// entries in descending word order (`words[2]`, `words[1]`, `words[0]`) per
+/// entry (original VA 0x41CD30, RVA 0x1CD30,
+/// `Decomp/native/pool32_table_initialize.S`). `unused_argument` models the
+/// unread stack slot popped by `RET 4`.
+void pool32_table_initialize(Pool32Table* table,
+                             std::uint32_t unused_argument = 0u);
+
+/// Walks the singly-linked `Pool32Node` chain starting at `head` (stopping on
+/// null), computes `bit_index = ((uint32_t(node - pool_base) >> 5) * 2)` per
+/// node, and when `bit_index < state.bit_count` sets that bit in
+/// `state.bitmap` (original VA 0x453580, RVA 0x53580,
+/// `Decomp/native/pool32_chain_set_bitmap.S`).
+void pool32_chain_set_bitmap(const Pool32Node* head,
+                             const Pool32BitmapState& state);
+
+/// Commits NUL-terminated `source` into free block `block` within `arena`
+/// using `aligned_bytes` (multiple of 8), sets bit 31 and the forward span on
+/// `block` while preserving its backward span, copies `source` + NUL to
+/// `block + 4`, writes `uint32_t(block - arena.base)` into `*offset_slot`, and
+/// either propagates the terminal bit on exact-size commits or splits a free
+/// remainder block (updating the terminal bit or the following block's
+/// backward-span bits) (original VA 0x426AF0, RVA 0x26AF0,
+/// `Decomp/native/pool_block_commit.S`).
+void pool_block_commit(std::uint32_t* offset_slot,
+                       StringPoolArena& arena,
+                       std::uint8_t* block,
+                       const char* source,
+                       std::uint32_t aligned_bytes);
+
+/// Lazily allocates and initializes the 128 KiB string-pool arena
+/// (`header[0] = 0x80000001`, `header[+8] = 0x4000bfff`), clears `*offset_slot`
+/// to 0 for an empty string (after lazy init), rounds `strlen(source) + 5` up
+/// to a multiple of 8, first-fit scans arena headers until a free block of at
+/// least `aligned_bytes` is found (leaving `*offset_slot` unchanged if the
+/// terminal block is reached with no fit), and commits via `pool_block_commit`
+/// (or `hooks.commit_block`) (original VA 0x426A30, RVA 0x26A30,
+/// `Decomp/native/pool_string_allocate.S`).
+void pool_string_allocate(std::uint32_t* offset_slot,
+                          const char* source,
+                          StringPoolArena* arena,
+                          const StringPoolHooks& hooks);
+
+/// Releases `*offset_slot` from `arena`: returns immediately when `*offset_slot
+/// == 0`, otherwise clears bit 31, coalesces an adjacent free successor block
+/// (note: original VA 0x426c12 reads `block + block_bytes` without checking
+/// the terminal bit; this portable recovery skips that read only when the
+/// block is terminal and `offset + block_bytes + 4 > arena.size` to avoid
+/// out-of-bounds UB), coalesces an adjacent free predecessor block (unless the
+/// predecessor is `arena.base`), updates the following block's backward-span
+/// bits when non-terminal, and clears `*offset_slot = 0` (original VA 0x426BE0,
+/// RVA 0x26BE0, `Decomp/native/pool_slot_release.S`).
+void pool_slot_release(std::uint32_t* offset_slot, StringPoolArena& arena);
 
 } // namespace rr::recovered::core

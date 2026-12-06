@@ -1089,6 +1089,487 @@ void test_object_flags_channel_enabled() {
     }
 }
 
+struct ArenaWriteRecord {
+    std::uint32_t address = 0;
+    std::uint32_t value = 0;
+};
+
+struct ArenaHookTrace {
+    std::vector<void*> cs_locks;
+    std::uint32_t va_calls = 0;
+    std::uint32_t va_addr = 0;
+    std::uint32_t va_size = 0;
+    std::uint32_t va_type = 0;
+    std::uint32_t va_prot = 0;
+    std::uint32_t va_return = 0;
+    std::vector<ArenaWriteRecord> writes;
+    std::uint32_t build_calls = 0;
+    std::uint32_t build_seen_base = 0;
+    std::uint32_t build_seen_size = 0;
+};
+
+void arena_test_init_cs(void* lock, void* user_data) {
+    auto* trace = static_cast<ArenaHookTrace*>(user_data);
+    trace->cs_locks.push_back(lock);
+}
+
+std::uint32_t arena_test_virtual_alloc(std::uint32_t address,
+                                       std::uint32_t size,
+                                       std::uint32_t allocation_type,
+                                       std::uint32_t protect,
+                                       void* user_data) {
+    auto* trace = static_cast<ArenaHookTrace*>(user_data);
+    ++trace->va_calls;
+    trace->va_addr = address;
+    trace->va_size = size;
+    trace->va_type = allocation_type;
+    trace->va_prot = protect;
+    return trace->va_return;
+}
+
+void arena_test_write_u32(std::uint32_t address,
+                          std::uint32_t value,
+                          void* user_data) {
+    auto* trace = static_cast<ArenaHookTrace*>(user_data);
+    trace->writes.push_back({address, value});
+}
+
+void arena_test_build_override(GlobalArenaState* state,
+                               const GlobalArenaHooks& hooks) {
+    auto* trace = static_cast<ArenaHookTrace*>(hooks.user_data);
+    ++trace->build_calls;
+    trace->build_seen_base = state->arena_base;
+    trace->build_seen_size = state->arena_size;
+}
+
+void test_arena_build_initial_block() {
+    // Test every alignment remainder 0..7.
+    for (std::uint32_t rem = 0u; rem < 8u; ++rem) {
+        GlobalArenaState state{};
+        state.arena_base = 0x10000000u + rem;
+        state.list_heads_va = 0x00c00b7cu;
+
+        ArenaHookTrace trace{};
+        GlobalArenaHooks hooks{};
+        hooks.write_u32 = &arena_test_write_u32;
+        hooks.user_data = &trace;
+
+        arena_build_initial_block(&state, hooks);
+
+        const std::uint32_t expected_pad = (rem == 0u) ? 0u : (8u - rem);
+        const std::uint32_t expected_aligned = state.arena_base + expected_pad;
+        const std::uint32_t expected_free = kGlobalArenaUsableSize - expected_pad;
+
+        assert(state.size_a == kGlobalArenaSize);
+        assert(state.size_b == kGlobalArenaSize);
+        assert(state.size_c == kGlobalArenaSize);
+        assert(state.raw_base == state.arena_base);
+        assert(state.base_copy == state.arena_base);
+        assert(state.aligned_base == expected_aligned);
+        assert(state.free_size == expected_free);
+        assert(state.free_block == expected_aligned);
+
+        for (std::uint32_t i = 0u; i < kGlobalArenaListHeadCount; ++i) {
+            const std::uint32_t sentinel = 0x00c00b7cu + i * 8u;
+            assert(state.list_heads[i].fd == sentinel);
+            assert(state.list_heads[i].bk == sentinel);
+        }
+
+        assert(trace.writes.size() == 2u);
+        assert(trace.writes[0].address == expected_aligned + 4u);
+        assert(trace.writes[0].value == (expected_free | 1u));
+        assert(trace.writes[1].address == expected_aligned + expected_free + 4u);
+        assert(trace.writes[1].value == kGlobalArenaFencepostHeader);
+    }
+}
+
+void test_arena_initialize_once() {
+    int lock_a_obj = 1;
+    int lock_b_obj = 2;
+
+    // 1) Already initialized: returns immediately without calling any hooks.
+    {
+        GlobalArenaState state{};
+        state.arena_base = 0x20000000u;
+        state.lock_a = &lock_a_obj;
+        state.lock_b = &lock_b_obj;
+
+        ArenaHookTrace trace{};
+        trace.va_return = 0x30000000u;
+        GlobalArenaHooks hooks{};
+        hooks.initialize_critical_section = &arena_test_init_cs;
+        hooks.virtual_alloc = &arena_test_virtual_alloc;
+        hooks.write_u32 = &arena_test_write_u32;
+        hooks.build_initial_block = &arena_test_build_override;
+        hooks.user_data = &trace;
+
+        arena_initialize_once(&state, hooks);
+        assert(trace.cs_locks.empty());
+        assert(trace.va_calls == 0u);
+        assert(trace.build_calls == 0u);
+        assert(trace.writes.empty());
+        assert(state.arena_base == 0x20000000u);
+    }
+
+    // 2) Uninitialized with build override hook: verifies exact call contract.
+    {
+        GlobalArenaState state{};
+        state.lock_a = &lock_a_obj;
+        state.lock_b = &lock_b_obj;
+
+        ArenaHookTrace trace{};
+        trace.va_return = 0x12340003u;
+        GlobalArenaHooks hooks{};
+        hooks.initialize_critical_section = &arena_test_init_cs;
+        hooks.virtual_alloc = &arena_test_virtual_alloc;
+        hooks.build_initial_block = &arena_test_build_override;
+        hooks.user_data = &trace;
+
+        arena_initialize_once(&state, hooks);
+        assert(trace.cs_locks.size() == 2u);
+        assert(trace.cs_locks[0] == &lock_a_obj);
+        assert(trace.cs_locks[1] == &lock_b_obj);
+        assert(trace.va_calls == 1u);
+        assert(trace.va_addr == 0u);
+        assert(trace.va_size == kGlobalArenaSize);
+        assert(trace.va_type == kVirtualAllocCommitReserve);
+        assert(trace.va_prot == kVirtualAllocPageReadWrite);
+        assert(trace.build_calls == 1u);
+        assert(trace.build_seen_base == 0x12340003u);
+        assert(trace.build_seen_size == kGlobalArenaSize);
+    }
+
+    // 3) Linked end-to-end: arena_initialize_once -> arena_build_initial_block
+    //    -> allocator_statistics_snapshot.
+    {
+        GlobalArenaState state{};
+        state.lock_a = &lock_a_obj;
+        state.lock_b = &lock_b_obj;
+
+        ArenaHookTrace trace{};
+        trace.va_return = 0x40000005u; // pad = 3
+        GlobalArenaHooks hooks{};
+        hooks.initialize_critical_section = &arena_test_init_cs;
+        hooks.virtual_alloc = &arena_test_virtual_alloc;
+        hooks.write_u32 = &arena_test_write_u32;
+        hooks.user_data = &trace;
+
+        arena_initialize_once(&state, hooks);
+        assert(state.aligned_base == 0x40000008u);
+        assert(state.free_size == kGlobalArenaUsableSize - 3u);
+        assert(trace.writes.size() == 2u);
+
+        // Second call is a no-op.
+        arena_initialize_once(&state, hooks);
+        assert(trace.va_calls == 1u);
+        assert(trace.writes.size() == 2u);
+
+        // Snapshot the freshly initialized arena via allocator_statistics_snapshot.
+        AllocatorSnapshotEnvironment snap_env{};
+        snap_env.end_marker = &state.aligned_base;
+        snap_env.initial_bytes = &state.free_size;
+        snap_env.total_bytes = &state.size_a;
+        snap_env.recorded_size = &state.size_b;
+        snap_env.region_start = &state.base_copy;
+        snap_env.region_size = &state.size_c;
+        snap_env.lock = state.lock_a;
+
+        AllocatorStatistics stats{};
+        allocator_statistics_snapshot(&stats, snap_env);
+        assert(stats.unflagged_block_count == 1u);
+        assert(stats.traversed_and_initial_bytes == kGlobalArenaSize - 3u);
+        assert(stats.unflagged_and_initial_bytes == kGlobalArenaSize - 3u);
+        assert(stats.total_minus_traversed == 3u);
+        assert(stats.total_minus_unflagged == 3u);
+        assert(stats.recorded_size == kGlobalArenaSize);
+    }
+}
+
+void test_pool32_table_initialize() {
+    struct GuardedTable {
+        std::uint8_t head_guard[16]{};
+        Pool32Table table{};
+        std::uint8_t tail_guard[16]{};
+    };
+
+    GuardedTable guarded{};
+    std::memset(guarded.head_guard, 0x5au, sizeof(guarded.head_guard));
+    guarded.table.flag = 0xa5u;
+    for (std::size_t i = 0u; i < kPool32TableEntryCount; ++i) {
+        guarded.table.entries[i].words[0] = 0xa5a5a5a5u;
+        guarded.table.entries[i].words[1] = 0xa5a5a5a5u;
+        guarded.table.entries[i].words[2] = 0xa5a5a5a5u;
+    }
+    std::memset(guarded.tail_guard, 0x3cu, sizeof(guarded.tail_guard));
+
+    pool32_table_initialize(&guarded.table, 0x12345678u);
+
+    assert(guarded.table.flag == 0u);
+    for (std::size_t i = 0u; i < kPool32TableEntryCount; ++i) {
+        assert(guarded.table.entries[i].words[0] == 0u);
+        assert(guarded.table.entries[i].words[1] == 0u);
+        assert(guarded.table.entries[i].words[2] == 0u);
+    }
+    for (std::size_t i = 0u; i < sizeof(guarded.head_guard); ++i) {
+        assert(guarded.head_guard[i] == 0x5au);
+        assert(guarded.tail_guard[i] == 0x3cu);
+    }
+}
+
+void test_pool32_chain_set_bitmap() {
+    Pool32Node pool[40]{};
+    std::uint32_t bitmap[4] = {0x00000002u, 0x80000000u, 0u, 0xaaaaaaaau};
+
+    Pool32BitmapState state{};
+    // Place pool_base at &pool[2] so pool[0] and pool[1] lie before pool_base
+    // (wrapping to huge 32-bit offsets >= bit_count).
+    state.pool_base = &pool[2];
+    state.bitmap = bitmap;
+    state.bit_count = 66u; // Allows slots 0..32 (bit indices 0, 2, ..., 64); slot 33 -> bit 66 out of range.
+
+    // Null head is a safe no-op.
+    pool32_chain_set_bitmap(nullptr, state);
+    assert(bitmap[0] == 0x00000002u);
+
+    // Link chain: slot 0 (&pool[2]) -> slot 15 (&pool[17]) -> slot 16 (&pool[18])
+    //          -> slot 32 (&pool[34]) -> slot 33 (&pool[35], out-of-bounds)
+    //          -> before-base (&pool[1], wrapped out-of-bounds).
+    pool[2].next = &pool[17];
+    pool[17].next = &pool[18];
+    pool[18].next = &pool[34];
+    pool[34].next = &pool[35];
+    pool[35].next = &pool[1];
+    pool[1].next = nullptr;
+
+    pool32_chain_set_bitmap(&pool[2], state);
+
+    // Expected bits:
+    //   slot 0  -> bit 0  (word 0, mask 1 << 0)
+    //   slot 15 -> bit 30 (word 0, mask 1 << 30)
+    //   slot 16 -> bit 32 (word 1, mask 1 << 0)
+    //   slot 32 -> bit 64 (word 2, mask 1 << 0)
+    //   slot 33 -> bit 66 (skipped: >= 66)
+    //   pool[1] -> wrapped delta -32 -> bit_index 0x0ffffffe (skipped: >= 66)
+    assert(bitmap[0] == (0x00000002u | (1u << 0u) | (1u << 30u)));
+    assert(bitmap[1] == (0x80000000u | (1u << 0u)));
+    assert(bitmap[2] == (1u << 0u));
+    assert(bitmap[3] == 0xaaaaaaaau);
+}
+
+struct StringPoolTestEnv {
+    std::vector<std::uint8_t> storage;
+    std::uint32_t alloc_calls = 0;
+    std::size_t last_alloc_size = 0;
+    std::uint32_t zero_calls = 0;
+    std::size_t last_zero_size = 0;
+    std::uint32_t commit_calls = 0;
+    std::uint8_t* last_commit_block = nullptr;
+    std::uint32_t last_commit_bytes = 0;
+};
+
+void* string_pool_alloc_hook(std::size_t size, void* user_data) {
+    auto* env = static_cast<StringPoolTestEnv*>(user_data);
+    ++env->alloc_calls;
+    env->last_alloc_size = size;
+    env->storage.assign(size, 0xeeu);
+    return env->storage.data();
+}
+
+void string_pool_zero_hook(void* ptr, std::size_t size, void* user_data) {
+    auto* env = static_cast<StringPoolTestEnv*>(user_data);
+    ++env->zero_calls;
+    env->last_zero_size = size;
+    std::memset(ptr, 0, size);
+}
+
+void string_pool_commit_override(std::uint32_t* offset_slot,
+                                 StringPoolArena* arena,
+                                 std::uint8_t* block,
+                                 const char* source,
+                                 std::uint32_t aligned_bytes,
+                                 void* user_data) {
+    auto* env = static_cast<StringPoolTestEnv*>(user_data);
+    ++env->commit_calls;
+    env->last_commit_block = block;
+    env->last_commit_bytes = aligned_bytes;
+    pool_block_commit(offset_slot, *arena, block, source, aligned_bytes);
+}
+
+std::uint32_t read_arena_u32(const StringPoolArena& arena, std::size_t offset) {
+    std::uint32_t v = 0u;
+    std::memcpy(&v, arena.base + offset, sizeof(v));
+    return v;
+}
+
+void write_arena_u32(StringPoolArena& arena, std::size_t offset, std::uint32_t v) {
+    std::memcpy(arena.base + offset, &v, sizeof(v));
+}
+
+void test_pool_block_commit() {
+    std::vector<std::uint8_t> buf(256u, 0u);
+    StringPoolArena arena{buf.data(), buf.size()};
+
+    // Layout:
+    //   +0:  sentinel 0x80000001 (8 bytes)
+    //   +8:  free non-terminal block, size=32 (4 units), prev=8 (1 unit)
+    //   +40: allocated terminal block, size=16 (2 units), prev=32 (4 units)
+    write_arena_u32(arena, 0u, kStringPoolInitialHeader0);
+    write_arena_u32(arena, 8u, (1u << 15u) | 4u);
+    write_arena_u32(arena, 40u, kStringPoolAllocatedBit | kStringPoolTerminalBit | (4u << 15u) | 2u);
+
+    // 1) Non-terminal split: allocate 8 bytes out of the 32-byte hole at +8.
+    std::uint32_t slot = 0xdeadbeefu;
+    pool_block_commit(&slot, arena, arena.base + 8u, "abc", 8u);
+    assert(slot == 8u);
+    assert(read_arena_u32(arena, 8u) == (kStringPoolAllocatedBit | (1u << 15u) | 1u));
+    assert(std::strcmp(reinterpret_cast<const char*>(arena.base + 12u), "abc") == 0);
+    // Remainder at +16: free, non-terminal, fwd=3 (24 bytes), bwd=1 (8 bytes).
+    assert(read_arena_u32(arena, 16u) == ((1u << 15u) | 3u));
+    // Following block at +40: bwd updated from 4 to 3; allocated/terminal/fwd preserved.
+    assert(read_arena_u32(arena, 40u) ==
+           (kStringPoolAllocatedBit | kStringPoolTerminalBit | (3u << 15u) | 2u));
+
+    // 2) Exact-size non-terminal commit into the 24-byte remainder at +16.
+    std::uint32_t slot2 = 0u;
+    pool_block_commit(&slot2, arena, arena.base + 16u, "0123456789abcdef", 24u);
+    assert(slot2 == 16u);
+    assert(read_arena_u32(arena, 16u) == (kStringPoolAllocatedBit | (1u << 15u) | 3u));
+    assert(std::strcmp(reinterpret_cast<const char*>(arena.base + 20u), "0123456789abcdef") == 0);
+    // Block at +40 remains untouched.
+    assert(read_arena_u32(arena, 40u) ==
+           (kStringPoolAllocatedBit | kStringPoolTerminalBit | (3u << 15u) | 2u));
+
+    // 3) Exact-size terminal commit: set +40 free + terminal, commit 16 bytes.
+    write_arena_u32(arena, 40u, kStringPoolTerminalBit | (3u << 15u) | 2u);
+    std::uint32_t slot3 = 0u;
+    pool_block_commit(&slot3, arena, arena.base + 40u, "hello", 16u);
+    assert(slot3 == 40u);
+    assert(read_arena_u32(arena, 40u) ==
+           (kStringPoolAllocatedBit | kStringPoolTerminalBit | (3u << 15u) | 2u));
+    assert(std::strcmp(reinterpret_cast<const char*>(arena.base + 44u), "hello") == 0);
+}
+
+void test_pool_string_allocate() {
+    StringPoolTestEnv env{};
+    StringPoolArena arena{};
+    StringPoolHooks hooks{};
+    hooks.allocate_arena = &string_pool_alloc_hook;
+    hooks.zero_arena = &string_pool_zero_hook;
+    hooks.commit_block = &string_pool_commit_override;
+    hooks.user_data = &env;
+
+    // 1) Lazy initialization occurs even for an empty string, then clears *slot = 0.
+    std::uint32_t slot = 0x99999999u;
+    pool_string_allocate(&slot, "", &arena, hooks);
+    assert(env.alloc_calls == 1u);
+    assert(env.last_alloc_size == kStringPoolArenaSize);
+    assert(env.zero_calls == 1u);
+    assert(env.last_zero_size == kStringPoolArenaSize);
+    assert(env.commit_calls == 0u);
+    assert(slot == 0u);
+    assert(read_arena_u32(arena, 0u) == kStringPoolInitialHeader0);
+    assert(read_arena_u32(arena, 8u) == kStringPoolInitialHeader8);
+
+    // 2) Alignment checks: len=3 -> 3+5=8; len=4 -> 4+5=9 -> 16; len=11 -> 16; len=12 -> 24.
+    std::uint32_t s3 = 0u;
+    pool_string_allocate(&s3, "abc", &arena, hooks);
+    assert(env.alloc_calls == 1u); // No re-allocation.
+    assert(env.commit_calls == 1u);
+    assert(env.last_commit_bytes == 8u);
+    assert(s3 == 8u);
+
+    std::uint32_t s4 = 0u;
+    pool_string_allocate(&s4, "abcd", &arena, hooks);
+    assert(env.last_commit_bytes == 16u);
+    assert(s4 == 16u);
+
+    std::uint32_t s12 = 0u;
+    pool_string_allocate(&s12, "0123456789ab", &arena, hooks);
+    assert(env.last_commit_bytes == 24u);
+    assert(s12 == 32u);
+
+    // 3) Exhaustion leaves destination slot unchanged.
+    std::vector<std::uint8_t> small_buf(32u, 0u);
+    StringPoolArena tiny{small_buf.data(), small_buf.size()};
+    write_arena_u32(tiny, 0u, kStringPoolInitialHeader0);
+    // Only 8 free bytes left, terminal.
+    write_arena_u32(tiny, 8u, kStringPoolTerminalBit | (1u << 15u) | 1u);
+    std::uint32_t exhausted_slot = 0x42424242u;
+    StringPoolHooks direct_hooks{};
+    pool_string_allocate(&exhausted_slot, "too_long_for_8_bytes", &tiny, direct_hooks);
+    assert(exhausted_slot == 0x42424242u);
+}
+
+void test_pool_slot_release_and_roundtrip() {
+    // 1) Zero slot is a no-op even when arena.base is null.
+    {
+        StringPoolArena null_arena{};
+        std::uint32_t zero_slot = 0u;
+        pool_slot_release(&zero_slot, null_arena);
+        assert(zero_slot == 0u);
+    }
+
+    // 2) Full allocate / split / first-fit reuse / 3-way coalesce round-trip.
+    StringPoolTestEnv env{};
+    StringPoolArena arena{};
+    StringPoolHooks hooks{};
+    hooks.allocate_arena = &string_pool_alloc_hook;
+    hooks.zero_arena = &string_pool_zero_hook;
+    hooks.user_data = &env;
+
+    std::uint32_t a = 0u, b = 0u, c = 0u, d = 0u;
+    pool_string_allocate(&a, "alpha_block", &arena, hooks);   // len=11 -> 16B at +8
+    pool_string_allocate(&b, "beta_block", &arena, hooks);    // len=10 -> 16B at +24
+    pool_string_allocate(&c, "gamma_block", &arena, hooks);   // len=11 -> 16B at +40
+    assert(a == 8u && b == 24u && c == 40u);
+
+    // Free middle block B (neither A nor C is free).
+    pool_slot_release(&b, arena);
+    assert(b == 0u);
+    assert(read_arena_u32(arena, 24u) == ((2u << 15u) | 2u));
+
+    // Allocate D ("hi", 8B): first-fit should split B's 16B hole at +24!
+    pool_string_allocate(&d, "hi", &arena, hooks);
+    assert(d == 24u);
+    assert(std::strcmp(reinterpret_cast<const char*>(arena.base + 28u), "hi") == 0);
+    // Remainder hole of 8B at +32; C at +40 must now have bwd=1 (8B).
+    assert(read_arena_u32(arena, 32u) == ((1u << 15u) | 1u));
+    assert((read_arena_u32(arena, 40u) & kStringPoolBackwardSpanMask) == (1u << 15u));
+
+    // Free A (+8): predecessor is arena.base (+0), never coalesced!
+    pool_slot_release(&a, arena);
+    assert(a == 0u);
+    assert(read_arena_u32(arena, 0u) == kStringPoolInitialHeader0);
+    assert(read_arena_u32(arena, 8u) == ((1u << 15u) | 2u));
+
+    // Free D (+24): coalesces BOTH forward with +32 (8B free) AND backward with A (+8, 16B free)
+    // -> single 32B free block at +8, updating C's (+40) backward span to 4 (32B)!
+    pool_slot_release(&d, arena);
+    assert(d == 0u);
+    assert(read_arena_u32(arena, 8u) == ((1u << 15u) | 4u));
+    assert((read_arena_u32(arena, 40u) & kStringPoolBackwardSpanMask) == (4u << 15u));
+
+    // Free C (+40): coalesces forward with terminal tail AND backward with +8
+    // -> entire 128 KiB arena returns to exact initial header 0x4000bfff at +8!
+    pool_slot_release(&c, arena);
+    assert(c == 0u);
+    assert(read_arena_u32(arena, 0u) == kStringPoolInitialHeader0);
+    assert(read_arena_u32(arena, 8u) == kStringPoolInitialHeader8);
+
+    // 3) Exact-size terminal block allocation and release on an exact-sized buffer
+    //    (verifies terminal bounds safety and backward coalesce).
+    std::vector<std::uint8_t> exact_buf(40u, 0u);
+    StringPoolArena exact{exact_buf.data(), exact_buf.size()};
+    write_arena_u32(exact, 0u, kStringPoolInitialHeader0);
+    write_arena_u32(exact, 8u, (1u << 15u) | 2u); // free 16B at +8
+    write_arena_u32(exact, 24u, kStringPoolAllocatedBit | kStringPoolTerminalBit | (2u << 15u) | 2u); // alloc terminal 16B at +24
+    std::uint32_t term_slot = 24u;
+    pool_slot_release(&term_slot, exact);
+    assert(term_slot == 0u);
+    // Coalesced with +8 into a 32B free terminal block at +8.
+    assert(read_arena_u32(exact, 8u) == (kStringPoolTerminalBit | (1u << 15u) | 4u));
+}
+
 } // namespace
 
 int main() {
@@ -1115,6 +1596,13 @@ int main() {
     test_recycle_record_pointer_stack();
     test_random_range_inclusive();
     test_object_flags_channel_enabled();
-    std::printf("test-core: all 24 consolidated core routines passed\n");
+    test_arena_build_initial_block();
+    test_arena_initialize_once();
+    test_pool32_table_initialize();
+    test_pool32_chain_set_bitmap();
+    test_pool_block_commit();
+    test_pool_string_allocate();
+    test_pool_slot_release_and_roundtrip();
+    std::printf("test-core: all 31 consolidated core routines passed\n");
     return 0;
 }
