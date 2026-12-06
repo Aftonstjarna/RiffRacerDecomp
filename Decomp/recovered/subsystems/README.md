@@ -30,9 +30,16 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    message pump (`source-46`, `source-166`, `source-245`), scratch buffer
    allocate/release (`source-63`, `source-298`), graphics entry
    release/release-all (`source-293`, `source-294`), `Record48` zero-copy
-   construct (`source-452`), graphics slot16/record68 range copy & vector
-   allocate (`source-2160`, `source-2161`, `source-2163`), and model-viewer
-   transform update (`source-2043`).
+   construct, copy-retain, range copy-retain, and partial default-construct
+   (`source-420`, `source-452`, `source-917`, `source-1311`; completes
+   `record48-*`), `Record24` growth-capacity, storage allocate, range copy,
+   GCD-cycle rotate, and alias-aware append (`source-374`, `source-375`,
+   `source-424`, `source-445`, `source-1888`; completes `record24-*`),
+   `Record28` range erase (`source-376`; completes `record28-*`), `Record44`
+   field range copy (`source-392`; completes `record44-*`), graphics
+   slot16/record68 copy-construct, range copy, and vector allocate
+   (`source-567`, `source-568`, `source-2160`, `source-2161`, `source-2163`;
+   completes `record68-*`), and model-viewer transform update (`source-2043`).
 3. **`vfs/`** (`integrated`): linked VFS record disposal chain
    (`dispose_record -> release_storage -> inflate_end`), directory record
    construct, 8 archive index/mount/reader helpers (`source-1611`..`source-2222`),

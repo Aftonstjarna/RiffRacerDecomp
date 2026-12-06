@@ -13,6 +13,9 @@
 //           source-245, source-293, source-294, source-298
 //   Graphics Vector / Record48 / ModelViewer: source-452, source-2043,
 //           source-2160, source-2161, source-2163
+//   Graphics Record24/28/44/48/68 Containers: source-374, source-375,
+//           source-376, source-392, source-420, source-424, source-445,
+//           source-567, source-568, source-917, source-1311, source-1888
 #include "../common/types.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -1041,5 +1044,151 @@ void pump_window_messages(const MessagePumpHooks& hooks);
 // source-2043: model-viewer-transform-update (VA 0x43fc60, RVA 0x3fc60).
 void update_model_viewer_transform(ModelViewer& viewer,
                                    const ModelViewerHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Consolidated Graphics Record24, Record28, Record44, Record48, and Record68
+// Container & Range Helpers (source-374, 375, 376, 392, 420, 424, 445,
+//                            567, 568, 917, 1311, 1888)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kRecord24Stride = 24u;
+inline constexpr std::uint32_t kRecord24MaxCount = 0x0aaaaaaau;
+
+struct Record24Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+struct Record24AppendHooks {
+    void (*grow)(Record24Vector& vec, std::uint8_t* old_end, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// source-376: record28-erase-range (VA 0x4b2480).
+struct Record28 {
+    std::uint32_t words[7]{};
+};
+static_assert(sizeof(Record28) == 28, "Record28 size mismatch");
+
+struct Record28Vector {
+    Record28* begin = nullptr;
+    Record28* end = nullptr;
+    Record28* capacity_end = nullptr;
+};
+
+// source-392: record44-copy-range (VA 0x4b31e0..0x4b3253).
+// Bytes 25..27 are never read or written by the original range copy.
+struct Record44 {
+    std::uint32_t word0 = 0;
+    std::uint32_t word4 = 0;
+    std::uint32_t word8 = 0;
+    std::uint32_t word12 = 0;
+    std::uint32_t word16 = 0;
+    std::uint32_t word20 = 0;
+    std::uint8_t byte24 = 0;
+    std::uint8_t untouched25[3]{};
+    std::uint32_t word28 = 0;
+    std::uint32_t word32 = 0;
+    std::uint32_t word36 = 0;
+    std::uint32_t word40 = 0;
+};
+static_assert(sizeof(Record44) == 44, "Record44 size mismatch");
+static_assert(offsetof(Record44, word28) == 28, "Record44 word28 offset mismatch");
+
+// source-420 / source-1311: record48-copy-retain & record48-range-copy-retain
+// (VAs 0x4b4310 & 0x4b3eb0; 48 bytes on 32-bit x86, native pointer width here).
+struct RetainedRecordHeader {
+    std::uint32_t unknown = 0;
+    std::uint32_t references = 0;
+};
+
+struct RetainedRecord48 {
+    RetainedRecordHeader* retained[4]{};
+    std::uint32_t words[8]{};
+};
+
+// source-917: record48-default-construct-range (VA 0x541f40).
+// Partial default initialization preserves +36..+39 and +45..+47.
+struct PartialRecord48 {
+    std::uint32_t zeroed_words[9]{}; // +0 .. +32
+    std::uint32_t preserved_word = 0; // +36
+    std::uint32_t zeroed_word40 = 0;  // +40
+    std::uint8_t zeroed_byte44 = 0;   // +44
+    std::uint8_t preserved_tail[3]{}; // +45 .. +47
+};
+static_assert(sizeof(PartialRecord48) == 48, "PartialRecord48 size mismatch");
+static_assert(offsetof(PartialRecord48, preserved_word) == 36,
+              "PartialRecord48 preserved_word offset mismatch");
+static_assert(offsetof(PartialRecord48, zeroed_word40) == 40,
+              "PartialRecord48 zeroed_word40 offset mismatch");
+static_assert(offsetof(PartialRecord48, zeroed_byte44) == 44,
+              "PartialRecord48 zeroed_byte44 offset mismatch");
+
+// source-567 / source-568: record68-range-copy & record68-copy-construct
+// (VAs 0x509e60 & 0x509ef0). Copies 13 scalar words then a 16-byte tail snapshot.
+struct Record68 {
+    std::uint32_t fields[13]{};
+    std::uint32_t tail[4]{};
+};
+static_assert(sizeof(Record68) == 68, "Record68 size mismatch");
+
+// source-374: record24-growth-capacity (VA 0x543310..0x543359).
+// Uses VectorHeader32 from common/types.hpp to model 32-bit address word wrapping.
+std::uint32_t select_record24_growth_capacity(const VectorHeader32& header,
+                                              std::uint32_t required);
+
+// source-1888: record24-allocate (VA 0x543360).
+void* allocate_record24_storage(std::uint32_t count,
+                                const GraphicsVectorHooks& hooks = {});
+
+// source-375: record24-range-copy (VA 0x4b3e40).
+// Forward 16-byte then 8-byte snapshot copy; skips null destination while advancing.
+std::uint8_t* copy_record24_range(const void* first,
+                                  const void* last,
+                                  void* destination);
+
+// source-424: record24-rotate (VA 0x5434f0..0x5435f6).
+// GCD-cycle left rotation of adjacent 24-byte ranges [first, middle) and [middle, last).
+void rotate_record24_range(std::uint8_t* first,
+                           std::uint8_t* middle,
+                           std::uint8_t* last);
+
+// source-445: record24-append-one (VA 0x4b2500).
+// Alias-aware 24-byte append: rebases internal sources after growth, copies 16 then 8 bytes.
+void append_record24(Record24Vector& vec,
+                     const void* source,
+                     const Record24AppendHooks& hooks = {});
+
+// source-376: record28-erase-range (VA 0x4b2480).
+Record28** erase_record28_range(Record28Vector& vec,
+                                Record28** result,
+                                Record28* first,
+                                Record28* last);
+
+// source-392: record44-copy-range (VA 0x4b31e0..0x4b3253).
+Record44* copy_record44_range(const Record44* begin,
+                              const Record44* end,
+                              Record44* destination);
+
+// source-420: record48-copy-retain (VA 0x4b4310).
+RetainedRecord48* copy_retain_record48(RetainedRecord48& dst,
+                                       const RetainedRecord48& src);
+
+// source-1311: record48-range-copy-retain (VA 0x4b3eb0).
+RetainedRecord48* copy_retain_record48_range(const RetainedRecord48* first,
+                                             const RetainedRecord48* last,
+                                             RetainedRecord48* destination);
+
+// source-917: record48-default-construct-range (VA 0x541f40).
+void default_construct_record48_range(PartialRecord48* first, std::uint32_t count);
+
+// source-568: record68-copy-construct (VA 0x509ef0).
+Record68* copy_construct_record68(Record68& dst, const Record68& src);
+
+// source-567: record68-range-copy (VA 0x509e60..0x509eea).
+Record68* copy_record68_range(const Record68* first,
+                              const Record68* last,
+                              Record68* destination);
 
 } // namespace rr::recovered::render

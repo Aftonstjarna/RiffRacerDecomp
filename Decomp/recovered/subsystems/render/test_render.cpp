@@ -2780,6 +2780,410 @@ int main() {
         }
     }
 
-    std::cout << "PASS: subsystems/render all 38 shader, device, window, buffer, query, graphics-vector, message-pump, and model-viewer suites\n";
+    // 39. source-374: select_record24_growth_capacity (1.5x growth, max bound, wrapped distance)
+    {
+        // Empty vector header -> candidate 0, returns required.
+        VectorHeader32 h_empty{0x1000u, 0x1000u, 0x1000u};
+        assert(select_record24_growth_capacity(h_empty, 0u) == 0u);
+        assert(select_record24_growth_capacity(h_empty, 5u) == 5u);
+
+        // Normal 1.5x growth: capacity = 10 -> candidate = 15.
+        VectorHeader32 h10{0x2000u, 0x2000u, 0x2000u + 10u * 24u};
+        assert(select_record24_growth_capacity(h10, 12u) == 15u);
+        assert(select_record24_growth_capacity(h10, 20u) == 20u);
+
+        // Odd capacity rounds half down: capacity = 3 -> half = 1 -> candidate = 4.
+        VectorHeader32 h3{0x3000u, 0x3000u, 0x3000u + 3u * 24u};
+        assert(select_record24_growth_capacity(h3, 1u) == 4u);
+
+        // Max positive signed 32-bit distance: 0x7ffffff8 / 24 = 0x05555555 -> half = 0x02aaaaaa -> 0x07ffffff.
+        const std::uint32_t max_pos_cap = 0x05555555u;
+        VectorHeader32 h_fit{0x00100000u, 0x00100000u, 0x00100000u + max_pos_cap * 24u};
+        assert(select_record24_growth_capacity(h_fit, 1u) == 0x07ffffffu);
+        assert(select_record24_growth_capacity(h_fit, 0x08000000u) == 0x08000000u);
+
+        // Distance >= 0x80000000 wraps negative in signed 32-bit division: capacity = 0xfaaaaaab -> candidate = 0.
+        VectorHeader32 h_ovf{0x00100000u, 0x00100000u, 0x00100000u + 0x80000000u};
+        assert(select_record24_growth_capacity(h_ovf, 7u) == 7u);
+
+        // Wrapped negative distance (capacity_end < begin by 48 bytes -> signed -48 / 24 = -2 -> 0xfffffffeu).
+        VectorHeader32 h_neg{0x1030u, 0x1000u, 0x1000u};
+        assert(select_record24_growth_capacity(h_neg, 9u) == 9u);
+    }
+
+    // 40. source-1888: allocate_record24_storage (zero, valid, max boundary, overflow, null failure)
+    {
+        struct AllocEnv {
+            void* next_ptr = nullptr;
+            std::uint32_t alloc_calls = 0;
+            std::uint32_t last_bytes = 0;
+            std::uint32_t fail_calls = 0;
+        } env{};
+        GraphicsVectorHooks hooks{};
+        hooks.user_data = &env;
+        hooks.allocate = [](std::uint32_t bytes, void* ud) -> void* {
+            auto* e = static_cast<AllocEnv*>(ud);
+            ++e->alloc_calls;
+            e->last_bytes = bytes;
+            return e->next_ptr;
+        };
+        hooks.on_allocation_failure = [](void* ud) {
+            ++static_cast<AllocEnv*>(ud)->fail_calls;
+        };
+
+        // Zero count returns null without invoking allocate or on_allocation_failure.
+        std::uint8_t dummy[48]{};
+        env.next_ptr = dummy;
+        assert(allocate_record24_storage(0u, hooks) == nullptr);
+        assert(env.alloc_calls == 0u && env.fail_calls == 0u);
+
+        // Normal allocation passes count * 24 bytes.
+        assert(allocate_record24_storage(2u, hooks) == dummy);
+        assert(env.alloc_calls == 1u && env.last_bytes == 48u && env.fail_calls == 0u);
+
+        // Exact max boundary (0x0aaaaaaa) succeeds if allocator returns non-null.
+        assert(allocate_record24_storage(kRecord24MaxCount, hooks) == dummy);
+        assert(env.alloc_calls == 2u && env.last_bytes == kRecord24MaxCount * 24u && env.fail_calls == 0u);
+
+        // Overflow (0x0aaaaaab) skips allocator and invokes on_allocation_failure.
+        assert(allocate_record24_storage(kRecord24MaxCount + 1u, hooks) == nullptr);
+        assert(env.alloc_calls == 2u && env.fail_calls == 1u);
+
+        // Null return from allocator invokes on_allocation_failure and returns null.
+        env.next_ptr = nullptr;
+        assert(allocate_record24_storage(3u, hooks) == nullptr);
+        assert(env.alloc_calls == 3u && env.last_bytes == 72u && env.fail_calls == 2u);
+    }
+
+    // 41. source-375: copy_record24_range (empty, normal, null dst, overlapping 16+8 snapshot)
+    {
+        std::uint8_t src[72]{};
+        std::uint8_t dst[72]{};
+        for (unsigned i = 0; i < 72u; ++i) src[i] = static_cast<std::uint8_t>(0x10u + i);
+
+        // Empty range returns destination unchanged.
+        assert(copy_record24_range(src, src, dst) == dst);
+
+        // Normal 3-record copy.
+        std::uint8_t* end_ptr = copy_record24_range(src, src + 72u, dst);
+        assert(end_ptr == dst + 72u);
+        assert(std::memcmp(dst, src, 72u) == 0);
+
+        // Null destination skips the first record's memory writes while advancing by 24 bytes.
+        std::uint8_t* null_end = copy_record24_range(src, src + 24u, nullptr);
+        assert(reinterpret_cast<std::uintptr_t>(null_end) == 24u);
+
+        // Overlap dst = src + 8: 16-byte snapshot copies src[0..15] into [8..23] before
+        // reading src[16..23] (which now holds original src[8..15]) into [24..31].
+        std::uint8_t ov[40]{};
+        for (unsigned i = 0; i < 40u; ++i) ov[i] = static_cast<std::uint8_t>(i + 1u);
+        std::uint8_t* ov_end = copy_record24_range(ov, ov + 24u, ov + 8u);
+        assert(ov_end == ov + 32u);
+        for (unsigned i = 0; i < 16u; ++i) assert(ov[8u + i] == static_cast<std::uint8_t>(i + 1u));
+        for (unsigned i = 0; i < 8u; ++i) assert(ov[24u + i] == static_cast<std::uint8_t>(i + 9u));
+    }
+
+    // 42. source-424: rotate_record24_range (no-ops, coprime, non-coprime gcd cycles, guards)
+    {
+        auto fill_rec = [](std::uint8_t* base, unsigned count) {
+            for (unsigned r = 0; r < count; ++r) {
+                for (unsigned b = 0; b < 24u; ++b) {
+                    base[r * 24u + b] = static_cast<std::uint8_t>((r + 1u) * 16u + b);
+                }
+            }
+        };
+        auto check_order = [](const std::uint8_t* base, const std::vector<unsigned>& expected) {
+            for (unsigned i = 0; i < expected.size(); ++i) {
+                for (unsigned b = 0; b < 24u; ++b) {
+                    assert(base[i * 24u + b] ==
+                           static_cast<std::uint8_t>((expected[i] + 1u) * 16u + b));
+                }
+            }
+        };
+
+        const std::pair<unsigned, unsigned> cases[] = {
+            {1u, 0u}, {1u, 1u}, {5u, 0u}, {5u, 5u},
+            {5u, 2u}, {6u, 2u}, {6u, 4u}, {8u, 3u}, {12u, 4u}, {12u, 8u}, {9u, 6u}
+        };
+        for (auto [n, k] : cases) {
+            // Surround with 1 sentinel record before and after.
+            std::vector<std::uint8_t> buf((n + 2u) * 24u, 0xeeu);
+            std::uint8_t* first = buf.data() + 24u;
+            fill_rec(first, n);
+            rotate_record24_range(first, first + k * 24u, first + n * 24u);
+            std::vector<unsigned> exp;
+            for (unsigned i = 0; i < n; ++i) exp.push_back((i + k) % n);
+            check_order(first, exp);
+            // Sentinels must be completely untouched.
+            for (unsigned b = 0; b < 24u; ++b) {
+                assert(buf[b] == 0xeeu);
+                assert(buf[(n + 1u) * 24u + b] == 0xeeu);
+            }
+        }
+    }
+
+    // 43. source-445: append_record24 (external, grow, internal alias + interior rounding, null end)
+    {
+        std::uint8_t buf1[48]{};
+        std::uint8_t buf2[96]{};
+        for (unsigned i = 0; i < 48u; ++i) buf1[i] = static_cast<std::uint8_t>(0x30u + i);
+
+        // External append without growth.
+        Record24Vector vec{buf1, buf1 + 24u, buf1 + 48u};
+        std::uint8_t ext[24]{};
+        for (unsigned i = 0; i < 24u; ++i) ext[i] = static_cast<std::uint8_t>(0xa0u + i);
+        unsigned grow_calls = 0;
+        Record24AppendHooks hooks{};
+        hooks.user_data = &grow_calls;
+        hooks.grow = [](Record24Vector&, std::uint8_t*, void* ud) {
+            ++*static_cast<unsigned*>(ud);
+        };
+        append_record24(vec, ext, hooks);
+        assert(grow_calls == 0u);
+        assert(vec.end == buf1 + 48u);
+        assert(std::memcmp(buf1 + 24u, ext, 24u) == 0);
+
+        // Internal alias append with growth AND interior byte offset (+13 rounds down to index 1).
+        struct GrowEnv {
+            std::uint8_t* dst = nullptr;
+            std::uint8_t* seen_old_end = nullptr;
+            unsigned calls = 0;
+        } genv{buf2, nullptr, 0u};
+        Record24AppendHooks gh{};
+        gh.user_data = &genv;
+        gh.grow = [](Record24Vector& v, std::uint8_t* old_end, void* ud) {
+            auto* g = static_cast<GrowEnv*>(ud);
+            ++g->calls;
+            g->seen_old_end = old_end;
+            const std::size_t bytes = static_cast<std::size_t>(v.end - v.begin);
+            std::memcpy(g->dst, v.begin, bytes);
+            // Poison old buffer to prove append reads rebased storage, not old source.
+            std::memset(v.begin, 0xdd, bytes);
+            v.begin = g->dst;
+            v.end = g->dst + bytes;
+            v.capacity_end = g->dst + 96u;
+        };
+        append_record24(vec, buf1 + 24u + 13u, gh);
+        assert(genv.calls == 1u && genv.seen_old_end == buf1 + 48u);
+        assert(vec.begin == buf2 && vec.end == buf2 + 72u);
+        assert(std::memcmp(buf2 + 48u, ext, 24u) == 0);
+
+        // Null end skips memory reads/writes and advances end from 0 to 24.
+        Record24Vector null_vec{nullptr, nullptr, reinterpret_cast<std::uint8_t*>(48u)};
+        append_record24(null_vec, ext);
+        assert(reinterpret_cast<std::uintptr_t>(null_vec.end) == 24u);
+    }
+
+    // 44. source-376: erase_record28_range (clear fast path, noop, middle, prefix, suffix)
+    {
+        // Empty null vector clear fast path does not dereference storage.
+        Record28Vector empty_vec{};
+        Record28* out = reinterpret_cast<Record28*>(0x1234u);
+        Record28** ret = erase_record28_range(empty_vec, &out, nullptr, nullptr);
+        assert(ret == &out && out == nullptr && empty_vec.end == nullptr);
+
+        auto make_rec28 = [](std::uint32_t tag) {
+            Record28 r{};
+            for (unsigned w = 0; w < 7u; ++w) r.words[w] = tag * 100u + w;
+            return r;
+        };
+        Record28 storage[5];
+        for (unsigned i = 0; i < 5u; ++i) storage[i] = make_rec28(i + 1u);
+        Record28Vector vec{storage, storage + 5, storage + 5};
+
+        // No-op empty range [2, 2).
+        ret = erase_record28_range(vec, &out, storage + 2, storage + 2);
+        assert(ret == &out && out == storage + 2 && vec.end == storage + 5);
+
+        // Middle erase [1, 3): compacts elements 3, 4 into slots 1, 2; end -> storage + 3.
+        ret = erase_record28_range(vec, &out, storage + 1, storage + 3);
+        assert(ret == &out && out == storage + 1 && vec.end == storage + 3);
+        assert(storage[0].words[0] == 100u);
+        assert(storage[1].words[0] == 400u && storage[1].words[6] == 406u);
+        assert(storage[2].words[0] == 500u && storage[2].words[6] == 506u);
+
+        // Full clear fast path [begin, end): sets end = begin without modifying elements.
+        ret = erase_record28_range(vec, &out, vec.begin, vec.end);
+        assert(ret == &out && out == storage && vec.end == storage);
+        assert(storage[0].words[0] == 100u && storage[2].words[0] == 500u);
+    }
+
+    // 45. source-392: copy_record44_range (empty, field-by-field copy preserving bytes 25..27)
+    {
+        Record44 src[2]{};
+        Record44 dst[2]{};
+        for (unsigned i = 0; i < 2u; ++i) {
+            const std::uint32_t b = (i + 1u) * 0x100u;
+            src[i].word0 = b + 0u;
+            src[i].word4 = b + 1u;
+            src[i].word8 = b + 2u;
+            src[i].word12 = b + 3u;
+            src[i].word16 = b + 4u;
+            src[i].word20 = b + 5u;
+            src[i].byte24 = static_cast<std::uint8_t>(0x50u + i);
+            src[i].untouched25[0] = 0x11u;
+            src[i].untouched25[1] = 0x22u;
+            src[i].untouched25[2] = 0x33u;
+            src[i].word28 = b + 7u;
+            src[i].word32 = b + 8u;
+            src[i].word36 = b + 9u;
+            src[i].word40 = b + 10u;
+
+            dst[i].untouched25[0] = static_cast<std::uint8_t>(0xa0u + i);
+            dst[i].untouched25[1] = static_cast<std::uint8_t>(0xb0u + i);
+            dst[i].untouched25[2] = static_cast<std::uint8_t>(0xc0u + i);
+        }
+
+        // Empty range does not dereference pointers.
+        assert(copy_record44_range(nullptr, nullptr, dst) == dst);
+
+        Record44* end_ptr = copy_record44_range(src, src + 2, dst);
+        assert(end_ptr == dst + 2);
+        for (unsigned i = 0; i < 2u; ++i) {
+            assert(dst[i].word0 == src[i].word0 && dst[i].word20 == src[i].word20);
+            assert(dst[i].byte24 == src[i].byte24);
+            // Bytes 25..27 MUST keep destination sentinels untouched!
+            assert(dst[i].untouched25[0] == static_cast<std::uint8_t>(0xa0u + i));
+            assert(dst[i].untouched25[1] == static_cast<std::uint8_t>(0xb0u + i));
+            assert(dst[i].untouched25[2] == static_cast<std::uint8_t>(0xc0u + i));
+            assert(dst[i].word28 == src[i].word28 && dst[i].word40 == src[i].word40);
+        }
+    }
+
+    // 46. source-420: copy_retain_record48 (4 retains, duplicate, self-copy, wrap, no release)
+    {
+        RetainedRecordHeader h0{0x11u, 10u};
+        RetainedRecordHeader h1{0x22u, 0xffffffffu}; // tests modular 32-bit increment -> 0
+        RetainedRecordHeader old_dst{0x33u, 7u};
+
+        RetainedRecord48 src{};
+        src.retained[0] = &h0;
+        src.retained[1] = nullptr;
+        src.retained[2] = &h0; // duplicate pointer: retains twice
+        src.retained[3] = &h1;
+        for (unsigned i = 0; i < 8u; ++i) src.words[i] = 0x9000u + i;
+
+        RetainedRecord48 dst{};
+        dst.retained[0] = &old_dst;
+        dst.retained[1] = &old_dst;
+
+        assert(copy_retain_record48(dst, src) == &dst);
+        assert(h0.references == 12u);
+        assert(h1.references == 0u);
+        assert(old_dst.references == 7u); // overwritten without release
+        assert(dst.retained[0] == &h0 && dst.retained[1] == nullptr &&
+               dst.retained[2] == &h0 && dst.retained[3] == &h1);
+        for (unsigned i = 0; i < 8u; ++i) assert(dst.words[i] == 0x9000u + i);
+
+        // Self-copy still retains every non-null slot once.
+        assert(copy_retain_record48(dst, dst) == &dst);
+        assert(h0.references == 14u && h1.references == 1u);
+    }
+
+    // 47. source-1311: copy_retain_record48_range (empty, multi-record, null destination)
+    {
+        RetainedRecordHeader h_a{1u, 0u};
+        RetainedRecordHeader h_b{2u, 5u};
+        RetainedRecord48 src[2]{};
+        src[0].retained[0] = &h_a;
+        src[0].retained[3] = &h_b;
+        src[0].words[0] = 0x1111u;
+        src[1].retained[1] = &h_b;
+        src[1].words[7] = 0x7777u;
+
+        RetainedRecord48 dst[2]{};
+        assert(copy_retain_record48_range(src, src, dst) == dst);
+        assert(h_a.references == 0u && h_b.references == 5u);
+
+        // Null destination skips the first write and retain while advancing by sizeof(RetainedRecord48).
+        RetainedRecord48* null_end = copy_retain_record48_range(src, src + 1, nullptr);
+        assert(reinterpret_cast<std::uintptr_t>(null_end) == sizeof(RetainedRecord48));
+        assert(h_a.references == 0u && h_b.references == 5u);
+
+        RetainedRecord48* out_end = copy_retain_record48_range(src, src + 2, dst);
+        assert(out_end == dst + 2);
+        assert(h_a.references == 1u && h_b.references == 7u);
+        assert(dst[0].words[0] == 0x1111u && dst[1].words[7] == 0x7777u);
+    }
+
+    // 48. source-917: default_construct_record48_range (partial zeroing + preserved fields + null skip)
+    {
+        // Zero count with null pointer is a no-op; count=1 with null skips without dereferencing.
+        default_construct_record48_range(nullptr, 0u);
+        default_construct_record48_range(nullptr, 1u);
+
+        PartialRecord48 recs[3];
+        for (unsigned i = 0; i < 3u; ++i) {
+            for (unsigned w = 0; w < 9u; ++w) recs[i].zeroed_words[w] = 0xccccccccu;
+            recs[i].preserved_word = 0xdead0000u + i;
+            recs[i].zeroed_word40 = 0xccccccccu;
+            recs[i].zeroed_byte44 = 0xccu;
+            recs[i].preserved_tail[0] = static_cast<std::uint8_t>(0x71u + i);
+            recs[i].preserved_tail[1] = static_cast<std::uint8_t>(0x81u + i);
+            recs[i].preserved_tail[2] = static_cast<std::uint8_t>(0x91u + i);
+        }
+
+        default_construct_record48_range(recs, 2u);
+        for (unsigned i = 0; i < 2u; ++i) {
+            for (unsigned w = 0; w < 9u; ++w) assert(recs[i].zeroed_words[w] == 0u);
+            assert(recs[i].preserved_word == 0xdead0000u + i);
+            assert(recs[i].zeroed_word40 == 0u);
+            assert(recs[i].zeroed_byte44 == 0u);
+            assert(recs[i].preserved_tail[0] == static_cast<std::uint8_t>(0x71u + i));
+            assert(recs[i].preserved_tail[1] == static_cast<std::uint8_t>(0x81u + i));
+            assert(recs[i].preserved_tail[2] == static_cast<std::uint8_t>(0x91u + i));
+        }
+        // Third element beyond count must remain untouched.
+        assert(recs[2].zeroed_words[0] == 0xccccccccu);
+        assert(recs[2].zeroed_word40 == 0xccccccccu);
+        assert(recs[2].zeroed_byte44 == 0xccu);
+    }
+
+    // 49. source-568: copy_construct_record68 (normal copy + forward/tail-snapshot overlap)
+    {
+        Record68 src{};
+        for (unsigned i = 0; i < 13u; ++i) src.fields[i] = 0x100u + i;
+        for (unsigned i = 0; i < 4u; ++i) src.tail[i] = 0x200u + i;
+        Record68 dst{};
+        assert(copy_construct_record68(dst, src) == &dst);
+        for (unsigned i = 0; i < 13u; ++i) assert(dst.fields[i] == 0x100u + i);
+        for (unsigned i = 0; i < 4u; ++i) assert(dst.tail[i] == 0x200u + i);
+
+        // Overlapping dst = &words[1], src = &words[0]:
+        // Forward scalar copies propagate words[0] across words[1..13], then
+        // the 16-byte tail snapshot reads words[13..16] (where words[13] is now words[0])
+        // BEFORE storing into words[14..17]!
+        std::uint32_t buf[18];
+        for (unsigned i = 0; i < 18u; ++i) buf[i] = 0x500u + i;
+        auto* ov_src = reinterpret_cast<const Record68*>(&buf[0]);
+        auto* ov_dst = reinterpret_cast<Record68*>(&buf[1]);
+        assert(copy_construct_record68(*ov_dst, *ov_src) == ov_dst);
+        for (unsigned i = 1; i <= 13u; ++i) assert(buf[i] == 0x500u);
+        assert(buf[14] == 0x500u);
+        assert(buf[15] == 0x50eu);
+        assert(buf[16] == 0x50fu);
+        assert(buf[17] == 0x510u);
+    }
+
+    // 50. source-567: copy_record68_range (empty, multi-record, null destination)
+    {
+        Record68 src[2]{};
+        for (unsigned r = 0; r < 2u; ++r) {
+            for (unsigned i = 0; i < 13u; ++i) src[r].fields[i] = (r + 1u) * 1000u + i;
+            for (unsigned i = 0; i < 4u; ++i) src[r].tail[i] = (r + 1u) * 2000u + i;
+        }
+        Record68 dst[2]{};
+        assert(copy_record68_range(src, src, dst) == dst);
+
+        // Null destination skips the first write while advancing by 68 bytes.
+        Record68* null_end = copy_record68_range(src, src + 1, nullptr);
+        assert(reinterpret_cast<std::uintptr_t>(null_end) == sizeof(Record68));
+
+        Record68* end_ptr = copy_record68_range(src, src + 2, dst);
+        assert(end_ptr == dst + 2);
+        assert(std::memcmp(dst, src, sizeof(dst)) == 0);
+    }
+
+    std::cout << "PASS: subsystems/render all 50 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, and record-container suites\n";
     return 0;
 }

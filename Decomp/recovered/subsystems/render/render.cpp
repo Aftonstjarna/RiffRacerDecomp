@@ -1324,6 +1324,16 @@ inline void volatile_copy_word4(std::uint8_t* dst, const std::uint8_t* src) {
     }
 }
 
+inline void volatile_copy_block8(std::uint8_t* dst, const std::uint8_t* src) {
+    std::uint8_t tmp[8];
+    for (unsigned i = 0; i != 8u; ++i) {
+        tmp[i] = static_cast<const volatile std::uint8_t*>(src)[i];
+    }
+    for (unsigned i = 0; i != 8u; ++i) {
+        static_cast<volatile std::uint8_t*>(dst)[i] = tmp[i];
+    }
+}
+
 inline void volatile_copy_block16(std::uint8_t* dst, const std::uint8_t* src) {
     std::uint8_t tmp[16];
     for (unsigned i = 0; i != 16u; ++i) {
@@ -1538,6 +1548,240 @@ void update_model_viewer_transform(ModelViewer& viewer, const ModelViewerHooks& 
                           output->user_data);
         }
     }
+}
+
+std::uint32_t select_record24_growth_capacity(const VectorHeader32& header,
+                                              std::uint32_t required) {
+    const std::uint32_t distance = header.capacity_end - header.begin;
+    // Interpret wrapped 32-bit subtraction as signed without relying on UB.
+    const std::int32_t signed_distance =
+        (distance <= 0x7fffffffu)
+            ? static_cast<std::int32_t>(distance)
+            : (-1 - static_cast<std::int32_t>(0xffffffffu - distance));
+    const std::uint32_t capacity = static_cast<std::uint32_t>(signed_distance / 24);
+    const std::uint32_t half = capacity >> 1u;
+    std::uint32_t candidate = 0u;
+    if (kRecord24MaxCount - half >= capacity) {
+        candidate = capacity + half;
+    }
+    return (candidate < required) ? required : candidate;
+}
+
+void* allocate_record24_storage(std::uint32_t count, const GraphicsVectorHooks& hooks) {
+    return allocate_graphics_vector_storage(count, kRecord24Stride, kRecord24MaxCount, hooks);
+}
+
+std::uint8_t* copy_record24_range(const void* first,
+                                  const void* last,
+                                  void* destination) {
+    std::uintptr_t src = reinterpret_cast<std::uintptr_t>(first);
+    const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(last);
+    std::uintptr_t dst = reinterpret_cast<std::uintptr_t>(destination);
+    while (src != end) {
+        if (dst != 0u) {
+            const auto* const in = reinterpret_cast<const std::uint8_t*>(src);
+            auto* const out = reinterpret_cast<std::uint8_t*>(dst);
+            volatile_copy_block16(out, in);
+            volatile_copy_block8(out + 16u, in + 16u);
+        }
+        src += kRecord24Stride;
+        dst += kRecord24Stride;
+    }
+    return reinterpret_cast<std::uint8_t*>(dst);
+}
+
+void rotate_record24_range(std::uint8_t* first,
+                           std::uint8_t* middle,
+                           std::uint8_t* last) {
+    const std::int32_t shift = static_cast<std::int32_t>(middle - first) / 24;
+    const std::int32_t count = static_cast<std::int32_t>(last - first) / 24;
+    std::int32_t cycles = count;
+    std::int32_t remainder = shift;
+    while (remainder != 0) {
+        const std::int32_t next = cycles % remainder;
+        cycles = remainder;
+        remainder = next;
+    }
+    if (cycles >= count || cycles <= 0) {
+        return;
+    }
+
+    // Preserve original descending representatives gcd, ..., 1 and swap order.
+    const std::ptrdiff_t stride = static_cast<std::ptrdiff_t>(shift) * 24;
+    for (std::int32_t cycle = cycles; cycle > 0; --cycle) {
+        std::uint8_t* const start = first + static_cast<std::ptrdiff_t>(cycle) * 24;
+        std::uint8_t* next = start + stride;
+        if (next == last) {
+            next = first;
+        }
+        std::uint8_t* current = start;
+        do {
+            std::uint8_t saved[24];
+            for (unsigned i = 0; i < 24u; ++i) {
+                saved[i] = current[i];
+            }
+            for (unsigned i = 0; i < 24u; ++i) {
+                current[i] = next[i];
+            }
+            for (unsigned i = 0; i < 24u; ++i) {
+                next[i] = saved[i];
+            }
+            current = next;
+            const std::int32_t remaining = static_cast<std::int32_t>(last - next) / 24;
+            if (shift < remaining) {
+                next += stride;
+            } else {
+                next = first + static_cast<std::ptrdiff_t>(shift - remaining) * 24;
+            }
+        } while (next != start);
+    }
+}
+
+void append_record24(Record24Vector& vec,
+                     const void* source,
+                     const Record24AppendHooks& hooks) {
+    const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(source);
+    const std::uintptr_t first = reinterpret_cast<std::uintptr_t>(vec.begin);
+    const bool internal =
+        (address >= first) && (address < reinterpret_cast<std::uintptr_t>(vec.end));
+    std::ptrdiff_t index = 0;
+    if (internal) {
+        // Interior byte pointers round down to a 24-byte record boundary before rebasing.
+        index = static_cast<std::ptrdiff_t>(address - first) /
+                static_cast<std::ptrdiff_t>(kRecord24Stride);
+    }
+    if (vec.end == vec.capacity_end && hooks.grow != nullptr) {
+        hooks.grow(vec, vec.end, hooks.user_data);
+    }
+    const auto* input = static_cast<const std::uint8_t*>(source);
+    if (internal) {
+        input = vec.begin + index * static_cast<std::ptrdiff_t>(kRecord24Stride);
+    }
+    if (vec.end != nullptr) {
+        volatile_copy_block16(vec.end, input);
+        volatile_copy_block8(vec.end + 16u, input + 16u);
+    }
+    // Integer arithmetic preserves null-end advancement (0 -> 24) without null pointer UB.
+    vec.end = reinterpret_cast<std::uint8_t*>(
+        reinterpret_cast<std::uintptr_t>(vec.end) + kRecord24Stride);
+}
+
+Record28** erase_record28_range(Record28Vector& vec,
+                                Record28** result,
+                                Record28* first,
+                                Record28* last) {
+    if (first == vec.begin && last == vec.end) {
+        vec.end = vec.begin;
+    } else if (first != last) {
+        Record28* dst = first;
+        Record28* src = last;
+        Record28* const old_end = vec.end;
+        while (src != old_end) {
+            *dst = *src;
+            ++src;
+            ++dst;
+        }
+        vec.end = dst;
+    }
+    *result = first;
+    return result;
+}
+
+Record44* copy_record44_range(const Record44* begin,
+                              const Record44* end,
+                              Record44* destination) {
+    while (begin != end) {
+        destination->word0 = begin->word0;
+        destination->word4 = begin->word4;
+        destination->word8 = begin->word8;
+        destination->word12 = begin->word12;
+        destination->word16 = begin->word16;
+        destination->word20 = begin->word20;
+        destination->byte24 = begin->byte24;
+        destination->word28 = begin->word28;
+        destination->word32 = begin->word32;
+        destination->word36 = begin->word36;
+        destination->word40 = begin->word40;
+        ++begin;
+        ++destination;
+    }
+    return destination;
+}
+
+RetainedRecord48* copy_retain_record48(RetainedRecord48& dst,
+                                       const RetainedRecord48& src) {
+    for (unsigned i = 0; i != 4u; ++i) {
+        RetainedRecordHeader* const value = src.retained[i];
+        dst.retained[i] = value;
+        if (value != nullptr) {
+            ++value->references;
+        }
+    }
+    for (unsigned i = 0; i != 8u; ++i) {
+        dst.words[i] = src.words[i];
+    }
+    return &dst;
+}
+
+RetainedRecord48* copy_retain_record48_range(const RetainedRecord48* first,
+                                             const RetainedRecord48* last,
+                                             RetainedRecord48* destination) {
+    std::uintptr_t src = reinterpret_cast<std::uintptr_t>(first);
+    const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(last);
+    std::uintptr_t dst = reinterpret_cast<std::uintptr_t>(destination);
+    while (src != end) {
+        if (dst != 0u) {
+            copy_retain_record48(*reinterpret_cast<RetainedRecord48*>(dst),
+                                 *reinterpret_cast<const RetainedRecord48*>(src));
+        }
+        src += sizeof(RetainedRecord48);
+        dst += sizeof(RetainedRecord48);
+    }
+    return reinterpret_cast<RetainedRecord48*>(dst);
+}
+
+void default_construct_record48_range(PartialRecord48* first, std::uint32_t count) {
+    std::uintptr_t address = reinterpret_cast<std::uintptr_t>(first);
+    while (count != 0u) {
+        if (address != 0u) {
+            auto* const record = reinterpret_cast<PartialRecord48*>(address);
+            for (unsigned i = 0; i != 9u; ++i) {
+                record->zeroed_words[i] = 0u;
+            }
+            record->zeroed_word40 = 0u;
+            record->zeroed_byte44 = 0u;
+        }
+        address += sizeof(PartialRecord48);
+        --count;
+    }
+}
+
+Record68* copy_construct_record68(Record68& dst, const Record68& src) {
+    auto* const dst_bytes = reinterpret_cast<std::uint8_t*>(dst.fields);
+    const auto* const src_bytes = reinterpret_cast<const std::uint8_t*>(src.fields);
+    for (unsigned offset = 0u; offset != 52u; offset += 4u) {
+        volatile_copy_word4(dst_bytes + offset, src_bytes + offset);
+    }
+    // Original MOVDQU snapshots all 16 tail bytes before writing any of them.
+    volatile_copy_block16(dst_bytes + 52u, src_bytes + 52u);
+    return &dst;
+}
+
+Record68* copy_record68_range(const Record68* first,
+                              const Record68* last,
+                              Record68* destination) {
+    std::uintptr_t src = reinterpret_cast<std::uintptr_t>(first);
+    const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(last);
+    std::uintptr_t dst = reinterpret_cast<std::uintptr_t>(destination);
+    while (src != end) {
+        if (dst != 0u) {
+            copy_construct_record68(*reinterpret_cast<Record68*>(dst),
+                                    *reinterpret_cast<const Record68*>(src));
+        }
+        src += sizeof(Record68);
+        dst += sizeof(Record68);
+    }
+    return reinterpret_cast<Record68*>(dst);
 }
 
 } // namespace rr::recovered::render
