@@ -32,11 +32,22 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `shader_skin_matrix_array_set.S`, `shader_material_diffuse_set.S`; completes
    all non-limit individual `wsShader` constructors and registration routines in
    `Decomp/native/shader_*.S`), device handle select, device
-   lifecycle (`destroy`, `defaults`, texture cache, pending targets), query
+   lifecycle (`destroy`, `defaults`, texture cache, pending targets,
+   `restore_graphics_device`, `update_device_sampler_bias`; `device_restore.S`,
+   `device_sampler_bias_update.S`), query
    create/release (`source-31`, `source-94`), presentation parameters & minimum
    caps (`source-198`, `source-406`), window frame, secondary window, message
-   pump, and window handles cleanup (`source-46`, `source-166`, `source-245`,
-   `window_handles_cleanup.S`), scratch buffer allocate/release (`source-63`,
+   pump, window handles cleanup, window mode, and window dispatch (`source-46`,
+   `source-166`, `source-245`, `window_handles_cleanup.S`, `window_mode.S`,
+   `window_dispatch.S`; completes all `Decomp/native/window_*.S` routines),
+   registered listener removal (`remove_registered_graphics_listener`;
+   `remove_registered.S`), graphics settings load/save & command-line options
+   (`load_graphics_settings`, `save_graphics_settings`,
+   `apply_graphics_command_line_options`; `load_graphics.S`, `save_graphics.S`,
+   `graphics_options.S`), graphics error-code formatting and colour/aux-B render
+   target creation (`format_graphics_error_code`, `create_colour_targets`,
+   `create_aux_target_b`; `error_code_narrow_construct.S`, `colour_targets.S`,
+   `aux_target_b.S`), scratch buffer allocate/release (`source-63`,
    `source-298`), graphics entry release/release-all (`source-293`,
    `source-294`), graphics entry range destroy (`destroy_graphics_range_{430,434,438}`,
    `graphics_range_destroy_{430,434,438}.S`), graphics table disposal

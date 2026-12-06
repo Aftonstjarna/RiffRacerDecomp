@@ -4555,6 +4555,739 @@ int main() {
         assert(log.events == expected_events);
     }
 
-    std::cout << "PASS: subsystems/render all 70 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, and shutdown suites\n";
+    // 71. apply_window_mode (Decomp/native/window_mode.S).
+    {
+        struct ModeLog {
+            std::vector<std::string> events;
+            WindowRect adjust_delta{-8, -31, 8, 8};
+            MonitorInfo monitor_info{};
+            std::int32_t get_monitor_ok = 1;
+            std::uint32_t last_style = 0;
+            std::int32_t last_x = 0, last_y = 0, last_cx = 0, last_cy = 0;
+            std::uint32_t last_flags = 0;
+        } log;
+        log.monitor_info.rc_work = {0, 0, 1920, 1040};
+
+        WindowModeHooks hooks{};
+        hooks.user_data = &log;
+        hooks.set_window_long = [](std::uint32_t hwnd, std::int32_t idx, std::uint32_t val, void* ud) -> std::int32_t {
+            auto* l = static_cast<ModeLog*>(ud);
+            assert(hwnd == 0x55u && idx == kWindowLongStyleIndex);
+            l->last_style = val;
+            l->events.push_back("set_long");
+            return 0;
+        };
+        hooks.adjust_window_rect = [](WindowRect* r, std::uint32_t style, std::int32_t has_menu, void* ud) -> std::int32_t {
+            auto* l = static_cast<ModeLog*>(ud);
+            assert(has_menu == 0);
+            if (style == kWindowStyleOverlappedWindow) {
+                r->left += l->adjust_delta.left;
+                r->top += l->adjust_delta.top;
+                r->right += l->adjust_delta.right;
+                r->bottom += l->adjust_delta.bottom;
+            }
+            l->events.push_back("adjust");
+            return 1;
+        };
+        hooks.monitor_from_point = [](std::int32_t x, std::int32_t y, std::uint32_t flags, void* ud) -> std::uint32_t {
+            auto* l = static_cast<ModeLog*>(ud);
+            assert(flags == kMonitorDefaultToNearest);
+            l->events.push_back("mon:" + std::to_string(x) + "," + std::to_string(y));
+            return 0x77u;
+        };
+        hooks.get_monitor_info = [](std::uint32_t mon, MonitorInfo* out, void* ud) -> std::int32_t {
+            auto* l = static_cast<ModeLog*>(ud);
+            assert(mon == 0x77u && out->cb_size == kMonitorInfoSize);
+            l->events.push_back("get_mon");
+            if (l->get_monitor_ok != 0) {
+                *out = l->monitor_info;
+                out->cb_size = kMonitorInfoSize;
+            }
+            return l->get_monitor_ok;
+        };
+        hooks.set_window_pos = [](std::uint32_t hwnd, std::int32_t after,
+                                  std::int32_t x, std::int32_t y,
+                                  std::int32_t cx, std::int32_t cy,
+                                  std::uint32_t flags, void* ud) -> std::int32_t {
+            auto* l = static_cast<ModeLog*>(ud);
+            assert(hwnd == 0x55u && after == kWindowPosInsertNoTopMost);
+            l->last_x = x;
+            l->last_y = y;
+            l->last_cx = cx;
+            l->last_cy = cy;
+            l->last_flags = flags;
+            l->events.push_back("set_pos");
+            return 1;
+        };
+
+        // Fullscreen mode: skips monitor queries, uses WS_POPUP and flags 0x62.
+        WindowModeState win{0x55u, 100, 120, 0u};
+        apply_window_mode(win, 1920, 1080, 1u, hooks);
+        assert(win.fullscreen == 1u);
+        assert(win.pos_x == 100 && win.pos_y == 120);
+        assert(log.last_style == kWindowStylePopup);
+        assert(log.last_x == 0 && log.last_y == 0 && log.last_cx == 1920 && log.last_cy == 1080);
+        assert(log.last_flags == kWindowPosFlagsFullscreen);
+        assert((log.events == std::vector<std::string>{"set_long", "adjust", "set_pos"}));
+
+        // Windowed mode fitting inside monitor work area.
+        log.events.clear();
+        apply_window_mode(win, 1280, 720, 0u, hooks);
+        assert(win.fullscreen == 0u);
+        assert(win.pos_x == 100 && win.pos_y == 120);
+        assert(log.last_style == kWindowStyleOverlappedWindow);
+        assert(log.last_cx == 1296 && log.last_cy == 759);
+        assert(log.last_flags == kWindowPosFlagsWindowed);
+        assert((log.events == std::vector<std::string>{"set_long", "adjust", "mon:100,120", "get_mon", "set_pos"}));
+
+        // Windowed mode overflowing right/bottom clamps to work_right - adj_w / work_bottom - adj_h.
+        win.pos_x = 1500;
+        win.pos_y = 800;
+        apply_window_mode(win, 1280, 720, 0u, hooks);
+        assert(win.pos_x == 1920 - 1296);
+        assert(win.pos_y == 1040 - 759);
+        assert(log.last_x == win.pos_x && log.last_y == win.pos_y);
+
+        // Window larger than work area clamps negative result to 0.
+        win.pos_x = 50;
+        win.pos_y = 50;
+        apply_window_mode(win, 2500, 1500, 0u, hooks);
+        assert(win.pos_x == 0 && win.pos_y == 0);
+
+        // GetMonitorInfo failure preserves coordinates.
+        log.get_monitor_ok = 0;
+        win.pos_x = 1800;
+        win.pos_y = 900;
+        apply_window_mode(win, 1280, 720, 0u, hooks);
+        assert(win.pos_x == 1800 && win.pos_y == 900);
+    }
+
+    // 72. dispatch_window_message (Decomp/native/window_dispatch.S, VA 0x48c6e0).
+    {
+        struct DispatchLog {
+            void* stored_obj = nullptr;
+            int set_calls = 0;
+            int get_calls = 0;
+            int obj_calls = 0;
+            int def_calls = 0;
+            void* last_obj = nullptr;
+        } log;
+
+        WindowDispatchHooks hooks{};
+        hooks.user_data = &log;
+        hooks.set_window_user_data = [](std::uint32_t hwnd, std::int32_t idx, void* obj, void* ud) -> std::intptr_t {
+            auto* l = static_cast<DispatchLog*>(ud);
+            assert(hwnd == 0x99u && idx == kWindowLongUserDataIndex);
+            l->stored_obj = obj;
+            ++l->set_calls;
+            return 0;
+        };
+        hooks.get_window_user_data = [](std::uint32_t hwnd, std::int32_t idx, void* ud) -> void* {
+            auto* l = static_cast<DispatchLog*>(ud);
+            assert(hwnd == 0x99u && idx == kWindowLongUserDataIndex);
+            ++l->get_calls;
+            return l->stored_obj;
+        };
+        hooks.object_handler = [](void* obj, std::uint32_t, std::uint32_t msg,
+                                  std::uintptr_t wp, std::uintptr_t, void* ud) -> std::intptr_t {
+            auto* l = static_cast<DispatchLog*>(ud);
+            l->last_obj = obj;
+            ++l->obj_calls;
+            return static_cast<std::intptr_t>(msg + wp + 1u);
+        };
+        hooks.def_window_proc = [](std::uint32_t, std::uint32_t msg,
+                                   std::uintptr_t wp, std::uintptr_t, void* ud) -> std::intptr_t {
+            auto* l = static_cast<DispatchLog*>(ud);
+            ++l->def_calls;
+            return static_cast<std::intptr_t>(msg + wp + 100u);
+        };
+
+        // Before WM_NCCREATE: user data is null -> DefWindowProc.
+        assert(dispatch_window_message(0x99u, 0x05u, 7u, 0u, hooks) == 112);
+        assert(log.get_calls == 1 && log.def_calls == 1 && log.obj_calls == 0);
+
+        // WM_NCCREATE binds lpCreateParams and dispatches to object_handler.
+        int dummy_obj = 42;
+        WindowCreateStruct cs{&dummy_obj};
+        assert(dispatch_window_message(0x99u, kWindowMessageNcCreate, 2u,
+                                       reinterpret_cast<std::uintptr_t>(&cs), hooks) ==
+               static_cast<std::intptr_t>(kWindowMessageNcCreate + 3u));
+        assert(log.set_calls == 1 && log.stored_obj == &dummy_obj &&
+               log.obj_calls == 1 && log.last_obj == &dummy_obj);
+
+        // Subsequent message uses GetWindowLong -> object_handler.
+        assert(dispatch_window_message(0x99u, 0x10u, 3u, 0u, hooks) == 20);
+        assert(log.get_calls == 2 && log.obj_calls == 2 && log.def_calls == 1);
+
+        // WM_NCCREATE with null lpCreateParams still dispatches to object_handler (never DefWindowProc).
+        WindowCreateStruct null_cs{nullptr};
+        assert(dispatch_window_message(0x99u, kWindowMessageNcCreate, 0u,
+                                       reinterpret_cast<std::uintptr_t>(&null_cs), hooks) ==
+               static_cast<std::intptr_t>(kWindowMessageNcCreate + 1u));
+        assert(log.set_calls == 2 && log.stored_obj == nullptr &&
+               log.obj_calls == 3 && log.def_calls == 1);
+    }
+
+    // 73. remove_registered_graphics_listener (Decomp/native/remove_registered.S, VA 0x4a23c0).
+    {
+        struct LockLog {
+            int enters = 0;
+            int leaves = 0;
+            void* last_lock = nullptr;
+        } lock_log;
+        GraphicsCriticalSectionHooks lock_hooks{};
+        lock_hooks.user_data = &lock_log;
+        lock_hooks.enter_lock = [](void* lk, void* ud) {
+            auto* l = static_cast<LockLog*>(ud);
+            l->last_lock = lk;
+            ++l->enters;
+        };
+        lock_hooks.leave_lock = [](void* lk, void* ud) {
+            auto* l = static_cast<LockLog*>(ud);
+            assert(l->last_lock == lk);
+            ++l->leaves;
+        };
+
+        int a = 1, b = 2, c = 3, d = 4;
+        void* storage[5] = {&a, &b, &c, &b, nullptr};
+        int lock_obj = 0;
+        GraphicsRegisteredList list{storage, storage + 4, storage + 5, &lock_obj};
+
+        // Remove missing item: unlocks cleanly and preserves vector.
+        remove_registered_graphics_listener(list, &d, lock_hooks);
+        assert(list.end - list.begin == 4);
+        assert(lock_log.enters == 1 && lock_log.leaves == 1);
+
+        // Remove first occurrence of &b; second &b remains.
+        remove_registered_graphics_listener(list, &b, lock_hooks);
+        assert(list.end - list.begin == 3);
+        assert(storage[0] == &a && storage[1] == &c && storage[2] == &b);
+
+        // Remove last element (&b) and first element (&a).
+        remove_registered_graphics_listener(list, &b, lock_hooks);
+        assert(list.end - list.begin == 2 && storage[0] == &a && storage[1] == &c);
+        remove_registered_graphics_listener(list, &a, lock_hooks);
+        assert(list.end - list.begin == 1 && storage[0] == &c);
+        remove_registered_graphics_listener(list, &c, lock_hooks);
+        assert(list.end == list.begin);
+
+        // Empty list still enters/leaves lock cleanly.
+        remove_registered_graphics_listener(list, &c, lock_hooks);
+        assert(lock_log.enters == 6 && lock_log.leaves == 6);
+    }
+
+    // 74 & 75. save_graphics_settings & load_graphics_settings (save_graphics.S / load_graphics.S).
+    {
+        struct MockSaveState {
+            bool file_exists = false;
+            bool create_ok = true;
+            bool open_ok = true;
+            bool read_ok = true;
+            bool write_ok = true;
+            std::uint32_t read_override_len = kGraphicsConfigRecordBytes;
+            std::uint8_t file_bytes[kGraphicsConfigRecordBytes]{};
+            std::vector<std::string> ops;
+        } mock_save;
+
+        const GraphicsSaveDeviceVtable save_vt{
+            [](GraphicsSaveDevice* s, const char* path) -> bool {
+                auto* m = static_cast<MockSaveState*>(s->user_data);
+                assert(std::string(path) == kGraphicsConfigFilename);
+                m->ops.push_back("exists");
+                return m->file_exists;
+            },
+            [](GraphicsSaveDevice* s, const char* path, std::uint32_t sz) -> bool {
+                auto* m = static_cast<MockSaveState*>(s->user_data);
+                assert(std::string(path) == kGraphicsConfigFilename && sz == kGraphicsConfigRecordBytes);
+                m->ops.push_back("create");
+                if (m->create_ok) {
+                    m->file_exists = true;
+                }
+                return m->create_ok;
+            },
+            [](GraphicsSaveDevice* s, const char* path, std::uint32_t mode) -> bool {
+                auto* m = static_cast<MockSaveState*>(s->user_data);
+                assert(std::string(path) == kGraphicsConfigFilename);
+                m->ops.push_back("open:" + std::to_string(mode));
+                return m->open_ok;
+            },
+            [](GraphicsSaveDevice* s) {
+                static_cast<MockSaveState*>(s->user_data)->ops.push_back("close");
+            },
+            [](GraphicsSaveDevice* s, const char* path) -> bool {
+                auto* m = static_cast<MockSaveState*>(s->user_data);
+                assert(std::string(path) == kGraphicsConfigFilename);
+                m->ops.push_back("remove");
+                m->file_exists = false;
+                return true;
+            },
+            [](GraphicsSaveDevice* s, std::uint32_t off, void* buf,
+               std::uint32_t sz, std::uint32_t* out_read) -> bool {
+                auto* m = static_cast<MockSaveState*>(s->user_data);
+                assert(off == 0u && sz == kGraphicsConfigRecordBytes);
+                m->ops.push_back("read");
+                if (!m->read_ok) {
+                    return false;
+                }
+                std::memcpy(buf, m->file_bytes, kGraphicsConfigRecordBytes);
+                *out_read = m->read_override_len;
+                return true;
+            },
+            [](GraphicsSaveDevice* s, std::uint32_t off, const void* buf,
+               std::uint32_t sz) -> bool {
+                auto* m = static_cast<MockSaveState*>(s->user_data);
+                assert(off == 0u && sz == kGraphicsConfigRecordBytes);
+                m->ops.push_back("write");
+                if (!m->write_ok) {
+                    return false;
+                }
+                std::memcpy(m->file_bytes, buf, kGraphicsConfigRecordBytes);
+                return true;
+            },
+        };
+
+        GraphicsSaveDevice dev{&save_vt, &mock_save};
+        GraphicsSaveDevice other_dev{&save_vt, nullptr};
+        GraphicsSaveDevice* active = &other_dev;
+
+        GraphicsConfigState saved{};
+        saved.backbuffer_width_1b8 = 1920u;
+        saved.backbuffer_height_1bc = 1080u;
+        saved.windowed_1d8 = 0u; // fullscreen bit = 1
+        saved.flag_4ba = 1u;     // bit 1
+        saved.flag_a5d = 1u;     // bit 2
+        saved.field_9a4 = 0x12345678u;
+        saved.aux_field_260 = 0x9abcdef0u;
+        saved.resource_scale_40 = 1.5f;
+        for (std::uint32_t i = 0; i < 12; ++i) {
+            saved.channels_a2c[i] = 10u + i * 17u;
+        }
+
+        // Save creates missing file, writes 36 bytes, closes, restores active save device.
+        assert(save_graphics_settings(saved, &dev, active));
+        assert(active == &other_dev);
+        assert((mock_save.ops == std::vector<std::string>{"exists", "create", "open:2", "write", "close"}));
+
+        // Load round-trip verifies all unpacked fields and active_save_device during hooks.
+        struct LoadLog {
+            std::uint16_t shift_key = 0;
+            std::uint16_t ctrl_key = 0;
+            std::uint32_t vp_w = 0, vp_h = 0;
+            float resized_scale = 0.0f;
+            bool resized_rollback = false;
+            GraphicsSaveDevice** active_ptr = nullptr;
+            GraphicsSaveDevice* expected_active = nullptr;
+        } load_log;
+        load_log.active_ptr = &active;
+        load_log.expected_active = &dev;
+
+        GraphicsLoadHooks load_hooks{};
+        load_hooks.user_data = &load_log;
+        load_hooks.get_async_key_state = [](std::int32_t vk, void* ud) -> std::uint16_t {
+            auto* l = static_cast<LoadLog*>(ud);
+            if (vk == kVirtualKeyShift) return l->shift_key;
+            if (vk == kVirtualKeyControl) return l->ctrl_key;
+            return 0u;
+        };
+        load_hooks.set_viewport_size = [](GraphicsConfigState& st, std::uint32_t w, std::uint32_t h, void* ud) {
+            auto* l = static_cast<LoadLog*>(ud);
+            assert(*l->active_ptr == l->expected_active);
+            l->vp_w = w;
+            l->vp_h = h;
+            st.backbuffer_width_1b8 = w;
+            st.backbuffer_height_1bc = h;
+        };
+        load_hooks.resize_resources = [](float scale, bool rollback, void* ud) {
+            auto* l = static_cast<LoadLog*>(ud);
+            assert(*l->active_ptr == l->expected_active);
+            l->resized_scale = scale;
+            l->resized_rollback = rollback;
+        };
+
+        // Shift+Ctrl held skips load completely.
+        load_log.shift_key = 0x8000u;
+        load_log.ctrl_key = 0x8000u;
+        mock_save.ops.clear();
+        GraphicsConfigState loaded{};
+        assert(!load_graphics_settings(loaded, &dev, active, load_hooks));
+        assert(mock_save.ops.empty() && active == &other_dev);
+
+        // Shift-only still loads.
+        load_log.ctrl_key = 0u;
+        assert(load_graphics_settings(loaded, &dev, active, load_hooks));
+        assert(active == &other_dev);
+        assert(load_log.vp_w == 1920u && load_log.vp_h == 1080u);
+        assert(loaded.fullscreen_4bf == 1u && loaded.flag_4ba == 1u && loaded.flag_a5d == 1u);
+        assert(loaded.field_9a4 == 0x12345678u && loaded.aux_field_260 == 0x9abcdef0u);
+        assert(load_log.resized_scale == 1.5f && load_log.resized_rollback);
+        for (std::uint32_t i = 0; i < 12; ++i) {
+            assert(loaded.channels_a2c[i] == saved.channels_a2c[i]);
+        }
+
+        // Short read closes, deletes graphics.dat, and restores active_save_device.
+        mock_save.ops.clear();
+        mock_save.read_override_len = 0x20u;
+        assert(!load_graphics_settings(loaded, &dev, active, load_hooks));
+        assert((mock_save.ops == std::vector<std::string>{"open:1", "read", "close", "remove"}));
+        assert(active == &other_dev);
+
+        // Dimension > 30000 deletes graphics.dat after close.
+        mock_save.read_override_len = kGraphicsConfigRecordBytes;
+        saved.backbuffer_width_1b8 = 30001u;
+        mock_save.file_exists = true;
+        assert(save_graphics_settings(saved, &dev, active));
+        mock_save.ops.clear();
+        assert(!load_graphics_settings(loaded, &dev, active, load_hooks));
+        assert((mock_save.ops == std::vector<std::string>{"open:1", "read", "close", "remove"}));
+
+        // Initial active == nullptr leaves active == &dev (matches original cmovne quirk).
+        GraphicsSaveDevice* null_active = nullptr;
+        saved.backbuffer_width_1b8 = 30000u;
+        saved.backbuffer_height_1bc = 30000u;
+        assert(save_graphics_settings(saved, &dev, null_active));
+        assert(null_active == &dev);
+        null_active = nullptr;
+        load_log.active_ptr = &null_active;
+        assert(load_graphics_settings(loaded, &dev, null_active, load_hooks));
+        assert(null_active == &dev && load_log.vp_w == 30000u && load_log.vp_h == 30000u);
+    }
+
+    // 76. apply_graphics_command_line_options (Decomp/native/graphics_options.S, VA 0x4a27d0).
+    {
+        GraphicsCommandLineOptionsState opt{};
+        apply_graphics_command_line_options(opt, "-fullscreen");
+        assert(opt.fullscreen_4bf == 1u && opt.window_pos_x_20c == 0 && opt.window_pos_y_210 == 0);
+
+        // "-windowpos" contains "-window" so final strstr("-window") clears fullscreen_4bf!
+        apply_graphics_command_line_options(opt, "-fullscreen -windowpos 120,340 -extra");
+        assert(opt.window_pos_x_20c == 120 && opt.window_pos_y_210 == 340);
+        assert(opt.fullscreen_4bf == 0u);
+
+        // Leading delimiter after "-windowpos" is erased; end-of-string terminates y.
+        apply_graphics_command_line_options(opt, "-windowpos=-45,980");
+        assert(opt.window_pos_x_20c == -45 && opt.window_pos_y_210 == 980);
+
+        // Missing comma leaves coordinates unchanged.
+        apply_graphics_command_line_options(opt, "-windowpos 999");
+        assert(opt.window_pos_x_20c == -45 && opt.window_pos_y_210 == 980);
+
+        // Null command line is a safe no-op.
+        opt.fullscreen_4bf = 1u;
+        apply_graphics_command_line_options(opt, nullptr);
+        assert(opt.fullscreen_4bf == 1u);
+    }
+
+    // 77. format_graphics_error_code (Decomp/native/error_code_narrow_construct.S, VA 0x44f380).
+    {
+        assert(format_graphics_error_code(-1).empty());
+        GraphicsErrorFormatHooks err_hooks{};
+        err_hooks.lookup_error_text = [](std::int32_t code, void*) -> const char* {
+            if (code == -1) return "D3DERR_OUTOFVIDEOMEMORY";
+            if (code == -2) return "";
+            return nullptr;
+        };
+        assert(format_graphics_error_code(-1, err_hooks) == "D3DERR_OUTOFVIDEOMEMORY");
+        assert(format_graphics_error_code(-2, err_hooks).empty());
+        assert(format_graphics_error_code(-3, err_hooks).empty());
+    }
+
+    // 78 & 79. create_colour_targets (colour_targets.S) and create_aux_target_b (aux_target_b.S).
+    {
+        struct TargetMock {
+            int tex_calls = 0;
+            int surf_calls = 0;
+            int depth_calls = 0;
+            int fail_tex_at = -1;
+            int fail_surf_at = -1;
+            bool fail_depth = false;
+            std::uint32_t last_tex_fmt = 0;
+            ComResource textures[4]{};
+            ComResource surfaces[4]{};
+            ComResource depth_surf{};
+        } tm;
+
+        const ComResourceVtable tex_vt{
+            nullptr,
+            [](ComResource* self, std::uint32_t level, ComResource** out_surf) -> std::int32_t {
+                auto* m = static_cast<TargetMock*>(self->user_data);
+                assert(level == 0u);
+                const int idx = m->surf_calls++;
+                if (idx == m->fail_surf_at) {
+                    return -20;
+                }
+                *out_surf = &m->surfaces[idx];
+                return 0;
+            },
+        };
+        for (auto& t : tm.textures) {
+            t.vtable = &tex_vt;
+            t.user_data = &tm;
+        }
+
+        GraphicsDeviceVtable dev_vt{};
+        dev_vt.create_texture = [](GraphicsDevice* self, std::uint32_t w, std::uint32_t h,
+                                   std::uint32_t levels, std::uint32_t usage, std::uint32_t fmt,
+                                   std::uint32_t pool, ComResource** out_tex, void* shared) -> std::int32_t {
+            auto* m = static_cast<TargetMock*>(self->user_data);
+            assert(w == 1280u && h == 720u && levels == 1u && usage == 1u && pool == 0u && shared == nullptr);
+            m->last_tex_fmt = fmt;
+            const int idx = m->tex_calls++;
+            if (idx == m->fail_tex_at) {
+                return -10;
+            }
+            *out_tex = &m->textures[idx];
+            return 0;
+        };
+        dev_vt.create_depth_stencil_surface = [](GraphicsDevice* self, std::uint32_t w, std::uint32_t h,
+                                                 std::uint32_t fmt, std::uint32_t ms, std::uint32_t msq,
+                                                 std::uint32_t discard, ComResource** out_s,
+                                                 void* shared) -> std::int32_t {
+            auto* m = static_cast<TargetMock*>(self->user_data);
+            assert(w == 1280u && h == 720u && fmt == 75u && ms == 0u && msq == 0u && discard == 1u && shared == nullptr);
+            ++m->depth_calls;
+            if (m->fail_depth) {
+                return -30;
+            }
+            *out_s = &m->depth_surf;
+            return 0;
+        };
+        GraphicsDevice dev{&dev_vt, &tm};
+
+        GraphicsErrorFormatHooks err_hooks{};
+        err_hooks.lookup_error_text = [](std::int32_t code, void*) -> const char* {
+            if (code == -10) return "TEX_FAIL";
+            if (code == -20) return "SURF_FAIL";
+            if (code == -30) return "DEPTH_FAIL";
+            return "UNKNOWN";
+        };
+
+        GraphicsRenderTargetsState rt{};
+        rt.device_78 = &dev;
+        rt.target_width_23c = 1280u;
+        rt.target_height_240 = 720u;
+        rt.colour_format_1f8 = 21u;
+        rt.depth_format_1e0 = 75u;
+
+        // Colour targets success.
+        assert(create_colour_targets(rt, err_hooks));
+        assert(rt.colour_textures_420[0] == &tm.textures[0]);
+        assert(rt.colour_textures_420[1] == &tm.textures[1]);
+        assert(rt.colour_surfaces_428[0] == &tm.surfaces[0]);
+        assert(rt.colour_surfaces_428[1] == &tm.surfaces[1]);
+        assert(rt.depth_surface_430 == &tm.depth_surf);
+        assert(rt.error_54.empty());
+
+        // Colour targets error paths (tex 0, surf 1, depth).
+        tm.tex_calls = tm.surf_calls = tm.depth_calls = 0;
+        tm.fail_tex_at = 0;
+        assert(!create_colour_targets(rt, err_hooks));
+        assert(rt.error_54 == "Failed to create colour target texture. Error: TEX_FAIL");
+
+        tm.tex_calls = tm.surf_calls = tm.depth_calls = 0;
+        tm.fail_tex_at = -1;
+        tm.fail_surf_at = 1;
+        assert(!create_colour_targets(rt, err_hooks));
+        assert(rt.error_54 == "Failed to get colour target surface from texture. Error: SURF_FAIL");
+
+        tm.tex_calls = tm.surf_calls = tm.depth_calls = 0;
+        tm.fail_surf_at = -1;
+        tm.fail_depth = true;
+        assert(!create_colour_targets(rt, err_hooks));
+        assert(rt.error_54 == "Failed to create depth stencil surface. Error: DEPTH_FAIL");
+
+        // Aux target B disabled => no-op true.
+        tm.tex_calls = tm.surf_calls = 0;
+        rt.aux_b_enabled_a5f = 0u;
+        assert(create_aux_target_b(rt, err_hooks));
+        assert(tm.tex_calls == 0);
+
+        // Aux target B enabled => success with format 0x15.
+        rt.aux_b_enabled_a5f = 1u;
+        assert(create_aux_target_b(rt, err_hooks));
+        assert(tm.last_tex_fmt == kFormatA8R8G8B8);
+        assert(rt.aux_b_texture_444 == &tm.textures[0] && rt.aux_b_surface_448 == &tm.surfaces[0]);
+
+        // Aux target B error paths.
+        tm.tex_calls = tm.surf_calls = 0;
+        tm.fail_tex_at = 0;
+        assert(!create_aux_target_b(rt, err_hooks));
+        assert(rt.error_54 == "Failed to create effect target texture. Error: TEX_FAIL");
+
+        tm.tex_calls = tm.surf_calls = 0;
+        tm.fail_tex_at = -1;
+        tm.fail_surf_at = 0;
+        assert(!create_aux_target_b(rt, err_hooks));
+        assert(rt.error_54 == "Failed to get effect target surface from texture. Error: SURF_FAIL");
+    }
+
+    // 80. restore_graphics_device (Decomp/native/device_restore.S, VA 0x4a6560).
+    {
+        struct RestoreLog {
+            std::vector<std::string> events;
+            bool mgr_ok = true;
+            bool l0_ok = true;
+            bool l1_ok = true;
+            bool colour_ok = true;
+            bool effect_ok = true;
+            bool aux_a_ok = true;
+            bool aux_b_ok = true;
+            std::int32_t scratch_hr = 0;
+        } rlog;
+
+        const GraphicsRestorableVtable mgr_vt{[](GraphicsRestorable* s) -> bool {
+            auto* l = static_cast<RestoreLog*>(s->user_data);
+            l->events.push_back("mgr");
+            return l->mgr_ok;
+        }};
+        const GraphicsRestorableVtable l0_vt{[](GraphicsRestorable* s) -> bool {
+            auto* l = static_cast<RestoreLog*>(s->user_data);
+            l->events.push_back("l0");
+            return l->l0_ok;
+        }};
+        const GraphicsRestorableVtable l1_vt{[](GraphicsRestorable* s) -> bool {
+            auto* l = static_cast<RestoreLog*>(s->user_data);
+            l->events.push_back("l1");
+            return l->l1_ok;
+        }};
+
+        GraphicsRestorable mgr{&mgr_vt, &rlog};
+        GraphicsRestorable l0{&l0_vt, &rlog};
+        GraphicsRestorable l1{&l1_vt, &rlog};
+        GraphicsRestorable* reg[2] = {&l0, &l1};
+
+        GraphicsDeviceRestoreState st{};
+        st.device_flag_7c = 1u;
+        st.flag_9e = 3u; // bit 0 = 1
+        st.device_lost_a74 = 1u;
+        st.registered_begin_a78 = reg;
+        st.registered_end_a7c = reg + 2;
+        st.manager_bfcd0c = &mgr;
+
+        GraphicsDeviceRestoreHooks hooks{};
+        hooks.user_data = &rlog;
+        hooks.lock_hooks.user_data = &rlog;
+        hooks.lock_hooks.enter_lock = [](void*, void* ud) {
+            static_cast<RestoreLog*>(ud)->events.push_back("lock");
+        };
+        hooks.lock_hooks.leave_lock = [](void*, void* ud) {
+            static_cast<RestoreLog*>(ud)->events.push_back("unlock");
+        };
+        hooks.create_queries = [](GraphicsDeviceRestoreState&, void* ud) {
+            static_cast<RestoreLog*>(ud)->events.push_back("queries");
+        };
+        hooks.create_colour_targets_hook = [](GraphicsDeviceRestoreState&, void* ud) -> bool {
+            auto* l = static_cast<RestoreLog*>(ud);
+            l->events.push_back("colour");
+            return l->colour_ok;
+        };
+        hooks.create_effect_target = [](GraphicsDeviceRestoreState&, void* ud) -> bool {
+            auto* l = static_cast<RestoreLog*>(ud);
+            l->events.push_back("effect");
+            return l->effect_ok;
+        };
+        hooks.create_aux_target_a = [](GraphicsDeviceRestoreState&, void* ud) -> bool {
+            auto* l = static_cast<RestoreLog*>(ud);
+            l->events.push_back("aux_a");
+            return l->aux_a_ok;
+        };
+        hooks.create_aux_target_b_hook = [](GraphicsDeviceRestoreState&, void* ud) -> bool {
+            auto* l = static_cast<RestoreLog*>(ud);
+            l->events.push_back("aux_b");
+            return l->aux_b_ok;
+        };
+        hooks.allocate_scratch = [](ScratchBuffer&, GraphicsDevice*, std::uint8_t dyn,
+                                    std::uint32_t vb, std::uint32_t ib, void* ud) -> std::int32_t {
+            assert(dyn == 1u && vb == kDeviceRestoreScratchVertexBytes &&
+                   ib == kDeviceRestoreScratchIndexCount);
+            auto* l = static_cast<RestoreLog*>(ud);
+            l->events.push_back("scratch");
+            return l->scratch_hr;
+        };
+        hooks.apply_defaults = [](GraphicsDeviceRestoreState& s, void* ud) {
+            assert(s.device_lost_a74 == 0u);
+            static_cast<RestoreLog*>(ud)->events.push_back("defaults");
+        };
+
+        // Early return true when device_flag_7c != 0 (no lock taken).
+        assert(restore_graphics_device(st, hooks));
+        assert(rlog.events.empty() && st.device_lost_a74 == 1u);
+
+        // Full success sequence.
+        st.device_flag_7c = 0u;
+        assert(restore_graphics_device(st, hooks));
+        assert(st.device_lost_a74 == 0u);
+        assert((rlog.events == std::vector<std::string>{
+                    "lock", "mgr", "l0", "l1", "queries", "colour",
+                    "effect", "aux_a", "aux_b", "scratch", "defaults", "unlock"}));
+
+        // Failure at listener 0 short-circuits and still unlocks.
+        rlog.events.clear();
+        st.device_lost_a74 = 1u;
+        rlog.l0_ok = false;
+        assert(!restore_graphics_device(st, hooks));
+        assert(st.device_lost_a74 == 1u);
+        assert((rlog.events == std::vector<std::string>{"lock", "mgr", "l0", "unlock"}));
+
+        // Failure at scratch buffer short-circuits before clearing device_lost_a74.
+        rlog.events.clear();
+        rlog.l0_ok = true;
+        rlog.scratch_hr = -1;
+        assert(!restore_graphics_device(st, hooks));
+        assert(st.device_lost_a74 == 1u);
+        assert((rlog.events == std::vector<std::string>{
+                    "lock", "mgr", "l0", "l1", "queries", "colour",
+                    "effect", "aux_a", "aux_b", "scratch", "unlock"}));
+    }
+
+    // 81. update_device_sampler_bias (Decomp/native/device_sampler_bias_update.S, VA 0x4adb10).
+    {
+        struct SamplerLog {
+            int calls = 0;
+            std::uint32_t last_sampler = 0;
+            std::uint32_t last_type = 0;
+            std::uint32_t last_value = 0;
+        } slog;
+        DeviceSamplerBiasHooks shooks{};
+        shooks.user_data = &slog;
+        shooks.set_sampler_state = [](GraphicsDevice*, std::uint32_t sampler,
+                                      std::uint32_t stype, std::uint32_t val, void* ud) -> std::int32_t {
+            auto* l = static_cast<SamplerLog*>(ud);
+            ++l->calls;
+            l->last_sampler = sampler;
+            l->last_type = stype;
+            l->last_value = val;
+            return 0;
+        };
+
+        DeviceSamplerBiasState sb{};
+        // Disabled => no-op.
+        update_device_sampler_bias(sb, 2u, 0u, 5u, shooks);
+        assert(slog.calls == 0 && sb.sampler_bias_bits_9ac[2] == 0u);
+
+        sb.enabled_9a8 = 1u;
+        // Cached 0.0f == (float)0u => skips SetSamplerState.
+        update_device_sampler_bias(sb, 2u, 0u, 0u, shooks);
+        assert(slog.calls == 0);
+
+        // Cached 0.0f != (float)5u => stores raw bits 5u and calls SetSamplerState(2, 8, 5).
+        update_device_sampler_bias(sb, 2u, 99u, 5u, shooks);
+        assert(slog.calls == 1 && sb.sampler_bias_bits_9ac[2] == 5u);
+        assert(slog.last_sampler == 2u && slog.last_type == kSamplerStateMipMapLodBias && slog.last_value == 5u);
+
+        // High-bit unsigned value (0x80000000u -> +2147483648.0f) updates and stores raw 0x80000000u (-0.0f).
+        update_device_sampler_bias(sb, 3u, 0u, 0x80000000u, shooks);
+        assert(slog.calls == 2 && sb.sampler_bias_bits_9ac[3] == 0x80000000u);
+
+        // Now slot 3 holds -0.0f (0x80000000u), which is ordered-equal to (float)0u => skips!
+        update_device_sampler_bias(sb, 3u, 0u, 0u, shooks);
+        assert(slog.calls == 2 && sb.sampler_bias_bits_9ac[3] == 0x80000000u);
+
+        // NaN in cache triggers update even for value_bits == 0u (unordered ucomiss).
+        sb.sampler_bias_bits_9ac[4] = 0x7fc00000u;
+        update_device_sampler_bias(sb, 4u, 0u, 0u, shooks);
+        assert(slog.calls == 3 && sb.sampler_bias_bits_9ac[4] == 0u);
+    }
+
+    std::cout << "PASS: subsystems/render all 81 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, and sampler-bias suites\n";
     return 0;
 }

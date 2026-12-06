@@ -56,6 +56,17 @@
         "Decomp/native/shutdown_buffer_records_destroy.S",
         "Decomp/native/window_handles_cleanup.S",
         "Decomp/native/graphics_shutdown.S",
+        "Decomp/native/window_mode.S",
+        "Decomp/native/window_dispatch.S",
+        "Decomp/native/remove_registered.S",
+        "Decomp/native/load_graphics.S",
+        "Decomp/native/save_graphics.S",
+        "Decomp/native/graphics_options.S",
+        "Decomp/native/error_code_narrow_construct.S",
+        "Decomp/native/colour_targets.S",
+        "Decomp/native/aux_target_b.S",
+        "Decomp/native/device_restore.S",
+        "Decomp/native/device_sampler_bias_update.S",
         "Decomp/recovered/batches/source-31",
         "Decomp/recovered/batches/source-46",
         "Decomp/recovered/batches/source-56",
@@ -101,7 +112,7 @@
         "Decomp/recovered/batches/source-2161",
         "Decomp/recovered/batches/source-2163"
       ],
-      "notes": "Consolidates elMatrix::scaleBy, wsShader ctors/dtor (base, basic2d, drift, drawprim, depthwrite, fxaa, decal, carpaint, shadowgen, debug, glass, normalmapped, shadowdraw, carlights, carglass, sea), parameter lookup, slot selection, manager release, slot12 notify, shader boolean callback & registration, device handle select, device destroy/defaults/texture-cache/pending-targets, query create/release, presentation parameters, minimum caps, window frame/secondary window/message pump/handles cleanup, scratch buffer allocate/release, graphics entry release/release-all, graphics range destroy (430/434/438), graphics table dispose (42c/430/434/438), shutdown buffer records destroy, full wsGraphics shutdown (graphics_shutdown), record48 zero-copy/copy-retain/range-copy-retain/default-construct-range, record24 growth-capacity/allocate/range-copy/rotate/append, record28 erase-range, record44 copy-range, graphics slot16/record68 copy-construct/range-copy/vector-allocate, and model-viewer transform update."
+      "notes": "Consolidates elMatrix::scaleBy, wsShader ctors/dtor (base, basic2d, drift, drawprim, depthwrite, fxaa, decal, carpaint, shadowgen, debug, glass, normalmapped, shadowdraw, carlights, carglass, sea), parameter lookup, slot selection, manager release, slot12 notify, shader boolean callback & registration, device handle select, device destroy/defaults/texture-cache/pending-targets/restore/sampler-bias-update, query create/release, presentation parameters, minimum caps, window frame/secondary window/message pump/handles cleanup/mode/dispatch, registered listener removal, graphics.dat load/save, graphics command-line options, error-code formatting, colour/depth & aux-B render target creation, scratch buffer allocate/release, graphics entry release/release-all, graphics range destroy (430/434/438), graphics table dispose (42c/430/434/438), shutdown buffer records destroy, full wsGraphics shutdown (graphics_shutdown), record48 zero-copy/copy-retain/range-copy-retain/default-construct-range, record24 growth-capacity/allocate/range-copy/rotate/append, record28 erase-range, record44 copy-range, graphics slot16/record68 copy-construct/range-copy/vector-allocate, and model-viewer transform update."
     },
     "vfs": {
       "status": "integrated",

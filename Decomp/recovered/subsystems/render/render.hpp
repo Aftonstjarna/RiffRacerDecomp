@@ -10,7 +10,9 @@
 //   graphics_range_destroy_430,graphics_range_destroy_434,graphics_range_destroy_438,
 //   graphics_table_dispose_42c,graphics_table_dispose_430,graphics_table_dispose_434,
 //   graphics_table_dispose_438,shutdown_buffer_records_destroy,window_handles_cleanup,
-//   graphics_shutdown}.S,
+//   graphics_shutdown,window_mode,window_dispatch,remove_registered,load_graphics,
+//   save_graphics,graphics_options,device_restore,colour_targets,aux_target_b,
+//   device_sampler_bias_update,error_code_narrow_construct}.S,
 // and consolidated oracle-verified batches:
 //   Shader: source-56, source-60, source-200, source-203, source-249, source-251,
 //           source-252, source-253, source-383, source-570
@@ -1673,5 +1675,326 @@ void cleanup_window_handles(WindowState& window,
 void shutdown_graphics(GraphicsShutdownState& state,
                        GraphicsShutdownGlobals& globals,
                        const GraphicsShutdownHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Consolidated Native Window, Graphics Config, Target Creation, Device
+// Restore, Sampler Bias, and Error Formatting Routines (11)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kWindowStyleOverlappedWindow = 0x00cf0000u;
+inline constexpr std::int32_t kWindowLongStyleIndex = -16;
+inline constexpr std::int32_t kWindowLongUserDataIndex = -21;
+inline constexpr std::uint32_t kWindowMessageNcCreate = 0x81u;
+inline constexpr std::int32_t kWindowPosInsertNoTopMost = -2;
+inline constexpr std::uint32_t kWindowPosFlagsFullscreen = 0x62u;
+inline constexpr std::uint32_t kWindowPosFlagsWindowed = 0x60u;
+inline constexpr std::uint32_t kMonitorDefaultToNearest = 2u;
+inline constexpr std::uint32_t kMonitorInfoSize = 0x28u;
+inline constexpr char kGraphicsConfigFilename[] = "graphics.dat";
+inline constexpr std::uint32_t kGraphicsConfigRecordBytes = 0x24u;
+inline constexpr std::uint32_t kGraphicsConfigMaxDimension = 30000u;
+inline constexpr std::int32_t kVirtualKeyShift = 0x10;
+inline constexpr std::int32_t kVirtualKeyControl = 0x11;
+inline constexpr std::uint32_t kFormatA8R8G8B8 = 0x15u;
+inline constexpr std::uint32_t kSamplerStateMipMapLodBias = 8u;
+inline constexpr std::uint32_t kDeviceRestoreScratchVertexBytes = 0x1000000u;
+inline constexpr std::uint32_t kDeviceRestoreScratchIndexCount = 0x60000u;
+
+struct MonitorInfo {
+    std::uint32_t cb_size = 0;
+    WindowRect rc_monitor{};
+    WindowRect rc_work{};
+    std::uint32_t flags = 0;
+};
+static_assert(sizeof(MonitorInfo) == 0x28, "MonitorInfo size mismatch");
+
+// Subset of wsWindow layout touched by Decomp/native/window_mode.S.
+struct WindowModeState {
+    std::uint32_t primary_window = 0; // +0x04 (HWND)
+    std::int32_t pos_x = 0;           // +0x0c
+    std::int32_t pos_y = 0;           // +0x10
+    std::uint8_t fullscreen = 0;      // +0x28
+};
+
+struct WindowModeHooks {
+    std::int32_t (*set_window_long)(std::uint32_t hwnd,
+                                    std::int32_t index,
+                                    std::uint32_t new_long,
+                                    void* user_data) = nullptr;
+    std::int32_t (*adjust_window_rect)(WindowRect* rect,
+                                       std::uint32_t style,
+                                       std::int32_t has_menu,
+                                       void* user_data) = nullptr;
+    std::uint32_t (*monitor_from_point)(std::int32_t x,
+                                        std::int32_t y,
+                                        std::uint32_t flags,
+                                        void* user_data) = nullptr;
+    std::int32_t (*get_monitor_info)(std::uint32_t monitor,
+                                     MonitorInfo* out_info,
+                                     void* user_data) = nullptr;
+    std::int32_t (*set_window_pos)(std::uint32_t hwnd,
+                                   std::int32_t insert_after,
+                                   std::int32_t x,
+                                   std::int32_t y,
+                                   std::int32_t cx,
+                                   std::int32_t cy,
+                                   std::uint32_t flags,
+                                   void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct WindowCreateStruct {
+    void* create_params = nullptr;
+};
+
+struct WindowDispatchHooks {
+    std::intptr_t (*set_window_user_data)(std::uint32_t hwnd,
+                                          std::int32_t index,
+                                          void* user_object,
+                                          void* user_data) = nullptr;
+    void* (*get_window_user_data)(std::uint32_t hwnd,
+                                  std::int32_t index,
+                                  void* user_data) = nullptr;
+    std::intptr_t (*object_handler)(void* object,
+                                    std::uint32_t hwnd,
+                                    std::uint32_t message,
+                                    std::uintptr_t wparam,
+                                    std::uintptr_t lparam,
+                                    void* user_data) = nullptr;
+    std::intptr_t (*def_window_proc)(std::uint32_t hwnd,
+                                     std::uint32_t message,
+                                     std::uintptr_t wparam,
+                                     std::uintptr_t lparam,
+                                     void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsCriticalSectionHooks {
+    void (*enter_lock)(void* lock, void* user_data) = nullptr;
+    void (*leave_lock)(void* lock, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsRegisteredList {
+    void** begin = nullptr;    // +0xa78
+    void** end = nullptr;      // +0xa7c
+    void** capacity = nullptr; // +0xa80
+    void* lock_a84 = nullptr;  // +0xa84 (CRITICAL_SECTION)
+};
+
+struct GraphicsSaveDevice;
+
+struct GraphicsSaveDeviceVtable {
+    bool (*exists)(GraphicsSaveDevice* self, const char* path) = nullptr;       // +0x00
+    bool (*create)(GraphicsSaveDevice* self,
+                   const char* path,
+                   std::uint32_t size) = nullptr;                               // +0x04
+    bool (*open)(GraphicsSaveDevice* self,
+                 const char* path,
+                 std::uint32_t mode) = nullptr;                                 // +0x08
+    void (*close)(GraphicsSaveDevice* self) = nullptr;                          // +0x0c
+    bool (*remove)(GraphicsSaveDevice* self, const char* path) = nullptr;       // +0x14
+    bool (*read)(GraphicsSaveDevice* self,
+                 std::uint32_t offset,
+                 void* buffer,
+                 std::uint32_t size,
+                 std::uint32_t* out_read) = nullptr;                            // +0x18
+    bool (*write)(GraphicsSaveDevice* self,
+                  std::uint32_t offset,
+                  const void* buffer,
+                  std::uint32_t size) = nullptr;                                // +0x1c
+};
+
+struct GraphicsSaveDevice {
+    const GraphicsSaveDeviceVtable* vtable = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsConfigState {
+    std::uint32_t backbuffer_width_1b8 = 0;  // +0x1b8
+    std::uint32_t backbuffer_height_1bc = 0; // +0x1bc
+    std::uint32_t windowed_1d8 = 0;          // +0x1d8 (0 => fullscreen bit 1)
+    std::uint8_t flag_4ba = 0;               // +0x4ba (bit 1)
+    std::uint8_t fullscreen_4bf = 0;         // +0x4bf (bit 0)
+    std::uint32_t field_9a4 = 0;             // +0x9a4
+    std::uint32_t channels_a2c[12]{};        // +0xa2c..+0xa58
+    std::uint8_t flag_a5d = 0;               // +0xa5d (bit 2)
+    std::uint32_t aux_field_260 = 0;         // [0xbfcd0c]+0x260
+    float resource_scale_40 = 0.0f;          // [0xbfcd00]+0x40
+};
+
+struct GraphicsLoadHooks {
+    std::uint16_t (*get_async_key_state)(std::int32_t vk, void* user_data) = nullptr;
+    void (*set_viewport_size)(GraphicsConfigState& state,
+                              std::uint32_t width,
+                              std::uint32_t height,
+                              void* user_data) = nullptr;
+    void (*resize_resources)(float scale,
+                             bool allow_rollback,
+                             void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsCommandLineOptionsState {
+    std::int32_t window_pos_x_20c = 0; // +0x20c
+    std::int32_t window_pos_y_210 = 0; // +0x210
+    std::uint8_t fullscreen_4bf = 0;   // +0x4bf
+};
+
+struct GraphicsErrorFormatHooks {
+    const char* (*lookup_error_text)(std::int32_t error_code, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsRenderTargetsState {
+    std::string error_54;                      // +0x54
+    GraphicsDevice* device_78 = nullptr;       // +0x78
+    std::uint32_t depth_format_1e0 = 0;        // +0x1e0
+    std::uint32_t colour_format_1f8 = 0;       // +0x1f8
+    std::uint32_t target_width_23c = 0;        // +0x23c
+    std::uint32_t target_height_240 = 0;       // +0x240
+    ComResource* colour_textures_420[2]{};     // +0x420, +0x424
+    ComResource* colour_surfaces_428[2]{};     // +0x428, +0x42c
+    ComResource* depth_surface_430 = nullptr;  // +0x430
+    ComResource* aux_b_texture_444 = nullptr;  // +0x444
+    ComResource* aux_b_surface_448 = nullptr;  // +0x448
+    std::uint8_t aux_b_enabled_a5f = 0;        // +0xa5f
+};
+
+struct GraphicsRestorable;
+
+struct GraphicsRestorableVtable {
+    bool (*restore)(GraphicsRestorable* self) = nullptr; // +0x08
+};
+
+struct GraphicsRestorable {
+    const GraphicsRestorableVtable* vtable = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsDeviceRestoreState {
+    GraphicsDevice* device_78 = nullptr;                 // +0x78
+    std::uint32_t device_flag_7c = 0;                    // +0x7c (non-zero => early return true)
+    std::uint8_t flag_9e = 0;                            // +0x9e (bit 0 => scratch dynamic flag)
+    ScratchBuffer scratch_214{};                         // +0x214
+    std::uint8_t device_lost_a74 = 0;                    // +0xa74 (cleared on success)
+    GraphicsRestorable** registered_begin_a78 = nullptr; // +0xa78
+    GraphicsRestorable** registered_end_a7c = nullptr;   // +0xa7c
+    void* lock_a84 = nullptr;                            // +0xa84
+    GraphicsRestorable* manager_bfcd0c = nullptr;        // [0xbfcd0c]
+    DeviceCachedState* cached_state = nullptr;
+    DeviceQueryState* query_state = nullptr;
+    GraphicsRenderTargetsState* render_targets = nullptr;
+};
+
+struct GraphicsDeviceRestoreHooks {
+    GraphicsCriticalSectionHooks lock_hooks{};
+    void (*create_queries)(GraphicsDeviceRestoreState& state, void* user_data) = nullptr;
+    bool (*create_colour_targets_hook)(GraphicsDeviceRestoreState& state,
+                                       void* user_data) = nullptr;
+    bool (*create_effect_target)(GraphicsDeviceRestoreState& state,
+                                 void* user_data) = nullptr;
+    bool (*create_aux_target_a)(GraphicsDeviceRestoreState& state,
+                                void* user_data) = nullptr;
+    bool (*create_aux_target_b_hook)(GraphicsDeviceRestoreState& state,
+                                     void* user_data) = nullptr;
+    std::int32_t (*allocate_scratch)(ScratchBuffer& buffer,
+                                     GraphicsDevice* device,
+                                     std::uint8_t dynamic,
+                                     std::uint32_t vertex_bytes,
+                                     std::uint32_t index_count,
+                                     void* user_data) = nullptr;
+    void (*apply_defaults)(GraphicsDeviceRestoreState& state, void* user_data) = nullptr;
+    GraphicsErrorFormatHooks error_hooks{};
+    DeviceQueryHooks query_hooks{};
+    void* user_data = nullptr;
+};
+
+struct DeviceSamplerBiasState {
+    static constexpr std::size_t kSamplerCount = 16;
+
+    GraphicsDevice* device_78 = nullptr;               // +0x78
+    std::uint8_t enabled_9a8 = 0;                      // +0x9a8
+    std::uint32_t sampler_bias_bits_9ac[kSamplerCount]{}; // +0x9ac..+0x9eb
+};
+
+struct DeviceSamplerBiasHooks {
+    std::int32_t (*set_sampler_state)(GraphicsDevice* device,
+                                      std::uint32_t sampler,
+                                      std::uint32_t state_type,
+                                      std::uint32_t value,
+                                      void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// Decomp/native/window_mode.S: switches primary window between WS_POPUP fullscreen
+// and WS_OVERLAPPEDWINDOW windowed mode, clamping windowed position to monitor work area.
+void apply_window_mode(WindowModeState& window,
+                       std::int32_t width,
+                       std::int32_t height,
+                       std::uint8_t fullscreen,
+                       const WindowModeHooks& hooks = {});
+
+// Decomp/native/window_dispatch.S (VA 0x48c6e0): Win32 window procedure binding
+// CREATESTRUCT::lpCreateParams to GWL_USERDATA on WM_NCCREATE and dispatching to
+// the bound object handler or DefWindowProc.
+std::intptr_t dispatch_window_message(std::uint32_t hwnd,
+                                      std::uint32_t message,
+                                      std::uintptr_t wparam,
+                                      std::uintptr_t lparam,
+                                      const WindowDispatchHooks& hooks = {});
+
+// Decomp/native/remove_registered.S (VA 0x4a23c0): locks wsGraphics critical section
+// (+0xa84), removes the first matching listener pointer from +0xa78..+0xa7c, and unlocks.
+void remove_registered_graphics_listener(GraphicsRegisteredList& list,
+                                         void* listener,
+                                         const GraphicsCriticalSectionHooks& hooks = {});
+
+// Decomp/native/load_graphics.S (VA 0x4a2460): loads 36-byte "graphics.dat" unless
+// Shift+Ctrl are held, validates dimensions <= 30000, unpacks flags and 12 channel values.
+bool load_graphics_settings(GraphicsConfigState& state,
+                            GraphicsSaveDevice* save_device,
+                            GraphicsSaveDevice*& active_save_device,
+                            const GraphicsLoadHooks& hooks = {});
+
+// Decomp/native/save_graphics.S (VA 0x4a2640): ensures "graphics.dat" exists (creating
+// 36 bytes if absent), packs display dimensions, flags, aux/scale values, and 12 channels,
+// and writes the 36-byte record.
+bool save_graphics_settings(const GraphicsConfigState& state,
+                            GraphicsSaveDevice* save_device,
+                            GraphicsSaveDevice*& active_save_device);
+
+// Decomp/native/graphics_options.S (VA 0x4a27d0): parses "-fullscreen", "-windowpos",
+// and "-window" substrings into wsGraphics window position and fullscreen state.
+void apply_graphics_command_line_options(GraphicsCommandLineOptionsState& state,
+                                         const char* command_line);
+
+// Decomp/native/error_code_narrow_construct.S (VA 0x44f380): resolves an HRESULT/error
+// code to its narrow text representation.
+std::string format_graphics_error_code(std::int32_t error_code,
+                                       const GraphicsErrorFormatHooks& hooks = {});
+
+// Decomp/native/colour_targets.S (VA 0x4a5240): creates the two colour render-target
+// textures/surfaces (+0x420..+0x42c) and depth-stencil surface (+0x430).
+bool create_colour_targets(GraphicsRenderTargetsState& state,
+                           const GraphicsErrorFormatHooks& hooks = {});
+
+// Decomp/native/aux_target_b.S (VA 0x4a5850): optionally creates A8R8G8B8 auxiliary
+// render-target B texture and surface (+0x444, +0x448) when flag +0xa5f is set.
+bool create_aux_target_b(GraphicsRenderTargetsState& state,
+                         const GraphicsErrorFormatHooks& hooks = {});
+
+// Decomp/native/device_restore.S (VA 0x4a6560): restores manager, registered listeners,
+// queries, render targets, scratch buffer, and cached defaults under the wsGraphics lock.
+bool restore_graphics_device(GraphicsDeviceRestoreState& state,
+                             const GraphicsDeviceRestoreHooks& hooks = {});
+
+// Decomp/native/device_sampler_bias_update.S (VA 0x4adb10): updates cached sampler bias
+// (+0x9ac) and forwards D3DSAMP_MIPMAPLODBIAS (8) when enabled (+0x9a8) and changed.
+void update_device_sampler_bias(DeviceSamplerBiasState& state,
+                                std::uint32_t sampler,
+                                std::uint32_t unused_arg,
+                                std::uint32_t value_bits,
+                                const DeviceSamplerBiasHooks& hooks = {});
 
 } // namespace rr::recovered::render

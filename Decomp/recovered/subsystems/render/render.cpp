@@ -1,5 +1,6 @@
 #include "render.hpp"
 
+#include <cstdlib>
 #include <cstring>
 #include <new>
 
@@ -2470,6 +2471,682 @@ void shutdown_graphics(GraphicsShutdownState& state,
     }
 
     state.initialized_ba0 = 0u;
+}
+
+// ---------------------------------------------------------------------------
+// Consolidated Native Window, Graphics Config, Target Creation, Device
+// Restore, Sampler Bias, and Error Formatting Routines (11)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+inline std::uint32_t read_le32(const std::uint8_t* p) {
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8u) |
+           (static_cast<std::uint32_t>(p[2]) << 16u) |
+           (static_cast<std::uint32_t>(p[3]) << 24u);
+}
+
+inline void write_le32(std::uint8_t* p, std::uint32_t v) {
+    p[0] = static_cast<std::uint8_t>(v & 0xffu);
+    p[1] = static_cast<std::uint8_t>((v >> 8u) & 0xffu);
+    p[2] = static_cast<std::uint8_t>((v >> 16u) & 0xffu);
+    p[3] = static_cast<std::uint8_t>((v >> 24u) & 0xffu);
+}
+
+inline std::uint32_t pack_four_channel_fields(const std::uint32_t* fields) {
+    // Matches save_graphics.S pack_fields macro: shift-and-or without masking to 8 bits.
+    std::uint32_t packed = fields[3];
+    packed = (packed << 8u) | fields[2];
+    packed = (packed << 8u) | fields[1];
+    packed = (packed << 8u) | fields[0];
+    return packed;
+}
+
+inline GraphicsSaveDevice* switch_active_save_device(
+    GraphicsSaveDevice* save_device,
+    GraphicsSaveDevice*& active_save_device) {
+    GraphicsSaveDevice* previous = active_save_device;
+    if (previous == save_device) {
+        previous = nullptr;
+    }
+    active_save_device = save_device;
+    return previous;
+}
+
+inline void restore_active_save_device(
+    GraphicsSaveDevice* save_device,
+    GraphicsSaveDevice* previous,
+    GraphicsSaveDevice*& active_save_device) {
+    active_save_device = (previous != nullptr) ? previous : save_device;
+}
+
+} // namespace
+
+void apply_window_mode(WindowModeState& window,
+                       std::int32_t width,
+                       std::int32_t height,
+                       std::uint8_t fullscreen,
+                       const WindowModeHooks& hooks) {
+    const std::uint32_t style =
+        (fullscreen != 0u) ? kWindowStylePopup : kWindowStyleOverlappedWindow;
+    if (hooks.set_window_long != nullptr) {
+        hooks.set_window_long(
+            window.primary_window, kWindowLongStyleIndex, style, hooks.user_data);
+    }
+
+    WindowRect rect{};
+    rect.left = 0;
+    rect.top = 0;
+    rect.right = width;
+    rect.bottom = height;
+    if (hooks.adjust_window_rect != nullptr) {
+        hooks.adjust_window_rect(&rect, style, 0, hooks.user_data);
+    }
+
+    const std::uint32_t adj_w_u =
+        static_cast<std::uint32_t>(rect.right) - static_cast<std::uint32_t>(rect.left);
+    const std::uint32_t adj_h_u =
+        static_cast<std::uint32_t>(rect.bottom) - static_cast<std::uint32_t>(rect.top);
+    const std::int32_t adj_w = static_cast<std::int32_t>(adj_w_u);
+    const std::int32_t adj_h = static_cast<std::int32_t>(adj_h_u);
+
+    if (fullscreen != 0u) {
+        if (hooks.set_window_pos != nullptr) {
+            hooks.set_window_pos(window.primary_window,
+                                 kWindowPosInsertNoTopMost,
+                                 0,
+                                 0,
+                                 adj_w,
+                                 adj_h,
+                                 kWindowPosFlagsFullscreen,
+                                 hooks.user_data);
+        }
+    } else {
+        std::uint32_t monitor = 0u;
+        if (hooks.monitor_from_point != nullptr) {
+            monitor = hooks.monitor_from_point(
+                window.pos_x, window.pos_y, kMonitorDefaultToNearest, hooks.user_data);
+        }
+
+        MonitorInfo info{};
+        info.cb_size = kMonitorInfoSize;
+        std::int32_t got_info = 0;
+        if (hooks.get_monitor_info != nullptr) {
+            got_info = hooks.get_monitor_info(monitor, &info, hooks.user_data);
+        }
+
+        if (got_info != 0) {
+            const std::uint32_t work_left = static_cast<std::uint32_t>(info.rc_work.left);
+            const std::uint32_t work_top = static_cast<std::uint32_t>(info.rc_work.top);
+            const std::uint32_t work_w =
+                static_cast<std::uint32_t>(info.rc_work.right) - work_left;
+            const std::uint32_t work_h =
+                static_cast<std::uint32_t>(info.rc_work.bottom) - work_top;
+
+            // Matches window_mode.S unsigned jbe comparison and wrapping 32-bit clamp.
+            const std::uint32_t span_x =
+                (static_cast<std::uint32_t>(window.pos_x) - work_left) + adj_w_u;
+            if (span_x > work_w) {
+                const std::int32_t clamped_x =
+                    static_cast<std::int32_t>(work_w + (work_left - adj_w_u));
+                window.pos_x = (clamped_x < 0) ? 0 : clamped_x;
+            }
+
+            const std::uint32_t span_y =
+                (adj_h_u - work_top) + static_cast<std::uint32_t>(window.pos_y);
+            if (span_y > work_h) {
+                const std::int32_t clamped_y =
+                    static_cast<std::int32_t>((work_top - adj_h_u) + work_h);
+                window.pos_y = (clamped_y < 0) ? 0 : clamped_y;
+            }
+        }
+
+        if (hooks.set_window_pos != nullptr) {
+            hooks.set_window_pos(window.primary_window,
+                                 kWindowPosInsertNoTopMost,
+                                 window.pos_x,
+                                 window.pos_y,
+                                 adj_w,
+                                 adj_h,
+                                 kWindowPosFlagsWindowed,
+                                 hooks.user_data);
+        }
+    }
+
+    window.fullscreen = fullscreen;
+}
+
+std::intptr_t dispatch_window_message(std::uint32_t hwnd,
+                                      std::uint32_t message,
+                                      std::uintptr_t wparam,
+                                      std::uintptr_t lparam,
+                                      const WindowDispatchHooks& hooks) {
+    if (message == kWindowMessageNcCreate) {
+        void* object = nullptr;
+        if (lparam != 0u) {
+            object = reinterpret_cast<const WindowCreateStruct*>(lparam)->create_params;
+        }
+        if (hooks.set_window_user_data != nullptr) {
+            hooks.set_window_user_data(
+                hwnd, kWindowLongUserDataIndex, object, hooks.user_data);
+        }
+        if (hooks.object_handler != nullptr) {
+            return hooks.object_handler(
+                object, hwnd, message, wparam, lparam, hooks.user_data);
+        }
+        return 0;
+    }
+
+    void* object = nullptr;
+    if (hooks.get_window_user_data != nullptr) {
+        object = hooks.get_window_user_data(
+            hwnd, kWindowLongUserDataIndex, hooks.user_data);
+    }
+    if (object != nullptr) {
+        if (hooks.object_handler != nullptr) {
+            return hooks.object_handler(
+                object, hwnd, message, wparam, lparam, hooks.user_data);
+        }
+        return 0;
+    }
+
+    if (hooks.def_window_proc != nullptr) {
+        return hooks.def_window_proc(hwnd, message, wparam, lparam, hooks.user_data);
+    }
+    return 0;
+}
+
+void remove_registered_graphics_listener(GraphicsRegisteredList& list,
+                                         void* listener,
+                                         const GraphicsCriticalSectionHooks& hooks) {
+    if (hooks.enter_lock != nullptr) {
+        hooks.enter_lock(list.lock_a84, hooks.user_data);
+    }
+
+    if (list.begin != nullptr && list.end != nullptr && list.end > list.begin) {
+        const std::size_t count = static_cast<std::size_t>(list.end - list.begin);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (list.begin[i] == listener) {
+                const std::size_t remaining = count - i - 1u;
+                if (remaining != 0u) {
+                    std::memmove(list.begin + i,
+                                 list.begin + i + 1u,
+                                 remaining * sizeof(void*));
+                }
+                --list.end;
+                break;
+            }
+        }
+    }
+
+    if (hooks.leave_lock != nullptr) {
+        hooks.leave_lock(list.lock_a84, hooks.user_data);
+    }
+}
+
+bool load_graphics_settings(GraphicsConfigState& state,
+                            GraphicsSaveDevice* save_device,
+                            GraphicsSaveDevice*& active_save_device,
+                            const GraphicsLoadHooks& hooks) {
+    if (hooks.get_async_key_state != nullptr) {
+        const std::uint16_t shift_state =
+            hooks.get_async_key_state(kVirtualKeyShift, hooks.user_data);
+        if ((shift_state & 0x8000u) != 0u) {
+            const std::uint16_t ctrl_state =
+                hooks.get_async_key_state(kVirtualKeyControl, hooks.user_data);
+            if ((ctrl_state & 0x8000u) != 0u) {
+                return false;
+            }
+        }
+    }
+
+    if (save_device == nullptr || save_device->vtable == nullptr) {
+        return false;
+    }
+
+    GraphicsSaveDevice* const previous =
+        switch_active_save_device(save_device, active_save_device);
+
+    const bool opened = (save_device->vtable->open != nullptr) &&
+                        save_device->vtable->open(save_device, kGraphicsConfigFilename, 1u);
+    if (!opened) {
+        restore_active_save_device(save_device, previous, active_save_device);
+        return false;
+    }
+
+    std::uint8_t record[kGraphicsConfigRecordBytes]{};
+    std::uint32_t bytes_read = 0u;
+    const bool read_ok =
+        (save_device->vtable->read != nullptr) &&
+        save_device->vtable->read(
+            save_device, 0u, record, kGraphicsConfigRecordBytes, &bytes_read);
+
+    if (!read_ok || bytes_read != kGraphicsConfigRecordBytes) {
+        if (save_device->vtable->close != nullptr) {
+            save_device->vtable->close(save_device);
+        }
+        if (save_device->vtable->remove != nullptr) {
+            save_device->vtable->remove(save_device, kGraphicsConfigFilename);
+        }
+        restore_active_save_device(save_device, previous, active_save_device);
+        return false;
+    }
+
+    if (save_device->vtable->close != nullptr) {
+        save_device->vtable->close(save_device);
+    }
+
+    const std::uint32_t width = read_le32(record + 0x00u);
+    const std::uint32_t height = read_le32(record + 0x04u);
+    if (width > kGraphicsConfigMaxDimension || height > kGraphicsConfigMaxDimension) {
+        if (save_device->vtable->remove != nullptr) {
+            save_device->vtable->remove(save_device, kGraphicsConfigFilename);
+        }
+        restore_active_save_device(save_device, previous, active_save_device);
+        return false;
+    }
+
+    if (hooks.set_viewport_size != nullptr) {
+        hooks.set_viewport_size(state, width, height, hooks.user_data);
+    }
+
+    const std::uint32_t flags = read_le32(record + 0x08u);
+    state.fullscreen_4bf = static_cast<std::uint8_t>(flags & 1u);
+    state.flag_4ba = static_cast<std::uint8_t>((flags >> 1u) & 1u);
+    state.field_9a4 = read_le32(record + 0x0cu);
+    state.flag_a5d = static_cast<std::uint8_t>((flags >> 2u) & 1u);
+    state.aux_field_260 = read_le32(record + 0x10u);
+
+    const std::uint32_t scale_bits = read_le32(record + 0x14u);
+    float scale = 0.0f;
+    std::memcpy(&scale, &scale_bits, sizeof(scale));
+    if (hooks.resize_resources != nullptr) {
+        hooks.resize_resources(scale, true, hooks.user_data);
+    }
+
+    for (std::size_t group = 0; group != 3; ++group) {
+        const std::uint32_t packed = read_le32(record + 0x18u + group * 4u);
+        state.channels_a2c[group * 4u + 0u] = packed & 0xffu;
+        state.channels_a2c[group * 4u + 1u] = (packed >> 8u) & 0xffu;
+        state.channels_a2c[group * 4u + 2u] = (packed >> 16u) & 0xffu;
+        state.channels_a2c[group * 4u + 3u] = (packed >> 24u) & 0xffu;
+    }
+
+    restore_active_save_device(save_device, previous, active_save_device);
+    return true;
+}
+
+bool save_graphics_settings(const GraphicsConfigState& state,
+                            GraphicsSaveDevice* save_device,
+                            GraphicsSaveDevice*& active_save_device) {
+    if (save_device == nullptr || save_device->vtable == nullptr) {
+        return false;
+    }
+
+    GraphicsSaveDevice* const previous =
+        switch_active_save_device(save_device, active_save_device);
+
+    const bool exists = (save_device->vtable->exists != nullptr) &&
+                        save_device->vtable->exists(save_device, kGraphicsConfigFilename);
+    if (!exists) {
+        const bool created =
+            (save_device->vtable->create != nullptr) &&
+            save_device->vtable->create(
+                save_device, kGraphicsConfigFilename, kGraphicsConfigRecordBytes);
+        if (!created) {
+            restore_active_save_device(save_device, previous, active_save_device);
+            return false;
+        }
+    }
+
+    const bool opened = (save_device->vtable->open != nullptr) &&
+                        save_device->vtable->open(save_device, kGraphicsConfigFilename, 2u);
+    if (!opened) {
+        restore_active_save_device(save_device, previous, active_save_device);
+        return false;
+    }
+
+    std::uint8_t record[kGraphicsConfigRecordBytes]{};
+    write_le32(record + 0x00u, state.backbuffer_width_1b8);
+    write_le32(record + 0x04u, state.backbuffer_height_1bc);
+
+    std::uint32_t flags = (state.windowed_1d8 == 0u) ? 1u : 0u;
+    if (state.flag_4ba != 0u) {
+        flags |= 2u;
+    }
+    if (state.flag_a5d != 0u) {
+        flags |= 4u;
+    }
+    write_le32(record + 0x08u, flags);
+    write_le32(record + 0x0cu, state.field_9a4);
+    write_le32(record + 0x10u, state.aux_field_260);
+
+    std::uint32_t scale_bits = 0u;
+    std::memcpy(&scale_bits, &state.resource_scale_40, sizeof(scale_bits));
+    write_le32(record + 0x14u, scale_bits);
+
+    write_le32(record + 0x18u, pack_four_channel_fields(state.channels_a2c + 0u));
+    write_le32(record + 0x1cu, pack_four_channel_fields(state.channels_a2c + 4u));
+    write_le32(record + 0x20u, pack_four_channel_fields(state.channels_a2c + 8u));
+
+    const bool written =
+        (save_device->vtable->write != nullptr) &&
+        save_device->vtable->write(
+            save_device, 0u, record, kGraphicsConfigRecordBytes);
+
+    if (save_device->vtable->close != nullptr) {
+        save_device->vtable->close(save_device);
+    }
+
+    restore_active_save_device(save_device, previous, active_save_device);
+    return written;
+}
+
+void apply_graphics_command_line_options(GraphicsCommandLineOptionsState& state,
+                                         const char* command_line) {
+    if (command_line == nullptr) {
+        return;
+    }
+
+    if (std::strstr(command_line, "-fullscreen") != nullptr) {
+        state.fullscreen_4bf = 1u;
+    }
+
+    const char* const windowpos = std::strstr(command_line, "-windowpos");
+    if (windowpos != nullptr) {
+        std::string tail(windowpos + 10);
+        if (!tail.empty()) {
+            tail.erase(0, 1);
+        }
+        const std::size_t comma = tail.find(',');
+        if (comma != std::string::npos) {
+            std::size_t space = tail.find(' ', comma + 1u);
+            if (space == std::string::npos) {
+                space = tail.size();
+            }
+            const std::string x_str = tail.substr(0, comma);
+            const std::string y_str = tail.substr(comma + 1u, space - comma - 1u);
+            state.window_pos_x_20c = static_cast<std::int32_t>(std::atoi(x_str.c_str()));
+            state.window_pos_y_210 = static_cast<std::int32_t>(std::atoi(y_str.c_str()));
+        }
+    }
+
+    if (std::strstr(command_line, "-window") != nullptr) {
+        state.fullscreen_4bf = 0u;
+    }
+}
+
+std::string format_graphics_error_code(std::int32_t error_code,
+                                       const GraphicsErrorFormatHooks& hooks) {
+    if (hooks.lookup_error_text == nullptr) {
+        return {};
+    }
+    const char* const text = hooks.lookup_error_text(error_code, hooks.user_data);
+    if (text == nullptr || text[0] == '\0') {
+        return {};
+    }
+    return std::string(text);
+}
+
+bool create_colour_targets(GraphicsRenderTargetsState& state,
+                           const GraphicsErrorFormatHooks& hooks) {
+    if (state.device_78 == nullptr || state.device_78->vtable == nullptr ||
+        state.device_78->vtable->create_texture == nullptr ||
+        state.device_78->vtable->create_depth_stencil_surface == nullptr) {
+        return false;
+    }
+
+    const std::uint32_t width = state.target_width_23c;
+    const std::uint32_t height = state.target_height_240;
+
+    for (std::size_t i = 0; i != 2; ++i) {
+        const std::int32_t tex_hr = state.device_78->vtable->create_texture(
+            state.device_78,
+            width,
+            height,
+            1u,
+            1u,
+            state.colour_format_1f8,
+            0u,
+            &state.colour_textures_420[i],
+            nullptr);
+        if (tex_hr < 0) {
+            state.error_54 =
+                std::string("Failed to create colour target texture. Error: ") +
+                format_graphics_error_code(tex_hr, hooks);
+            return false;
+        }
+
+        ComResource* const texture = state.colour_textures_420[i];
+        if (texture == nullptr || texture->vtable == nullptr ||
+            texture->vtable->get_surface_level == nullptr) {
+            return false;
+        }
+        const std::int32_t surf_hr = texture->vtable->get_surface_level(
+            texture, 0u, &state.colour_surfaces_428[i]);
+        if (surf_hr < 0) {
+            state.error_54 =
+                std::string("Failed to get colour target surface from texture. Error: ") +
+                format_graphics_error_code(surf_hr, hooks);
+            return false;
+        }
+    }
+
+    const std::int32_t depth_hr =
+        state.device_78->vtable->create_depth_stencil_surface(
+            state.device_78,
+            width,
+            height,
+            state.depth_format_1e0,
+            0u,
+            0u,
+            1u,
+            &state.depth_surface_430,
+            nullptr);
+    if (depth_hr < 0) {
+        state.error_54 =
+            std::string("Failed to create depth stencil surface. Error: ") +
+            format_graphics_error_code(depth_hr, hooks);
+        return false;
+    }
+
+    return true;
+}
+
+bool create_aux_target_b(GraphicsRenderTargetsState& state,
+                         const GraphicsErrorFormatHooks& hooks) {
+    if (state.aux_b_enabled_a5f == 0u) {
+        return true;
+    }
+
+    if (state.device_78 == nullptr || state.device_78->vtable == nullptr ||
+        state.device_78->vtable->create_texture == nullptr) {
+        return false;
+    }
+
+    const std::int32_t tex_hr = state.device_78->vtable->create_texture(
+        state.device_78,
+        state.target_width_23c,
+        state.target_height_240,
+        1u,
+        1u,
+        kFormatA8R8G8B8,
+        0u,
+        &state.aux_b_texture_444,
+        nullptr);
+    if (tex_hr < 0) {
+        state.error_54 =
+            std::string("Failed to create effect target texture. Error: ") +
+            format_graphics_error_code(tex_hr, hooks);
+        return false;
+    }
+
+    ComResource* const texture = state.aux_b_texture_444;
+    if (texture == nullptr || texture->vtable == nullptr ||
+        texture->vtable->get_surface_level == nullptr) {
+        return false;
+    }
+    const std::int32_t surf_hr = texture->vtable->get_surface_level(
+        texture, 0u, &state.aux_b_surface_448);
+    if (surf_hr < 0) {
+        state.error_54 =
+            std::string("Failed to get effect target surface from texture. Error: ") +
+            format_graphics_error_code(surf_hr, hooks);
+        return false;
+    }
+
+    return true;
+}
+
+bool restore_graphics_device(GraphicsDeviceRestoreState& state,
+                             const GraphicsDeviceRestoreHooks& hooks) {
+    if (state.device_flag_7c != 0u) {
+        return true;
+    }
+
+    if (hooks.lock_hooks.enter_lock != nullptr) {
+        hooks.lock_hooks.enter_lock(state.lock_a84, hooks.lock_hooks.user_data);
+    }
+
+    bool ok = false;
+    do {
+        if (state.manager_bfcd0c != nullptr &&
+            state.manager_bfcd0c->vtable != nullptr &&
+            state.manager_bfcd0c->vtable->restore != nullptr) {
+            if (!state.manager_bfcd0c->vtable->restore(state.manager_bfcd0c)) {
+                break;
+            }
+        }
+
+        bool listener_failed = false;
+        for (std::size_t idx = 0;; ++idx) {
+            if (state.registered_begin_a78 == nullptr ||
+                state.registered_end_a7c == nullptr ||
+                state.registered_end_a7c <= state.registered_begin_a78) {
+                break;
+            }
+            const std::size_t count = static_cast<std::size_t>(
+                state.registered_end_a7c - state.registered_begin_a78);
+            if (idx >= count) {
+                break;
+            }
+            GraphicsRestorable* const entry = state.registered_begin_a78[idx];
+            if (entry != nullptr && entry->vtable != nullptr &&
+                entry->vtable->restore != nullptr) {
+                if (!entry->vtable->restore(entry)) {
+                    listener_failed = true;
+                    break;
+                }
+            }
+        }
+        if (listener_failed) {
+            break;
+        }
+
+        if (hooks.create_queries != nullptr) {
+            hooks.create_queries(state, hooks.user_data);
+        } else if (state.query_state != nullptr) {
+            create_device_queries(*state.query_state, hooks.query_hooks);
+        }
+
+        if (hooks.create_colour_targets_hook != nullptr) {
+            if (!hooks.create_colour_targets_hook(state, hooks.user_data)) {
+                break;
+            }
+        } else if (state.render_targets != nullptr) {
+            if (!create_colour_targets(*state.render_targets, hooks.error_hooks)) {
+                break;
+            }
+        }
+
+        if (hooks.create_effect_target != nullptr &&
+            !hooks.create_effect_target(state, hooks.user_data)) {
+            break;
+        }
+
+        if (hooks.create_aux_target_a != nullptr &&
+            !hooks.create_aux_target_a(state, hooks.user_data)) {
+            break;
+        }
+
+        if (hooks.create_aux_target_b_hook != nullptr) {
+            if (!hooks.create_aux_target_b_hook(state, hooks.user_data)) {
+                break;
+            }
+        } else if (state.render_targets != nullptr) {
+            if (!create_aux_target_b(*state.render_targets, hooks.error_hooks)) {
+                break;
+            }
+        }
+
+        const std::uint8_t dynamic = static_cast<std::uint8_t>(state.flag_9e & 1u);
+        std::int32_t scratch_hr = 0;
+        if (hooks.allocate_scratch != nullptr) {
+            scratch_hr = hooks.allocate_scratch(state.scratch_214,
+                                                state.device_78,
+                                                dynamic,
+                                                kDeviceRestoreScratchVertexBytes,
+                                                kDeviceRestoreScratchIndexCount,
+                                                hooks.user_data);
+        } else {
+            scratch_hr = allocate_scratch_buffer(state.scratch_214,
+                                                 state.device_78,
+                                                 dynamic,
+                                                 kDeviceRestoreScratchVertexBytes,
+                                                 kDeviceRestoreScratchIndexCount);
+        }
+        if (scratch_hr < 0) {
+            break;
+        }
+
+        state.device_lost_a74 = 0u;
+
+        if (hooks.apply_defaults != nullptr) {
+            hooks.apply_defaults(state, hooks.user_data);
+        } else if (state.cached_state != nullptr) {
+            reset_device_defaults(*state.cached_state);
+        }
+
+        ok = true;
+    } while (false);
+
+    if (hooks.lock_hooks.leave_lock != nullptr) {
+        hooks.lock_hooks.leave_lock(state.lock_a84, hooks.lock_hooks.user_data);
+    }
+
+    return ok;
+}
+
+void update_device_sampler_bias(DeviceSamplerBiasState& state,
+                                std::uint32_t sampler,
+                                std::uint32_t unused_arg,
+                                std::uint32_t value_bits,
+                                const DeviceSamplerBiasHooks& hooks) {
+    (void)unused_arg;
+    if (state.enabled_9a8 == 0u || sampler >= DeviceSamplerBiasState::kSamplerCount) {
+        return;
+    }
+
+    // Exact uint32 -> binary64 (0xa071b0 bias) -> binary32 conversion.
+    const float target_float = static_cast<float>(static_cast<double>(value_bits));
+    float cached_float = 0.0f;
+    std::memcpy(&cached_float, &state.sampler_bias_bits_9ac[sampler], sizeof(cached_float));
+
+    // Matches ucomiss + lahf + test ah, 0x44 + jnp: skip only on ordered equality.
+    if (cached_float == target_float) {
+        return;
+    }
+
+    // Stores the raw 32-bit value bits (movss from [ebp+0x10]) and forwards to SetSamplerState.
+    state.sampler_bias_bits_9ac[sampler] = value_bits;
+    if (hooks.set_sampler_state != nullptr) {
+        hooks.set_sampler_state(state.device_78,
+                                sampler,
+                                kSamplerStateMipMapLodBias,
+                                value_bits,
+                                hooks.user_data);
+    }
 }
 
 } // namespace rr::recovered::render
