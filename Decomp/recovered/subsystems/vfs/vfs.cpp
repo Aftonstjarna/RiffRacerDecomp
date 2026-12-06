@@ -1,6 +1,7 @@
 #include "vfs.hpp"
 
 #include <cstring>
+#include <new>
 
 namespace rr::recovered::vfs {
 
@@ -39,6 +40,38 @@ std::uint32_t read_archive_u32(ArchiveReader* reader, const ArchiveReaderHooks& 
 
 std::uint64_t combine_archive_offset(std::uint32_t low, std::uint32_t high) {
     return (static_cast<std::uint64_t>(high) << 32u) | static_cast<std::uint64_t>(low);
+}
+
+char* narrow_text_data(InlineNarrowText& text) {
+    if (text.capacity < 16u) {
+        return reinterpret_cast<char*>(text.buffer);
+    }
+    char* ptr = nullptr;
+    std::memcpy(&ptr, text.buffer, sizeof(ptr));
+    return ptr;
+}
+
+std::int32_t signed_difference_32(std::uint32_t difference) {
+    return (difference <= 0x7fffffffu)
+               ? static_cast<std::int32_t>(difference)
+               : (-1 - static_cast<std::int32_t>(0xffffffffu - difference));
+}
+
+std::int32_t directory_record_count(const VfsDirectoryRecord* first,
+                                    const VfsDirectoryRecord* last) {
+    const std::uintptr_t diff =
+        reinterpret_cast<std::uintptr_t>(last) - reinterpret_cast<std::uintptr_t>(first);
+    const std::ptrdiff_t signed_diff = static_cast<std::ptrdiff_t>(diff);
+    return static_cast<std::int32_t>(
+        signed_diff / static_cast<std::ptrdiff_t>(sizeof(VfsDirectoryRecord)));
+}
+
+std::uint32_t directory_record_growth_from_capacity(std::uint32_t capacity,
+                                                    std::uint32_t requested) {
+    const std::uint32_t half = capacity >> 1u;
+    const std::uint32_t candidate =
+        (kDirectoryRecordMaxCapacity - half < capacity) ? 0u : (capacity + half);
+    return candidate < requested ? requested : candidate;
 }
 
 } // namespace
@@ -602,6 +635,402 @@ WordPair8* archive_member_copy_range_48a350(const WordPair8* first,
         out += 8u;
     }
     return reinterpret_cast<WordPair8*>(out);
+}
+
+// Original VA 0x43fd50, RVA 0x3fd50, source-606.
+void normalize_narrow_path_slashes(InlineNarrowText* path) {
+    if (path == nullptr) {
+        return;
+    }
+
+    char* cursor = narrow_text_data(*path);
+    while (cursor != narrow_text_data(*path) + path->length) {
+        if (*cursor == '\\') {
+            *cursor = '/';
+        }
+        ++cursor;
+    }
+}
+
+// Original VA 0x49c050, RVA 0x9c050, source-1627.
+std::uint32_t select_directory_record_growth_capacity(const VectorHeader32& header,
+                                                      std::uint32_t requested) {
+    const std::int32_t signed_diff = signed_difference_32(header.capacity_end - header.begin);
+    const std::uint32_t capacity = static_cast<std::uint32_t>(signed_diff / 28);
+    return directory_record_growth_from_capacity(capacity, requested);
+}
+
+std::uint32_t select_directory_record_growth_capacity(const VfsDirectoryRecordVector& vector,
+                                                      std::uint32_t requested) {
+    const std::uint32_t capacity =
+        static_cast<std::uint32_t>(directory_record_count(vector.begin, vector.capacity_end));
+    return directory_record_growth_from_capacity(capacity, requested);
+}
+
+// Original VA 0x562390, RVA 0x162390, source-2226.
+void swap_16_bytes_u16(std::uint16_t* first, std::uint16_t* second) {
+    if (first == second) {
+        return;
+    }
+
+    for (std::size_t i = 0u; i < 8u; ++i) {
+        const std::uint16_t saved_first = first[i];
+        const std::uint16_t saved_second = second[i];
+        first[i] = saved_second;
+        second[i] = saved_first;
+    }
+}
+
+void swap_16_bytes_u16(char16_t* first, char16_t* second) {
+    if (first == second) {
+        return;
+    }
+
+    for (std::size_t i = 0u; i < 8u; ++i) {
+        const char16_t saved_first = first[i];
+        const char16_t saved_second = second[i];
+        first[i] = saved_second;
+        second[i] = saved_first;
+    }
+}
+
+// Original VA 0x562310, RVA 0x162310, Decomp/native/wide_string_swap.S.
+void swap_wide_string_buffers(WideStringStorage* left,
+                              WideStringStorage* right,
+                              const WideStringSwapHooks& hooks) {
+    if (left == nullptr || right == nullptr) {
+        return;
+    }
+
+    if (left->capacity >= 8u) {
+        if (right->capacity >= 8u) {
+            char16_t* const saved = left->storage.heap_ptr;
+            left->storage.heap_ptr = right->storage.heap_ptr;
+            right->storage.heap_ptr = saved;
+            return;
+        }
+
+        char16_t* const saved_heap = left->storage.heap_ptr;
+        const std::uint32_t units = right->length + 1u;
+        const std::uint32_t byte_count = units * 2u;
+        if (units != 0u && byte_count != 0u && units <= 8u) {
+            std::memmove(left->storage.inline_chars,
+                         right->storage.inline_chars,
+                         static_cast<std::size_t>(byte_count));
+        }
+        right->storage.heap_ptr = saved_heap;
+        return;
+    }
+
+    if (right->capacity >= 8u) {
+        char16_t* const saved_heap = right->storage.heap_ptr;
+        const std::uint32_t units = left->length + 1u;
+        const std::uint32_t byte_count = units * 2u;
+        if (units != 0u && byte_count != 0u && units <= 8u) {
+            std::memmove(right->storage.inline_chars,
+                         left->storage.inline_chars,
+                         static_cast<std::size_t>(byte_count));
+        }
+        left->storage.heap_ptr = saved_heap;
+        return;
+    }
+
+    if (hooks.swap_inline_u16 != nullptr) {
+        if (left == right) {
+            std::uint16_t buf[8]{};
+            std::memcpy(buf, left->storage.inline_chars, sizeof(buf));
+            hooks.swap_inline_u16(buf, buf, hooks.user_data);
+            std::memcpy(left->storage.inline_chars, buf, sizeof(buf));
+        } else {
+            std::uint16_t lhs[8]{};
+            std::uint16_t rhs[8]{};
+            std::memcpy(lhs, left->storage.inline_chars, sizeof(lhs));
+            std::memcpy(rhs, right->storage.inline_chars, sizeof(rhs));
+            hooks.swap_inline_u16(lhs, rhs, hooks.user_data);
+            std::memcpy(left->storage.inline_chars, lhs, sizeof(lhs));
+            std::memcpy(right->storage.inline_chars, rhs, sizeof(rhs));
+        }
+    } else {
+        swap_16_bytes_u16(left->storage.inline_chars, right->storage.inline_chars);
+    }
+}
+
+// Original VA 0x5620e0, RVA 0x1620e0, Decomp/native/wide_entry_destroy_elements.S.
+void destroy_directory_records(VfsDirectoryRecord* first,
+                               VfsDirectoryRecord* last,
+                               const DirectoryRecordDestroyHooks& hooks) {
+    for (VfsDirectoryRecord* cur = first; cur != last; ++cur) {
+        if (cur->path.capacity >= 8u && hooks.deallocate != nullptr) {
+            hooks.deallocate(cur->path.storage.heap_ptr, hooks.user_data);
+        }
+        cur->path.capacity = 7u;
+        cur->path.length = 0u;
+        cur->path.storage.inline_chars[0] = u'\0';
+    }
+}
+
+// Original VA 0x562260, RVA 0x162260, Decomp/native/wide_entry_move_elements.S.
+VfsDirectoryRecord* move_directory_records(VfsDirectoryRecord* first,
+                                           VfsDirectoryRecord* last,
+                                           VfsDirectoryRecord* destination) {
+    std::uintptr_t dst_addr = reinterpret_cast<std::uintptr_t>(destination);
+    for (VfsDirectoryRecord* src = first; src != last; ++src) {
+        if (dst_addr != 0u) {
+            auto* const dst = reinterpret_cast<VfsDirectoryRecord*>(dst_addr);
+            dst->index = src->index;
+            wide_move_construct(&dst->path, &src->path);
+        }
+        dst_addr += sizeof(VfsDirectoryRecord);
+    }
+    return reinterpret_cast<VfsDirectoryRecord*>(dst_addr);
+}
+
+// Original VA 0x562120, RVA 0x162120, Decomp/native/wide_entry_destroy_elements.S.
+void rotate_directory_records(VfsDirectoryRecord* first,
+                              VfsDirectoryRecord* middle,
+                              VfsDirectoryRecord* last,
+                              const DirectoryRecordRotateHooks& hooks) {
+    const std::int32_t shift = directory_record_count(first, middle);
+    const std::int32_t count = directory_record_count(first, last);
+    std::int32_t cycles = count;
+    std::int32_t remainder = shift;
+    while (remainder != 0) {
+        const std::int32_t next_rem = cycles % remainder;
+        cycles = remainder;
+        remainder = next_rem;
+    }
+
+    if (cycles >= count || cycles <= 0) {
+        return;
+    }
+
+    for (std::int32_t cycle = cycles; cycle > 0; --cycle) {
+        VfsDirectoryRecord* const start = first + static_cast<std::ptrdiff_t>(cycle);
+        VfsDirectoryRecord* next = start + static_cast<std::ptrdiff_t>(shift);
+        if (next == last) {
+            next = first;
+        }
+        VfsDirectoryRecord* current = start;
+        do {
+            if (current != next) {
+                const std::uint32_t saved_index = current->index;
+                current->index = next->index;
+                next->index = saved_index;
+
+                if (&current->path != &next->path) {
+                    if (hooks.swap_wide_buffers != nullptr) {
+                        hooks.swap_wide_buffers(&current->path, &next->path, hooks.user_data);
+                    } else {
+                        swap_wide_string_buffers(&current->path, &next->path, hooks.swap_hooks);
+                    }
+                    const std::uint32_t saved_length = current->path.length;
+                    current->path.length = next->path.length;
+                    next->path.length = saved_length;
+
+                    const std::uint32_t saved_capacity = current->path.capacity;
+                    current->path.capacity = next->path.capacity;
+                    next->path.capacity = saved_capacity;
+                }
+            }
+            current = next;
+            const std::int32_t remaining = directory_record_count(next, last);
+            if (shift < remaining) {
+                next += static_cast<std::ptrdiff_t>(shift);
+            } else {
+                next = first + static_cast<std::ptrdiff_t>(shift - remaining);
+            }
+        } while (next != start);
+    }
+}
+
+// Original VA 0x561c80, RVA 0x161c80, source-1701.
+bool reallocate_directory_record_vector(VfsDirectoryRecordVector& vector,
+                                        std::uint32_t capacity,
+                                        const DirectoryRecordVectorHooks& hooks) {
+    VfsDirectoryRecord* replacement = nullptr;
+    if (capacity != 0u) {
+        if (capacity > kDirectoryRecordMaxCapacity) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        const std::size_t bytes =
+            static_cast<std::size_t>(capacity) * sizeof(VfsDirectoryRecord);
+        replacement = hooks.allocate != nullptr
+                          ? static_cast<VfsDirectoryRecord*>(hooks.allocate(bytes, hooks.user_data))
+                          : static_cast<VfsDirectoryRecord*>(::operator new(bytes, std::nothrow));
+        if (replacement == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+    }
+
+    if (hooks.move_records_override != nullptr) {
+        (void)hooks.move_records_override(vector.begin, vector.end, replacement, hooks.user_data);
+    } else {
+        (void)move_directory_records(vector.begin, vector.end, replacement);
+    }
+
+    // Reload header after move helper, as in original 0x561c80.
+    VfsDirectoryRecord* const old_begin = vector.begin;
+    VfsDirectoryRecord* const old_end = vector.end;
+    const std::int32_t old_count = directory_record_count(old_begin, old_end);
+
+    if (old_begin != nullptr) {
+        if (hooks.destroy_records_override != nullptr) {
+            hooks.destroy_records_override(old_begin, old_end, hooks.user_data);
+        } else {
+            destroy_directory_records(old_begin, old_end, hooks.element_destroy_hooks);
+        }
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(old_begin, hooks.user_data);
+        } else {
+            ::operator delete(old_begin);
+        }
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(replacement);
+    vector.begin = replacement;
+    vector.capacity_end = reinterpret_cast<VfsDirectoryRecord*>(
+        base + static_cast<std::uintptr_t>(capacity) * sizeof(VfsDirectoryRecord));
+    vector.end = reinterpret_cast<VfsDirectoryRecord*>(
+        base + static_cast<std::uintptr_t>(static_cast<std::ptrdiff_t>(old_count)) *
+                   sizeof(VfsDirectoryRecord));
+    return true;
+}
+
+// Original VA 0x561b80, RVA 0x161b80, source-1686.
+bool ensure_directory_record_vector_spare(VfsDirectoryRecordVector& vector,
+                                          const void* unused_slot,
+                                          const DirectoryRecordVectorHooks& hooks) {
+    (void)unused_slot;
+    const std::int32_t spare = directory_record_count(vector.end, vector.capacity_end);
+    if (static_cast<std::uint32_t>(spare) >= 1u) {
+        return true;
+    }
+
+    const std::uint32_t size =
+        static_cast<std::uint32_t>(directory_record_count(vector.begin, vector.end));
+    if (static_cast<std::uint32_t>(kDirectoryRecordMaxCapacity - size) < 1u) {
+        if (hooks.on_length_error != nullptr) {
+            hooks.on_length_error(kDirectoryRecordVectorTooLongMessage, hooks.user_data);
+        }
+        return false;
+    }
+
+    const std::uint32_t required = static_cast<std::uint32_t>(size + 1u);
+    const std::uint32_t new_capacity =
+        hooks.growth_policy_override != nullptr
+            ? hooks.growth_policy_override(vector, required, hooks.user_data)
+            : select_directory_record_growth_capacity(vector, required);
+    if (hooks.reallocate_override != nullptr) {
+        return hooks.reallocate_override(vector, new_capacity, hooks.user_data);
+    }
+    return reallocate_directory_record_vector(vector, new_capacity, hooks);
+}
+
+// Original VA 0x5614e0, RVA 0x1614e0, source-1664.
+bool append_directory_record(VfsDirectoryRecordVector& vector,
+                             VfsDirectoryRecord& value,
+                             const DirectoryRecordVectorHooks& hooks) {
+    const std::uintptr_t arg_addr = reinterpret_cast<std::uintptr_t>(&value);
+    const std::uintptr_t old_begin_addr = reinterpret_cast<std::uintptr_t>(vector.begin);
+    const std::uintptr_t old_end_addr = reinterpret_cast<std::uintptr_t>(vector.end);
+    const bool is_alias = (arg_addr < old_end_addr) && (arg_addr >= old_begin_addr);
+
+    std::ptrdiff_t alias_index = 0;
+    if (is_alias) {
+        alias_index = static_cast<std::ptrdiff_t>(arg_addr - old_begin_addr) /
+                      static_cast<std::ptrdiff_t>(sizeof(VfsDirectoryRecord));
+    }
+
+    if (vector.end == vector.capacity_end) {
+        const bool ok = hooks.ensure_spare_override != nullptr
+                            ? hooks.ensure_spare_override(vector, vector.end, hooks.user_data)
+                            : ensure_directory_record_vector_spare(vector, vector.end, hooks);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    // Reload begin and end after possible reallocation.
+    VfsDirectoryRecord* const current_begin = vector.begin;
+    VfsDirectoryRecord* const current_end = vector.end;
+    if (current_end != nullptr) {
+        VfsDirectoryRecord* const source = is_alias ? (current_begin + alias_index) : &value;
+        current_end->index = source->index;
+        if (hooks.wide_move_override != nullptr) {
+            hooks.wide_move_override(&current_end->path, &source->path, hooks.user_data);
+        } else {
+            wide_move_construct(&current_end->path, &source->path);
+        }
+    }
+
+    // Read-modify-write end after helper call; integer arithmetic avoids null-pointer UB.
+    vector.end = reinterpret_cast<VfsDirectoryRecord*>(
+        reinterpret_cast<std::uintptr_t>(vector.end) + sizeof(VfsDirectoryRecord));
+    return true;
+}
+
+// Original VA 0x561ff0, RVA 0x161ff0, Decomp/native/vfs_directory_record_insert.S.
+VfsDirectoryRecord** insert_directory_record(VfsDirectoryRecordVector& vector,
+                                             VfsDirectoryRecord** result,
+                                             const VfsDirectoryRecord* where,
+                                             VfsDirectoryRecord& value,
+                                             const DirectoryRecordVectorHooks& hooks) {
+    const std::ptrdiff_t offset =
+        static_cast<std::ptrdiff_t>(directory_record_count(vector.begin, where));
+
+    if (vector.end == vector.capacity_end) {
+        const bool ok = hooks.ensure_spare_override != nullptr
+                            ? hooks.ensure_spare_override(vector, &vector, hooks.user_data)
+                            : ensure_directory_record_vector_spare(vector, &vector, hooks);
+        if (!ok) {
+            if (result != nullptr) {
+                *result = nullptr;
+            }
+            return nullptr;
+        }
+    }
+
+    VfsDirectoryRecord* const current_end = vector.end;
+    if (current_end != nullptr) {
+        current_end->index = value.index;
+        if (hooks.wide_move_override != nullptr) {
+            hooks.wide_move_override(&current_end->path, &value.path, hooks.user_data);
+        } else {
+            wide_move_construct(&current_end->path, &value.path);
+        }
+    }
+
+    vector.end = reinterpret_cast<VfsDirectoryRecord*>(
+        reinterpret_cast<std::uintptr_t>(vector.end) + sizeof(VfsDirectoryRecord));
+
+    const std::uintptr_t begin_addr = reinterpret_cast<std::uintptr_t>(vector.begin);
+    const std::uintptr_t new_end_addr = reinterpret_cast<std::uintptr_t>(vector.end);
+    auto* const insert_pos = reinterpret_cast<VfsDirectoryRecord*>(
+        begin_addr + static_cast<std::uintptr_t>(offset) * sizeof(VfsDirectoryRecord));
+    auto* const old_end = reinterpret_cast<VfsDirectoryRecord*>(
+        new_end_addr - sizeof(VfsDirectoryRecord));
+
+    if (insert_pos != old_end && old_end != vector.end) {
+        if (hooks.rotate_override != nullptr) {
+            hooks.rotate_override(insert_pos, old_end, vector.end, hooks.user_data);
+        } else {
+            rotate_directory_records(insert_pos, old_end, vector.end, hooks.rotate_hooks);
+        }
+    }
+
+    auto* const final_pos = reinterpret_cast<VfsDirectoryRecord*>(
+        reinterpret_cast<std::uintptr_t>(vector.begin) +
+        static_cast<std::uintptr_t>(offset) * sizeof(VfsDirectoryRecord));
+    if (result != nullptr) {
+        *result = final_pos;
+    }
+    return result;
 }
 
 } // namespace rr::recovered::vfs

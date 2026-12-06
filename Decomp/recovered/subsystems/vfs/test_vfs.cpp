@@ -1341,6 +1341,491 @@ void test_archive_member_copy_range_48a350() {
            reinterpret_cast<WordPair8*>(static_cast<std::uintptr_t>(8u)));
 }
 
+WideStringStorage make_inline_wide(const char16_t* text) {
+    WideStringStorage s{};
+    std::uint32_t len = 0u;
+    while (text[len] != u'\0' && len < 7u) {
+        s.storage.inline_chars[len] = text[len];
+        ++len;
+    }
+    s.storage.inline_chars[len] = u'\0';
+    s.length = len;
+    s.capacity = 7u;
+    return s;
+}
+
+WideStringStorage make_heap_wide(char16_t* buf, std::uint32_t len, std::uint32_t cap) {
+    WideStringStorage s{};
+    s.storage.heap_ptr = buf;
+    s.length = len;
+    s.capacity = cap;
+    return s;
+}
+
+std::u16string read_wide(const WideStringStorage& s) {
+    const char16_t* ptr = (s.capacity >= 8u) ? s.storage.heap_ptr : s.storage.inline_chars;
+    return std::u16string(ptr, ptr + s.length);
+}
+
+void test_normalize_narrow_path_slashes() {
+    // 1. Null guard.
+    normalize_narrow_path_slashes(nullptr);
+
+    // 2. Inline narrow string: converts '\\' to '/' up to length (including past embedded NUL),
+    // leaving tail bytes untouched.
+    rr::recovered::InlineNarrowText inline_path{};
+    const char raw_inline[16] = {'a', '\\', 'b', '\0', '\\', 'c', '\\', 'd', '\\', 'x', 0, 0, 0, 0, 0, 0};
+    std::memcpy(inline_path.buffer, raw_inline, sizeof(raw_inline));
+    inline_path.length = 7u;
+    inline_path.capacity = 15u;
+    normalize_narrow_path_slashes(&inline_path);
+    assert(inline_path.buffer[0] == 'a');
+    assert(inline_path.buffer[1] == '/');
+    assert(inline_path.buffer[2] == 'b');
+    assert(inline_path.buffer[3] == '\0');
+    assert(inline_path.buffer[4] == '/');
+    assert(inline_path.buffer[5] == 'c');
+    assert(inline_path.buffer[6] == '/');
+    assert(inline_path.buffer[7] == 'd');
+    assert(inline_path.buffer[8] == '\\'); // beyond length: untouched
+    assert(inline_path.length == 7u && inline_path.capacity == 15u);
+
+    // 3. Heap narrow string (capacity >= 16).
+    char heap_buf[32] = "tracks\\rock\\solo\\main.dat\\tail";
+    char* heap_ptr = heap_buf;
+    rr::recovered::InlineNarrowText heap_path{};
+    std::memcpy(heap_path.buffer, &heap_ptr, sizeof(heap_ptr));
+    heap_path.length = 25u;
+    heap_path.capacity = 31u;
+    normalize_narrow_path_slashes(&heap_path);
+    assert(std::memcmp(heap_buf, "tracks/rock/solo/main.dat\\tail", 30u) == 0);
+    assert(heap_path.length == 25u && heap_path.capacity == 31u);
+
+    // 4. Zero-length heap string with null pointer does not dereference.
+    rr::recovered::InlineNarrowText empty_heap{};
+    char* null_ptr = nullptr;
+    std::memcpy(empty_heap.buffer, &null_ptr, sizeof(null_ptr));
+    empty_heap.length = 0u;
+    empty_heap.capacity = 16u;
+    normalize_narrow_path_slashes(&empty_heap);
+}
+
+void test_select_directory_record_growth_capacity() {
+    // 1. 32-bit header arithmetic (source-1627).
+    rr::recovered::VectorHeader32 h{};
+    assert(select_directory_record_growth_capacity(h, 1u) == 1u);
+
+    h.begin = 0x1000u;
+    h.capacity_end = 0x1000u + 4u * 28u;
+    assert(select_directory_record_growth_capacity(h, 5u) == 6u);  // 4 + 2 = 6
+    assert(select_directory_record_growth_capacity(h, 10u) == 10u); // requested > 6
+
+    // Odd capacity truncates half down: 5 + 2 = 7.
+    h.capacity_end = 0x1000u + 5u * 28u;
+    assert(select_directory_record_growth_capacity(h, 6u) == 7u);
+
+    // Wrapped negative 32-bit byte difference: signed_diff = -28 => capacity = -1 (0xffffffffu),
+    // half = 0x7fffffffu, overflow guard fires => candidate = 0 => returns requested.
+    h.begin = 0x2000u;
+    h.capacity_end = 0x2000u - 28u;
+    assert(select_directory_record_growth_capacity(h, 3u) == 3u);
+
+    // Max positive signed 32-bit diff: 0x7fffffff / 28 = 76695844 (0x04924924).
+    // 0x04924924 + 0x02492492 = 0x06db6db6 <= 0x09249249 -> no overflow.
+    h.begin = 0u;
+    h.capacity_end = 0x7fffffffu;
+    assert(select_directory_record_growth_capacity(h, 1u) == 0x06db6db6u);
+
+    // 2. Portable VfsDirectoryRecordVector overload.
+    VfsDirectoryRecord storage[6]{};
+    VfsDirectoryRecordVector vec{};
+    assert(select_directory_record_growth_capacity(vec, 1u) == 1u);
+    vec.begin = storage;
+    vec.end = storage + 4;
+    vec.capacity_end = storage + 4;
+    assert(select_directory_record_growth_capacity(vec, 5u) == 6u);
+    assert(select_directory_record_growth_capacity(vec, 9u) == 9u);
+}
+
+struct WideSwapEnv {
+    int inline_swap_calls = 0;
+    bool saw_equal_ptrs = false;
+};
+
+void recording_swap_inline_u16(std::uint16_t* first,
+                               std::uint16_t* second,
+                               void* user_data) {
+    auto* env = static_cast<WideSwapEnv*>(user_data);
+    ++env->inline_swap_calls;
+    env->saw_equal_ptrs = (first == second);
+    swap_16_bytes_u16(first, second);
+}
+
+void test_swap_16_bytes_u16_and_wide_string_buffers() {
+    // 1. Equal pointer early return (does not dereference).
+    auto* bogus = reinterpret_cast<std::uint16_t*>(static_cast<std::uintptr_t>(0x1000u));
+    swap_16_bytes_u16(bogus, bogus);
+
+    // 2. Disjoint 16-byte word swap.
+    std::uint16_t a[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    std::uint16_t b[8] = {101, 102, 103, 104, 105, 106, 107, 108};
+    swap_16_bytes_u16(a, b);
+    for (std::size_t i = 0; i < 8u; ++i) {
+        assert(a[i] == static_cast<std::uint16_t>(101u + i));
+        assert(b[i] == static_cast<std::uint16_t>(1u + i));
+    }
+
+    // 3. Partially overlapping ascending word swap (second == first + 1).
+    std::uint16_t ov[9] = {10, 20, 30, 40, 50, 60, 70, 80, 90};
+    swap_16_bytes_u16(ov, ov + 1);
+    const std::uint16_t expected_ov[9] = {20, 30, 40, 50, 60, 70, 80, 90, 10};
+    assert(std::memcmp(ov, expected_ov, sizeof(ov)) == 0);
+
+    // 4. swap_wide_string_buffers null guards and all 4 inline/heap modes.
+    WideStringStorage s1 = make_inline_wide(u"abc");
+    swap_wide_string_buffers(nullptr, &s1);
+    swap_wide_string_buffers(&s1, nullptr);
+
+    // 4a. heap / heap: swaps pointers only; leaves length and capacity unchanged.
+    char16_t hbuf1[16] = u"heap_string_one";
+    char16_t hbuf2[16] = u"heap_string_two";
+    WideStringStorage hw1 = make_heap_wide(hbuf1, 15u, 16u);
+    WideStringStorage hw2 = make_heap_wide(hbuf2, 14u, 20u);
+    swap_wide_string_buffers(&hw1, &hw2);
+    assert(hw1.storage.heap_ptr == hbuf2);
+    assert(hw2.storage.heap_ptr == hbuf1);
+    assert(hw1.length == 15u && hw1.capacity == 16u);
+    assert(hw2.length == 14u && hw2.capacity == 20u);
+
+    // 4b. heap / inline.
+    WideStringStorage left_h = make_heap_wide(hbuf1, 15u, 16u);
+    WideStringStorage right_i = make_inline_wide(u"dir1");
+    swap_wide_string_buffers(&left_h, &right_i);
+    assert(right_i.storage.heap_ptr == hbuf1);
+    assert(std::memcmp(left_h.storage.inline_chars, u"dir1", 5u * sizeof(char16_t)) == 0);
+    assert(left_h.capacity == 16u && right_i.capacity == 7u); // metadata untouched
+
+    // 4c. inline / heap.
+    WideStringStorage left_i = make_inline_wide(u"short");
+    WideStringStorage right_h = make_heap_wide(hbuf2, 15u, 16u);
+    swap_wide_string_buffers(&left_i, &right_h);
+    assert(left_i.storage.heap_ptr == hbuf2);
+    assert(std::memcmp(right_h.storage.inline_chars, u"short", 6u * sizeof(char16_t)) == 0);
+
+    // 4d. inline / inline with hook + self-swap.
+    WideSwapEnv env{};
+    WideStringSwapHooks hooks{&recording_swap_inline_u16, &env};
+    WideStringStorage in1 = make_inline_wide(u"left");
+    WideStringStorage in2 = make_inline_wide(u"right");
+    swap_wide_string_buffers(&in1, &in2, hooks);
+    assert(env.inline_swap_calls == 1 && !env.saw_equal_ptrs);
+    assert(std::memcmp(in1.storage.inline_chars, u"right", 6u * sizeof(char16_t)) == 0);
+    assert(std::memcmp(in2.storage.inline_chars, u"left", 5u * sizeof(char16_t)) == 0);
+
+    swap_wide_string_buffers(&in1, &in1, hooks);
+    assert(env.inline_swap_calls == 2 && env.saw_equal_ptrs);
+}
+
+struct DirVecEnv {
+    std::vector<void*> freed_strings;
+    std::vector<void*> allocated_blocks;
+    std::vector<void*> freed_blocks;
+    int bad_alloc_calls = 0;
+    int length_error_calls = 0;
+    std::string last_length_message;
+    bool fail_next_alloc = false;
+    int swap_calls = 0;
+    int move_override_calls = 0;
+    int destroy_override_calls = 0;
+    int growth_override_calls = 0;
+    int reallocate_override_calls = 0;
+    int ensure_spare_override_calls = 0;
+    int rotate_override_calls = 0;
+    bool zero_end_on_ensure_spare = false;
+};
+
+void record_free_string(void* block, void* user_data) {
+    auto* env = static_cast<DirVecEnv*>(user_data);
+    env->freed_strings.push_back(block);
+}
+
+void* record_alloc_block(std::size_t bytes, void* user_data) {
+    auto* env = static_cast<DirVecEnv*>(user_data);
+    if (env->fail_next_alloc) {
+        env->fail_next_alloc = false;
+        return nullptr;
+    }
+    void* ptr = ::operator new(bytes, std::nothrow);
+    env->allocated_blocks.push_back(ptr);
+    return ptr;
+}
+
+void record_free_block(void* block, void* user_data) {
+    auto* env = static_cast<DirVecEnv*>(user_data);
+    env->freed_blocks.push_back(block);
+    ::operator delete(block);
+}
+
+void record_bad_alloc(void* user_data) {
+    auto* env = static_cast<DirVecEnv*>(user_data);
+    ++env->bad_alloc_calls;
+}
+
+void record_length_error(const char* message, void* user_data) {
+    auto* env = static_cast<DirVecEnv*>(user_data);
+    ++env->length_error_calls;
+    env->last_length_message = message != nullptr ? message : "";
+}
+
+void record_swap_wide_buffers(WideStringStorage* left,
+                              WideStringStorage* right,
+                              void* user_data) {
+    auto* env = static_cast<DirVecEnv*>(user_data);
+    ++env->swap_calls;
+    swap_wide_string_buffers(left, right);
+}
+
+bool zero_end_ensure_spare(VfsDirectoryRecordVector& vec,
+                           const void*,
+                           void* user_data) {
+    auto* env = static_cast<DirVecEnv*>(user_data);
+    ++env->ensure_spare_override_calls;
+    if (env->zero_end_on_ensure_spare) {
+        vec.end = nullptr;
+    }
+    return true;
+}
+
+void test_destroy_and_move_directory_records() {
+    // 1. destroy_directory_records releases only heap paths (>= 8) and preserves index.
+    DirVecEnv env{};
+    DirectoryRecordDestroyHooks dhooks{&record_free_string, &env};
+    destroy_directory_records(nullptr, nullptr, dhooks);
+
+    char16_t heap_a[16] = u"music/alpha.mp3";
+    char16_t heap_b[16] = u"music/gamma.mp3";
+    VfsDirectoryRecord recs[3]{};
+    recs[0].index = 10u;
+    recs[0].path = make_heap_wide(heap_a, 15u, 15u);
+    recs[1].index = 20u;
+    recs[1].path = make_inline_wide(u"beta");
+    recs[2].index = 30u;
+    recs[2].path = make_heap_wide(heap_b, 15u, 8u);
+
+    destroy_directory_records(recs, recs + 3, dhooks);
+    assert(env.freed_strings.size() == 2u);
+    assert(env.freed_strings[0] == heap_a);
+    assert(env.freed_strings[1] == heap_b);
+    for (int i = 0; i < 3; ++i) {
+        assert(recs[i].index == static_cast<std::uint32_t>((i + 1) * 10));
+        assert(recs[i].path.capacity == 7u);
+        assert(recs[i].path.length == 0u);
+        assert(recs[i].path.storage.inline_chars[0] == u'\0');
+    }
+
+    // 2. move_directory_records: empty, normal inline+heap, and null destination advance.
+    VfsDirectoryRecord src[2]{};
+    VfsDirectoryRecord dst[2]{};
+    src[0].index = 101u;
+    src[0].path = make_inline_wide(u"inline");
+    src[1].index = 202u;
+    src[1].path = make_heap_wide(heap_a, 15u, 16u);
+
+    assert(move_directory_records(src, src, dst) == dst);
+    VfsDirectoryRecord* out = move_directory_records(src, src + 2, dst);
+    assert(out == dst + 2);
+    assert(dst[0].index == 101u && read_wide(dst[0].path) == u"inline");
+    assert(dst[1].index == 202u && dst[1].path.storage.heap_ptr == heap_a &&
+           dst[1].path.capacity == 16u && dst[1].path.length == 15u);
+    assert(src[0].path.length == 0u && src[0].path.capacity == 7u);
+    assert(src[1].path.length == 0u && src[1].path.capacity == 7u &&
+           src[1].path.storage.inline_chars[0] == u'\0');
+
+    // Null destination skips writing element 0 and advances by 1 record stride.
+    VfsDirectoryRecord single{};
+    single.index = 9u;
+    single.path = make_inline_wide(u"stay");
+    assert(move_directory_records(&single, &single + 1, nullptr) ==
+           reinterpret_cast<VfsDirectoryRecord*>(sizeof(VfsDirectoryRecord)));
+    assert(read_wide(single.path) == u"stay");
+}
+
+void test_rotate_directory_records() {
+    char16_t h0[16] = u"heap_zero_path!";
+    char16_t h2[16] = u"heap_two_paths!";
+    char16_t h4[16] = u"heap_four_path!";
+
+    // 1. Single-cycle rotation (count = 5, shift = 2, gcd = 1).
+    VfsDirectoryRecord r5[5]{};
+    r5[0] = {0u, make_heap_wide(h0, 15u, 16u)};
+    r5[1] = {1u, make_inline_wide(u"one")};
+    r5[2] = {2u, make_heap_wide(h2, 15u, 16u)};
+    r5[3] = {3u, make_inline_wide(u"three")};
+    r5[4] = {4u, make_heap_wide(h4, 15u, 16u)};
+
+    DirVecEnv env{};
+    DirectoryRecordRotateHooks rhooks{&record_swap_wide_buffers, {}, &env};
+    rotate_directory_records(r5, r5 + 2, r5 + 5, rhooks);
+    assert(env.swap_calls == 4);
+    const std::uint32_t expected5[5] = {2u, 3u, 4u, 0u, 1u};
+    const char16_t* expected5_text[5] = {
+        u"heap_two_paths!", u"three", u"heap_four_path!", u"heap_zero_path!", u"one"};
+    for (int i = 0; i < 5; ++i) {
+        assert(r5[i].index == expected5[i]);
+        assert(read_wide(r5[i].path) == expected5_text[i]);
+    }
+    assert(r5[0].path.storage.heap_ptr == h2);
+    assert(r5[2].path.storage.heap_ptr == h4);
+    assert(r5[3].path.storage.heap_ptr == h0);
+
+    // 2. Multi-cycle rotation (count = 6, shift = 4, gcd = 2).
+    VfsDirectoryRecord r6[6]{};
+    r6[0] = {10u, make_inline_wide(u"a")};
+    r6[1] = {11u, make_heap_wide(h0, 15u, 16u)};
+    r6[2] = {12u, make_inline_wide(u"c")};
+    r6[3] = {13u, make_heap_wide(h2, 15u, 16u)};
+    r6[4] = {14u, make_inline_wide(u"e")};
+    r6[5] = {15u, make_heap_wide(h4, 15u, 16u)};
+
+    rotate_directory_records(r6, r6 + 4, r6 + 6);
+    const std::uint32_t expected6[6] = {14u, 15u, 10u, 11u, 12u, 13u};
+    for (int i = 0; i < 6; ++i) {
+        assert(r6[i].index == expected6[i]);
+    }
+    assert(read_wide(r6[0].path) == u"e");
+    assert(r6[1].path.storage.heap_ptr == h4);
+    assert(read_wide(r6[2].path) == u"a");
+    assert(r6[3].path.storage.heap_ptr == h0);
+    assert(read_wide(r6[4].path) == u"c");
+    assert(r6[5].path.storage.heap_ptr == h2);
+
+    // 3. No-op rotations (first == middle or middle == last).
+    rotate_directory_records(r6, r6, r6 + 6);
+    rotate_directory_records(r6, r6 + 6, r6 + 6);
+    assert(r6[0].index == 14u && r6[5].index == 13u);
+}
+
+void test_directory_record_vector_lifecycle() {
+    DirVecEnv env{};
+    DirectoryRecordVectorHooks hooks{};
+    hooks.allocate = &record_alloc_block;
+    hooks.deallocate = &record_free_block;
+    hooks.on_bad_alloc = &record_bad_alloc;
+    hooks.on_length_error = &record_length_error;
+    hooks.element_destroy_hooks = {&record_free_string, &env};
+    hooks.user_data = &env;
+
+    VfsDirectoryRecordVector vec{};
+
+    // 1. Reallocate overflow and allocator failure invoke on_bad_alloc.
+    assert(!reallocate_directory_record_vector(vec, kDirectoryRecordMaxCapacity + 1u, hooks));
+    assert(env.bad_alloc_calls == 1);
+    env.fail_next_alloc = true;
+    assert(!reallocate_directory_record_vector(vec, 2u, hooks));
+    assert(env.bad_alloc_calls == 2);
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+
+    // 2. Append from empty -> grows 0 -> 1 -> 2 -> 3 -> 4, mixing inline and heap paths.
+    char16_t heap0[16] = u"songs/track0.og";
+    char16_t heap2[16] = u"songs/track2.og";
+    VfsDirectoryRecord e0{0u, make_heap_wide(heap0, 15u, 16u)};
+    VfsDirectoryRecord e1{1u, make_inline_wide(u"short1")};
+    VfsDirectoryRecord e2{2u, make_heap_wide(heap2, 15u, 16u)};
+
+    assert(append_directory_record(vec, e0, hooks));
+    assert(vec.end - vec.begin == 1 && vec.capacity_end - vec.begin == 1);
+    assert(e0.path.capacity == 7u && e0.path.length == 0u); // consumed
+
+    assert(append_directory_record(vec, e1, hooks));
+    assert(vec.end - vec.begin == 2 && vec.capacity_end - vec.begin == 2);
+
+    assert(append_directory_record(vec, e2, hooks));
+    assert(vec.end - vec.begin == 3 && vec.capacity_end - vec.begin == 3);
+
+    // 3. Self-aliased append across reallocation (vec is full at 3/3 -> grows to 4).
+    assert(append_directory_record(vec, vec.begin[1], hooks));
+    assert(vec.end - vec.begin == 4 && vec.capacity_end - vec.begin == 4);
+    assert(vec.begin[0].index == 0u && vec.begin[0].path.storage.heap_ptr == heap0);
+    assert(vec.begin[1].index == 1u && vec.begin[1].path.length == 0u); // moved out into slot 3
+    assert(vec.begin[2].index == 2u && vec.begin[2].path.storage.heap_ptr == heap2);
+    assert(vec.begin[3].index == 1u && read_wide(vec.begin[3].path) == u"short1");
+
+    // 4. ensure_directory_record_vector_spare is a no-op when spare >= 1.
+    const std::size_t allocs_before = env.allocated_blocks.size();
+    assert(reallocate_directory_record_vector(vec, 6u, hooks));
+    assert(env.allocated_blocks.size() == allocs_before + 1u);
+    assert(ensure_directory_record_vector_spare(vec, nullptr, hooks));
+    assert(env.allocated_blocks.size() == allocs_before + 1u);
+
+    // 5. insert_directory_record at beginning, middle, and end (triggering growth on 7th element).
+    char16_t heap_ins[16] = u"inserted_at_beg";
+    VfsDirectoryRecord ins_beg{99u, make_heap_wide(heap_ins, 15u, 16u)};
+    VfsDirectoryRecord* inserted = nullptr;
+    assert(insert_directory_record(vec, &inserted, vec.begin, ins_beg, hooks) == &inserted);
+    assert(inserted == vec.begin);
+    assert(vec.end - vec.begin == 5);
+    assert(vec.begin[0].index == 99u && vec.begin[0].path.storage.heap_ptr == heap_ins);
+    assert(vec.begin[1].index == 0u && vec.begin[1].path.storage.heap_ptr == heap0);
+    assert(vec.begin[4].index == 1u && read_wide(vec.begin[4].path) == u"short1");
+
+    VfsDirectoryRecord ins_mid{55u, make_inline_wide(u"mid")};
+    assert(insert_directory_record(vec, &inserted, vec.begin + 2, ins_mid, hooks) == &inserted);
+    assert(inserted == vec.begin + 2);
+    assert(vec.end - vec.begin == 6 && vec.capacity_end - vec.begin == 6);
+    assert(vec.begin[2].index == 55u && read_wide(vec.begin[2].path) == u"mid");
+
+    // 7th element triggers growth (6 -> 9) and inserts at end (no rotation needed).
+    VfsDirectoryRecord ins_end{77u, make_inline_wide(u"tail")};
+    assert(insert_directory_record(vec, &inserted, vec.end, ins_end, hooks) == &inserted);
+    assert(inserted == vec.begin + 6);
+    assert(vec.end - vec.begin == 7 && vec.capacity_end - vec.begin == 9);
+    assert(vec.begin[6].index == 77u && read_wide(vec.begin[6].path) == u"tail");
+
+    // Verify full final ordering: [99, 0, 55, 1(empty), 2, 1("short1"), 77("tail")].
+    const std::uint32_t expected_idx[7] = {99u, 0u, 55u, 1u, 2u, 1u, 77u};
+    for (int i = 0; i < 7; ++i) {
+        assert(vec.begin[i].index == expected_idx[i]);
+    }
+
+    // 6. Clean up heap storage via destroy_directory_records + zero-capacity reallocate.
+    destroy_directory_records(vec.begin, vec.end, hooks.element_destroy_hooks);
+    assert(env.freed_strings.size() == 3u);
+    assert(env.freed_strings[0] == heap_ins);
+    assert(env.freed_strings[1] == heap0);
+    assert(env.freed_strings[2] == heap2);
+    vec.end = vec.begin;
+    assert(reallocate_directory_record_vector(vec, 0u, hooks));
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+    assert(env.allocated_blocks.size() == env.freed_blocks.size());
+
+    // 7. Zero-end append behavior (when ensure_spare leaves end == nullptr, skips copy and advances).
+    DirVecEnv zenv{};
+    zenv.zero_end_on_ensure_spare = true;
+    DirectoryRecordVectorHooks zhooks{};
+    zhooks.ensure_spare_override = &zero_end_ensure_spare;
+    zhooks.user_data = &zenv;
+    VfsDirectoryRecordVector zvec{};
+    VfsDirectoryRecord zitem{42u, make_inline_wide(u"keep")};
+    assert(append_directory_record(zvec, zitem, zhooks));
+    assert(zenv.ensure_spare_override_calls == 1);
+    assert(zvec.end == reinterpret_cast<VfsDirectoryRecord*>(sizeof(VfsDirectoryRecord)));
+    assert(read_wide(zitem.path) == u"keep");
+
+    // 8. Default allocator/deallocator path (no hooks) works cleanly end-to-end.
+    VfsDirectoryRecordVector default_vec{};
+    VfsDirectoryRecord d0{1u, make_inline_wide(u"alpha")};
+    VfsDirectoryRecord d1{2u, make_inline_wide(u"beta")};
+    assert(append_directory_record(default_vec, d0));
+    VfsDirectoryRecord* dpos = nullptr;
+    assert(insert_directory_record(default_vec, &dpos, default_vec.begin, d1) == &dpos);
+    assert(dpos == default_vec.begin);
+    assert(default_vec.begin[0].index == 2u && read_wide(default_vec.begin[0].path) == u"beta");
+    assert(default_vec.begin[1].index == 1u && read_wide(default_vec.begin[1].path) == u"alpha");
+    default_vec.end = default_vec.begin;
+    assert(reallocate_directory_record_vector(default_vec, 0u));
+    assert(default_vec.begin == nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -1360,6 +1845,12 @@ int main() {
     test_archive_central_record_read();
     test_archive_member_verify();
     test_archive_member_copy_range_48a350();
+    test_normalize_narrow_path_slashes();
+    test_select_directory_record_growth_capacity();
+    test_swap_16_bytes_u16_and_wide_string_buffers();
+    test_destroy_and_move_directory_records();
+    test_rotate_directory_records();
+    test_directory_record_vector_lifecycle();
     std::printf("PASS: test-vfs\n");
     return 0;
 }

@@ -42,9 +42,22 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    completes `record68-*`), and model-viewer transform update (`source-2043`).
 3. **`vfs/`** (`integrated`): linked VFS record disposal chain
    (`dispose_record -> release_storage -> inflate_end`), directory record
-   construct, 8 archive index/mount/reader helpers (`source-1611`..`source-2222`),
-   and full `SaveDevice` lifecycle (`construct`, `close`, `size`, `destruct`,
-   `dispose`, `read`, `write`).
+   construct, narrow path slash normalization (`normalize_narrow_path_slashes`,
+   `source-606`), `VfsDirectoryRecord` vector growth/reallocate/ensure-spare/
+   append/insert/move/destroy/rotate and wide-string 16-byte buffer swap
+   (`select_directory_record_growth_capacity`, `swap_16_bytes_u16`,
+   `swap_wide_string_buffers`, `destroy_directory_records`,
+   `move_directory_records`, `rotate_directory_records`,
+   `reallocate_directory_record_vector`, `ensure_directory_record_vector_spare`,
+   `append_directory_record`, `insert_directory_record`; `source-1627`,
+   `source-1664`, `source-1686`, `source-1701`, `source-2226` plus
+   `Decomp/native/vfs_directory_record_insert.S`,
+   `wide_entry_destroy_elements.S`, `wide_entry_move_elements.S`, and
+   `wide_string_swap.S`; completes `wide-entry-*`), 8 archive
+   index/mount/reader helpers (`source-1611`..`source-2222`), and full
+   `SaveDevice` lifecycle (`construct`, `close`, `size`, `destruct`, `dispose`,
+   `read`, `write`; `source-38`, `source-2228`..`source-2230`; completes
+   `save-*`).
 4. **`resource/`** (`integrated`): `ResourceInstance` & `ResourceBase`
    lifecycle, `ResourceManager` insertion/name-pool/index/bitmap/record24
    helpers (`source-42`..`source-2238`), `construct_worker_global_record`,

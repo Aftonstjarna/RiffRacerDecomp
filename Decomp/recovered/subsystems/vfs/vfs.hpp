@@ -1,7 +1,9 @@
 #pragma once
 // Consolidated Tier-3 behavioral recovery for Riff Racer VFS record, zlib
-// stream disposal, directory record construction, archive traversal/reading/
-// verification/range-copy, and save-device lifecycle/I/O.
+// stream disposal, directory record construction/vector management/rotation,
+// narrow path slash normalization, wide-string buffer swap, archive traversal/
+// reading/verification/range-copy, and save-device lifecycle/I/O.
+// Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -22,6 +24,8 @@ inline constexpr std::uint32_t kWsSaveDeviceBaseSecondaryVtable = 0x009ffe24u;
 inline constexpr std::uint32_t kWsSaveDevicePrimaryVtable = 0x009ffe2cu;
 inline constexpr std::uint32_t kWsSaveDeviceSecondaryVtable = 0x009ffe6cu;
 inline constexpr std::uint32_t kElSaveDeviceVtable = 0x009f99d8u;
+inline constexpr std::uint32_t kDirectoryRecordMaxCapacity = 0x09249249u;
+inline constexpr const char* kDirectoryRecordVectorTooLongMessage = "vector<T> too long";
 
 struct InflateState {
     std::uint8_t reserved_00[0x34]{};
@@ -401,5 +405,162 @@ bool archive_member_verify(ArchiveMember* member, const ArchiveMemberVerifyHooks
 WordPair8* archive_member_copy_range_48a350(const WordPair8* first,
                                             const WordPair8* last,
                                             WordPair8* destination);
+
+/// Portable vector header managing contiguous VfsDirectoryRecord entries
+/// (original 28-byte wide-entry vector header, VAs 0x49c050..0x562260).
+struct VfsDirectoryRecordVector {
+    VfsDirectoryRecord* begin = nullptr;
+    VfsDirectoryRecord* end = nullptr;
+    VfsDirectoryRecord* capacity_end = nullptr;
+};
+
+/// Explicit deallocation hook for destroy_directory_records (original VA 0x5620e0).
+struct DirectoryRecordDestroyHooks {
+    FreeStorageFn deallocate = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Explicit inline-word-swap hook for swap_wide_string_buffers (original VA 0x562310).
+struct WideStringSwapHooks {
+    void (*swap_inline_u16)(std::uint16_t* first,
+                            std::uint16_t* second,
+                            void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for rotate_directory_records (original VA 0x562120).
+struct DirectoryRecordRotateHooks {
+    void (*swap_wide_buffers)(WideStringStorage* left,
+                              WideStringStorage* right,
+                              void* user_data) = nullptr;
+    WideStringSwapHooks swap_hooks{};
+    void* user_data = nullptr;
+};
+
+using DirectoryRecordAllocateFn = void* (*)(std::size_t bytes, void* user_data);
+using DirectoryRecordBadAllocFn = void (*)(void* user_data);
+using DirectoryRecordLengthErrorFn = void (*)(const char* message, void* user_data);
+using DirectoryRecordMoveRangeFn =
+    VfsDirectoryRecord* (*)(VfsDirectoryRecord* first,
+                            VfsDirectoryRecord* last,
+                            VfsDirectoryRecord* destination,
+                            void* user_data);
+using DirectoryRecordDestroyRangeFn = void (*)(VfsDirectoryRecord* first,
+                                               VfsDirectoryRecord* last,
+                                               void* user_data);
+using DirectoryRecordGrowthPolicyFn =
+    std::uint32_t (*)(const VfsDirectoryRecordVector& vector,
+                      std::uint32_t requested,
+                      void* user_data);
+using DirectoryRecordReallocateFn = bool (*)(VfsDirectoryRecordVector& vector,
+                                             std::uint32_t capacity,
+                                             void* user_data);
+using DirectoryRecordEnsureSpareFn = bool (*)(VfsDirectoryRecordVector& vector,
+                                              const void* unused_slot,
+                                              void* user_data);
+using DirectoryRecordRotateRangeFn = void (*)(VfsDirectoryRecord* first,
+                                              VfsDirectoryRecord* middle,
+                                              VfsDirectoryRecord* last,
+                                              void* user_data);
+
+/// Explicit hooks for VfsDirectoryRecordVector reallocation, growth, append,
+/// and insertion routines (no global mutable state).
+struct DirectoryRecordVectorHooks {
+    DirectoryRecordAllocateFn allocate = nullptr;
+    FreeStorageFn deallocate = nullptr;
+    DirectoryRecordBadAllocFn on_bad_alloc = nullptr;
+    DirectoryRecordLengthErrorFn on_length_error = nullptr;
+    DirectoryRecordMoveRangeFn move_records_override = nullptr;
+    DirectoryRecordDestroyRangeFn destroy_records_override = nullptr;
+    DirectoryRecordGrowthPolicyFn growth_policy_override = nullptr;
+    DirectoryRecordReallocateFn reallocate_override = nullptr;
+    DirectoryRecordEnsureSpareFn ensure_spare_override = nullptr;
+    WideMoveConstructFn wide_move_override = nullptr;
+    DirectoryRecordRotateRangeFn rotate_override = nullptr;
+    DirectoryRecordDestroyHooks element_destroy_hooks{};
+    DirectoryRecordRotateHooks rotate_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Replaces '\\' (0x5c) with '/' (0x2f) across [0, path->length) in a VS2013
+/// narrow small-string (original VA 0x43fd50, RVA 0x3fd50, source-606).
+void normalize_narrow_path_slashes(InlineNarrowText* path);
+
+/// Computes the 1.5x growth capacity for a 28-byte wide-entry vector header
+/// using 32-bit wrapped subtraction and the 0x09249249 overflow guard
+/// (original VA 0x49c050, RVA 0x9c050, source-1627).
+std::uint32_t select_directory_record_growth_capacity(const VectorHeader32& header,
+                                                      std::uint32_t requested);
+
+/// Portable VfsDirectoryRecordVector overload of the 1.5x growth policy
+/// (original VA 0x49c050, RVA 0x9c050, source-1627).
+std::uint32_t select_directory_record_growth_capacity(const VfsDirectoryRecordVector& vector,
+                                                      std::uint32_t requested);
+
+/// Exchanges 16 bytes between two buffers as eight little-endian 16-bit words
+/// in ascending order; equal pointers return without accessing memory
+/// (original VA 0x562390, RVA 0x162390, source-2226).
+void swap_16_bytes_u16(std::uint16_t* first, std::uint16_t* second);
+void swap_16_bytes_u16(char16_t* first, char16_t* second);
+
+/// Swaps the inline/heap storage union of two WideStringStorage objects without
+/// swapping length or capacity (original VA 0x562310, RVA 0x162310,
+/// Decomp/native/wide_string_swap.S).
+void swap_wide_string_buffers(WideStringStorage* left,
+                              WideStringStorage* right,
+                              const WideStringSwapHooks& hooks = {});
+
+/// Destroys [first, last) of VfsDirectoryRecord, releasing heap path buffers
+/// when capacity >= 8 and resetting each path to empty inline without altering
+/// record.index (original VA 0x5620e0, RVA 0x1620e0,
+/// Decomp/native/wide_entry_destroy_elements.S).
+void destroy_directory_records(VfsDirectoryRecord* first,
+                               VfsDirectoryRecord* last,
+                               const DirectoryRecordDestroyHooks& hooks = {});
+
+/// Move-constructs [first, last) of VfsDirectoryRecord into destination,
+/// consuming each source path and returning the advanced destination pointer
+/// (original VA 0x562260, RVA 0x162260, Decomp/native/wide_entry_move_elements.S).
+VfsDirectoryRecord* move_directory_records(VfsDirectoryRecord* first,
+                                           VfsDirectoryRecord* last,
+                                           VfsDirectoryRecord* destination);
+
+/// In-place GCD-cycle rotation of [first, middle, last) of VfsDirectoryRecord
+/// (original VA 0x562120, RVA 0x162120, Decomp/native/wide_entry_destroy_elements.S).
+void rotate_directory_records(VfsDirectoryRecord* first,
+                              VfsDirectoryRecord* middle,
+                              VfsDirectoryRecord* last,
+                              const DirectoryRecordRotateHooks& hooks = {});
+
+/// Reallocates VfsDirectoryRecordVector storage to capacity elements, moving
+/// live elements and destroying/freeing old storage (original VA 0x561c80,
+/// RVA 0x161c80, source-1701).
+bool reallocate_directory_record_vector(VfsDirectoryRecordVector& vector,
+                                        std::uint32_t capacity,
+                                        const DirectoryRecordVectorHooks& hooks = {});
+
+/// Ensures at least one spare slot in VfsDirectoryRecordVector, enforcing the
+/// max-capacity length guard and growing via growth policy + reallocate
+/// (original VA 0x561b80, RVA 0x161b80, source-1686).
+bool ensure_directory_record_vector_spare(VfsDirectoryRecordVector& vector,
+                                          const void* unused_slot = nullptr,
+                                          const DirectoryRecordVectorHooks& hooks = {});
+
+/// Appends value to VfsDirectoryRecordVector by move-constructing its wide path,
+/// rebasing self-aliased sources across reallocation (original VA 0x5614e0,
+/// RVA 0x1614e0, source-1664).
+bool append_directory_record(VfsDirectoryRecordVector& vector,
+                             VfsDirectoryRecord& value,
+                             const DirectoryRecordVectorHooks& hooks = {});
+
+/// Inserts value at position where in VfsDirectoryRecordVector by growing if
+/// full, move-constructing at end, and rotating into place; stores the inserted
+/// element pointer in *result and returns result (original VA 0x561ff0,
+/// RVA 0x161ff0, Decomp/native/vfs_directory_record_insert.S).
+VfsDirectoryRecord** insert_directory_record(VfsDirectoryRecordVector& vector,
+                                             VfsDirectoryRecord** result,
+                                             const VfsDirectoryRecord* where,
+                                             VfsDirectoryRecord& value,
+                                             const DirectoryRecordVectorHooks& hooks = {});
 
 } // namespace rr::recovered::vfs
