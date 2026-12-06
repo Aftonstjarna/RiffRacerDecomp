@@ -2087,4 +2087,389 @@ Record68* copy_record68_range(const Record68* first,
     return reinterpret_cast<Record68*>(dst);
 }
 
+// ---------------------------------------------------------------------------
+// Consolidated Native Graphics Shutdown, Table Disposal, Range Destroy,
+// and Window Cleanup Routines (10)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+GraphicsResourceManagerShell* ensure_graphics_resource_manager(
+    GraphicsResourceManagerShell*& manager_slot,
+    std::uint32_t metadata_va,
+    const GraphicsRangeDestroyHooks& hooks) {
+    GraphicsResourceManagerShell* manager = manager_slot;
+    if (manager != nullptr) {
+        return manager;
+    }
+    if (hooks.allocate_manager != nullptr) {
+        manager = hooks.allocate_manager(kGraphicsResourceManagerNativeBytes, hooks.user_data);
+    }
+    if (manager != nullptr) {
+        manager->head_guard_word = kGraphicsResourceManagerGuardWord;
+        manager->head_guard_byte = kGraphicsResourceManagerGuardByte;
+        manager->metadata_va = metadata_va;
+        if (hooks.construct_manager != nullptr) {
+            hooks.construct_manager(*manager, metadata_va, hooks.user_data);
+        }
+        manager->tail_guard_word = kGraphicsResourceManagerGuardWord;
+        manager->tail_guard_byte = kGraphicsResourceManagerGuardByte;
+    }
+    manager_slot = manager;
+    return manager;
+}
+
+void destroy_graphics_entry_range_impl(GraphicsEntry* begin,
+                                       GraphicsEntry* end,
+                                       GraphicsResourceManagerShell*& manager_slot,
+                                       std::uint32_t metadata_va,
+                                       const GraphicsRangeDestroyHooks& hooks) {
+    for (GraphicsEntry* entry = begin; entry != end; ++entry) {
+        if (entry->resource != nullptr) {
+            decrement_graphics_reference(entry->resource);
+        }
+        const std::int32_t handle = static_cast<std::int32_t>(entry->unknown);
+        if (handle < 0) {
+            continue;
+        }
+        GraphicsResourceManagerShell* manager =
+            ensure_graphics_resource_manager(manager_slot, metadata_va, hooks);
+        if (manager != nullptr &&
+            manager->handle_to_dense != nullptr &&
+            manager->records != nullptr) {
+            const std::int32_t dense = static_cast<std::int32_t>(manager->handle_to_dense[handle]);
+            // Unsigned decrement mirrors original `dec DWORD PTR [eax+ecx*8+0x4]`.
+            --manager->records[dense].references;
+            if (manager->records[dense].references == 0u) {
+                // Reload handle and manager slot on the zero-count path (matching original).
+                const std::int32_t remove_index = static_cast<std::int32_t>(entry->unknown);
+                GraphicsResourceManagerShell* remove_manager =
+                    ensure_graphics_resource_manager(manager_slot, metadata_va, hooks);
+                if (remove_manager != nullptr && hooks.remove_handle != nullptr) {
+                    hooks.remove_handle(*remove_manager, remove_index, hooks.user_data);
+                }
+            }
+        }
+        entry->unknown = 0xffffffffu;
+    }
+}
+
+using RangeDestroyFn = void (*)(GraphicsEntry* begin,
+                                GraphicsEntry* end,
+                                GraphicsResourceManagerShell*& manager_slot,
+                                const GraphicsRangeDestroyHooks& hooks);
+
+void dispose_graphics_table_impl(GraphicsEntryTable*& table_slot,
+                                 GraphicsResourceManagerShell*& manager_slot,
+                                 RangeDestroyFn default_range_destroy,
+                                 const GraphicsTableDisposeHooks& hooks) {
+    GraphicsEntryTable* const table = table_slot;
+    if (table != nullptr) {
+        if (table->begin != nullptr) {
+            if (hooks.destroy_range != nullptr) {
+                hooks.destroy_range(table->begin, table->end, hooks.user_data);
+            } else {
+                default_range_destroy(table->begin, table->end, manager_slot, hooks.range_hooks);
+            }
+            // Reload table->begin after range destruction before freeing storage.
+            if (hooks.delete_storage != nullptr) {
+                hooks.delete_storage(table->begin, hooks.user_data);
+            }
+            table->begin = nullptr;
+            table->end = nullptr;
+            table->capacity = nullptr;
+        }
+        if (hooks.delete_table != nullptr) {
+            hooks.delete_table(table, hooks.user_data);
+        } else if (hooks.delete_storage != nullptr) {
+            hooks.delete_storage(table, hooks.user_data);
+        }
+    }
+    table_slot = nullptr;
+}
+
+inline void destroy_owned_object(GraphicsOwnedObject* object) {
+    if (object != nullptr && object->destroy != nullptr) {
+        object->destroy(object, 1u);
+    }
+}
+
+GraphicsEntryTable* ensure_shutdown_entry_table(GraphicsEntryTable*& slot,
+                                                const GraphicsShutdownHooks& hooks) {
+    GraphicsEntryTable* table = slot;
+    if (table != nullptr) {
+        return table;
+    }
+    if (hooks.allocate_table != nullptr) {
+        GraphicsEntryTableSlot* allocated =
+            hooks.allocate_table(kGraphicsEntryTableNativeBytes, hooks.user_data);
+        if (allocated != nullptr) {
+            allocated->table.begin = nullptr;
+            allocated->table.end = nullptr;
+            allocated->table.capacity = nullptr;
+            allocated->reserved_0c = 0u;
+            table = &allocated->table;
+        }
+    }
+    slot = table;
+    return table;
+}
+
+GraphicsTableDisposeHooks resolve_table_dispose_hooks(const GraphicsTableDisposeHooks& specific,
+                                                      const GraphicsShutdownHooks& parent) {
+    if (specific.destroy_range == nullptr &&
+        specific.delete_storage == nullptr &&
+        specific.delete_table == nullptr &&
+        specific.user_data == nullptr &&
+        parent.delete_storage != nullptr) {
+        GraphicsTableDisposeHooks resolved = specific;
+        resolved.delete_storage = parent.delete_storage;
+        resolved.user_data = parent.user_data;
+        return resolved;
+    }
+    return specific;
+}
+
+} // namespace
+
+void destroy_graphics_range_430(GraphicsEntry* begin,
+                                GraphicsEntry* end,
+                                GraphicsResourceManagerShell*& animation_manager,
+                                const GraphicsRangeDestroyHooks& hooks) {
+    destroy_graphics_entry_range_impl(
+        begin, end, animation_manager, kAnimationResourceMetadataVa, hooks);
+}
+
+void destroy_graphics_range_434(GraphicsEntry* begin,
+                                GraphicsEntry* end,
+                                GraphicsResourceManagerShell*& model_manager,
+                                const GraphicsRangeDestroyHooks& hooks) {
+    destroy_graphics_entry_range_impl(
+        begin, end, model_manager, kModelResourceMetadataVa, hooks);
+}
+
+void destroy_graphics_range_438(GraphicsEntry* begin,
+                                GraphicsEntry* end,
+                                GraphicsResourceManagerShell*& texture_manager,
+                                const GraphicsRangeDestroyHooks& hooks) {
+    destroy_graphics_entry_range_impl(
+        begin, end, texture_manager, kTextureResourceMetadataVa, hooks);
+}
+
+void dispose_graphics_table_42c(GraphicsEntryTable*& table_slot,
+                                GraphicsResourceManagerShell*& model_manager,
+                                const GraphicsTableDisposeHooks& hooks) {
+    dispose_graphics_table_impl(
+        table_slot, model_manager, destroy_graphics_range_434, hooks);
+}
+
+void dispose_graphics_table_430(GraphicsEntryTable*& table_slot,
+                                GraphicsResourceManagerShell*& animation_manager,
+                                const GraphicsTableDisposeHooks& hooks) {
+    dispose_graphics_table_impl(
+        table_slot, animation_manager, destroy_graphics_range_430, hooks);
+}
+
+void dispose_graphics_table_434(GraphicsEntryTable*& table_slot,
+                                GraphicsResourceManagerShell*& model_manager,
+                                const GraphicsTableDisposeHooks& hooks) {
+    dispose_graphics_table_impl(
+        table_slot, model_manager, destroy_graphics_range_434, hooks);
+}
+
+void dispose_graphics_table_438(GraphicsEntryTable*& table_slot,
+                                GraphicsResourceManagerShell*& texture_manager,
+                                const GraphicsTableDisposeHooks& hooks) {
+    dispose_graphics_table_impl(
+        table_slot, texture_manager, destroy_graphics_range_438, hooks);
+}
+
+void destroy_shutdown_buffer_records(ShutdownBufferRecords& records,
+                                     const ShutdownBufferRecordsHooks& hooks) {
+    for (std::size_t idx = 3; idx-- != 0;) {
+        ShutdownBufferRecord& record = records.records[idx];
+        if (record.begin != nullptr) {
+            if (hooks.delete_storage != nullptr) {
+                hooks.delete_storage(record.begin, hooks.user_data);
+            }
+            record.begin = nullptr;
+            record.end = nullptr;
+            record.capacity = nullptr;
+        }
+    }
+}
+
+void cleanup_window_handles(WindowState& window, const WindowCleanupHooks& hooks) {
+    if (window.primary_window != 0u && hooks.destroy_window != nullptr) {
+        hooks.destroy_window(window.primary_window, hooks.user_data);
+    }
+    window.primary_window = 0u;
+
+    if (window.secondary_window != 0u && hooks.destroy_window != nullptr) {
+        hooks.destroy_window(window.secondary_window, hooks.user_data);
+    }
+    window.secondary_window = 0u;
+
+    if (window.instance != 0u && hooks.unregister_class != nullptr) {
+        hooks.unregister_class(kWindowClassName, window.instance, hooks.user_data);
+    }
+    window.instance = 0u;
+}
+
+void shutdown_graphics(GraphicsShutdownState& state,
+                       GraphicsShutdownGlobals& globals,
+                       const GraphicsShutdownHooks& hooks) {
+    // Preserve exact load-before-clear order from VA 0x4a08e0..0x4a0ae1 so
+    // deleting destructors observe live slots and mutations to later slots apply.
+    GraphicsOwnedObject* obj_bfcd10 = globals.object_bfcd10;
+    state.shutting_down_50 = 1u;
+    destroy_owned_object(obj_bfcd10);
+
+    GraphicsOwnedObject* shader_mgr = globals.shader_manager_bfcd04;
+    globals.object_bfcd10 = nullptr;
+    destroy_owned_object(shader_mgr);
+
+    ShutdownBufferRecords* buf_records = globals.shutdown_buffers_bfcc70;
+    globals.shader_manager_bfcd04 = nullptr;
+    if (buf_records != nullptr) {
+        if (hooks.destroy_shutdown_buffers != nullptr) {
+            hooks.destroy_shutdown_buffers(*buf_records, hooks.user_data);
+        } else {
+            ShutdownBufferRecordsHooks buf_hooks{hooks.delete_storage, hooks.user_data};
+            destroy_shutdown_buffer_records(*buf_records, buf_hooks);
+        }
+        if (hooks.delete_storage != nullptr) {
+            hooks.delete_storage(buf_records, hooks.user_data);
+        }
+    }
+
+    GraphicsOwnedObject* obj_bfcd00 = globals.object_bfcd00;
+    globals.shutdown_buffers_bfcc70 = nullptr;
+    destroy_owned_object(obj_bfcd00);
+
+    GraphicsOwnedObject* obj_bfcd0c = globals.object_bfcd0c;
+    globals.object_bfcd00 = nullptr;
+    destroy_owned_object(obj_bfcd0c);
+
+    GraphicsEntryTable* table_434 = globals.table_434;
+    globals.object_bfcd0c = nullptr;
+    if (table_434 == nullptr) {
+        table_434 = ensure_shutdown_entry_table(globals.table_434, hooks);
+    }
+    if (table_434 != nullptr) {
+        if (hooks.release_all_entries != nullptr) {
+            hooks.release_all_entries(*table_434, hooks.user_data);
+        } else {
+            release_all_graphics_entries(*table_434, 0u, hooks.entry_release_hooks);
+        }
+    }
+
+    GraphicsEntryTable* table_438 = globals.table_438;
+    if (table_438 == nullptr) {
+        table_438 = ensure_shutdown_entry_table(globals.table_438, hooks);
+    }
+    if (table_438 != nullptr) {
+        if (hooks.release_all_entries != nullptr) {
+            hooks.release_all_entries(*table_438, hooks.user_data);
+        } else {
+            release_all_graphics_entries(*table_438, 0u, hooks.entry_release_hooks);
+        }
+    }
+
+    // Dispose all four graphics entry tables in exact original order: 42c, 434, 438, 430.
+    if (hooks.dispose_table_42c != nullptr) {
+        hooks.dispose_table_42c(globals, hooks.user_data);
+    } else {
+        dispose_graphics_table_42c(
+            globals.table_42c,
+            globals.model_manager_3e0,
+            resolve_table_dispose_hooks(hooks.table_42c_hooks, hooks));
+    }
+    if (hooks.dispose_table_434 != nullptr) {
+        hooks.dispose_table_434(globals, hooks.user_data);
+    } else {
+        dispose_graphics_table_434(
+            globals.table_434,
+            globals.model_manager_3e0,
+            resolve_table_dispose_hooks(hooks.table_434_hooks, hooks));
+    }
+    if (hooks.dispose_table_438 != nullptr) {
+        hooks.dispose_table_438(globals, hooks.user_data);
+    } else {
+        dispose_graphics_table_438(
+            globals.table_438,
+            globals.texture_manager_3f0,
+            resolve_table_dispose_hooks(hooks.table_438_hooks, hooks));
+    }
+    if (hooks.dispose_table_430 != nullptr) {
+        hooks.dispose_table_430(globals, hooks.user_data);
+    } else {
+        dispose_graphics_table_430(
+            globals.table_430,
+            globals.animation_manager_3dc,
+            resolve_table_dispose_hooks(hooks.table_430_hooks, hooks));
+    }
+
+    if (hooks.release_scratch != nullptr) {
+        hooks.release_scratch(state.scratch_buffer_214, hooks.user_data);
+    } else {
+        release_scratch_buffer(state.scratch_buffer_214);
+    }
+
+    GraphicsShutdownVector* vec_bfcd18 = globals.vector_bfcd18;
+    if (vec_bfcd18 != nullptr) {
+        if (vec_bfcd18->begin != nullptr) {
+            if (hooks.delete_storage != nullptr) {
+                hooks.delete_storage(vec_bfcd18->begin, hooks.user_data);
+            }
+            vec_bfcd18->begin = nullptr;
+            vec_bfcd18->end = nullptr;
+            vec_bfcd18->capacity = nullptr;
+        }
+        if (hooks.delete_storage != nullptr) {
+            hooks.delete_storage(vec_bfcd18, hooks.user_data);
+        }
+    }
+    globals.vector_bfcd18 = nullptr;
+
+    state.flushing_414 = 1u;
+    if (hooks.flush_resources != nullptr) {
+        hooks.flush_resources(state, hooks.user_data);
+    }
+
+    release_com(state.resource_3a0);
+    state.resource_3a0 = nullptr;
+    state.flushing_414 = 0u;
+
+    if (hooks.destroy_device_hook != nullptr) {
+        hooks.destroy_device_hook(state.device_resources, hooks.user_data);
+    } else {
+        destroy_device(state.device_resources, hooks.device_destroy_hooks);
+    }
+
+    if (globals.window_bfcc28 != nullptr) {
+        if (hooks.cleanup_window != nullptr) {
+            hooks.cleanup_window(*globals.window_bfcc28, hooks.user_data);
+        } else {
+            cleanup_window_handles(*globals.window_bfcc28, hooks.window_cleanup_hooks);
+        }
+    }
+
+    // Unconditionally close handle pairs (+0x460, +0x458) then (+0x464, +0x45c),
+    // reading the lower slot before clearing the upper slot just like VA 0x4a0ab4..0x4a0ace.
+    for (std::size_t i = 0; i != 2; ++i) {
+        if (hooks.close_handle != nullptr) {
+            hooks.close_handle(state.handles_458[i + 2u], hooks.user_data);
+        }
+        const std::uint32_t low_handle = state.handles_458[i];
+        state.handles_458[i + 2u] = 0u;
+        if (hooks.close_handle != nullptr) {
+            hooks.close_handle(low_handle, hooks.user_data);
+        }
+        state.handles_458[i] = 0u;
+    }
+
+    state.initialized_ba0 = 0u;
+}
+
 } // namespace rr::recovered::render

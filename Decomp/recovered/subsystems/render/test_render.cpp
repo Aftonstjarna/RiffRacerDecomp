@@ -3868,6 +3868,693 @@ int main() {
         }));
     }
 
-    std::cout << "PASS: subsystems/render all 60 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, and record-container suites\n";
+    // 61. graphics_range_destroy_430.S: destroy_graphics_range_430 (VA 0x49d820)
+    {
+        struct RangeRefObj {
+            GraphicsResourcePrefix prefix{};
+            GraphicsReferenceBase base{};
+        };
+        struct RangeLog {
+            std::vector<std::string> events;
+            GraphicsResourceManagerShell storage{};
+            std::int16_t handle_map[8]{};
+            GraphicsResourceRecord records[8]{};
+            bool fail_alloc = false;
+            std::uint32_t expected_meta = kAnimationResourceMetadataVa;
+        };
+
+        auto make_vtable = []() -> const GraphicsReferenceVtable* {
+            static const GraphicsReferenceVtable vt{
+                [](GraphicsReferenceBase* self, std::uint32_t flags) -> void* {
+                    assert(flags == 1u);
+                    auto* log = static_cast<RangeLog*>(self->user_data);
+                    log->events.push_back("destroy_ref");
+                    return self;
+                }
+            };
+            return &vt;
+        };
+        static const std::ptrdiff_t vb_offsets[2] = {
+            0,
+            static_cast<std::ptrdiff_t>(offsetof(RangeRefObj, base)) -
+                static_cast<std::ptrdiff_t>(offsetof(RangeRefObj, prefix) +
+                                            offsetof(GraphicsResourcePrefix, virtual_base_offsets))
+        };
+
+        RangeLog log{};
+        log.handle_map[1] = 2;
+        log.handle_map[3] = 5;
+        log.records[2] = {10, 2u};
+        log.records[5] = {20, 1u};
+
+        GraphicsRangeDestroyHooks hooks{};
+        hooks.user_data = &log;
+        hooks.allocate_manager = [](std::size_t bytes, void* ud) -> GraphicsResourceManagerShell* {
+            auto* l = static_cast<RangeLog*>(ud);
+            assert(bytes == kGraphicsResourceManagerNativeBytes);
+            l->events.push_back("alloc_mgr");
+            if (l->fail_alloc) {
+                return nullptr;
+            }
+            l->storage = GraphicsResourceManagerShell{};
+            return &l->storage;
+        };
+        hooks.construct_manager = [](GraphicsResourceManagerShell& mgr,
+                                     std::uint32_t meta,
+                                     void* ud) {
+            auto* l = static_cast<RangeLog*>(ud);
+            assert(meta == l->expected_meta);
+            assert(mgr.head_guard_word == kGraphicsResourceManagerGuardWord);
+            assert(mgr.head_guard_byte == kGraphicsResourceManagerGuardByte);
+            assert(mgr.tail_guard_word == 0u && mgr.tail_guard_byte == 0u);
+            mgr.handle_to_dense = l->handle_map;
+            mgr.records = l->records;
+            l->events.push_back("ctor_mgr");
+        };
+        hooks.remove_handle = [](GraphicsResourceManagerShell& mgr,
+                                 std::int32_t handle,
+                                 void* ud) {
+            auto* l = static_cast<RangeLog*>(ud);
+            assert(mgr.tail_guard_word == kGraphicsResourceManagerGuardWord);
+            assert(mgr.tail_guard_byte == kGraphicsResourceManagerGuardByte);
+            l->events.push_back("remove:" + std::to_string(handle));
+        };
+
+        // Empty range must not touch or lazily allocate the manager.
+        GraphicsResourceManagerShell* mgr = nullptr;
+        GraphicsEntry entries[3]{};
+        destroy_graphics_range_430(entries, entries, mgr, hooks);
+        assert(mgr == nullptr && log.events.empty());
+
+        RangeRefObj obj0{}, obj1{};
+        obj0.prefix.virtual_base_offsets = vb_offsets;
+        obj0.base.vtable = make_vtable();
+        obj0.base.references = 1u;
+        obj0.base.user_data = &log;
+
+        obj1.prefix.virtual_base_offsets = vb_offsets;
+        obj1.base.vtable = make_vtable();
+        obj1.base.references = 2u;
+        obj1.base.user_data = &log;
+
+        // Entry 0: refs=1 (destroys), negative handle (-2 preserved, skips manager).
+        entries[0] = {1u, static_cast<std::uint32_t>(-2), &obj0.prefix};
+        // Entry 1: refs=2 (decrements to 1), handle 1 -> lazily creates manager, record refs 2->1.
+        entries[1] = {0u, 1u, &obj1.prefix};
+        // Entry 2: null resource, handle 3 -> record refs 1->0 triggers remove_handle(3).
+        entries[2] = {0u, 3u, nullptr};
+
+        destroy_graphics_range_430(entries, entries + 3, mgr, hooks);
+        assert(mgr == &log.storage);
+        assert(mgr->metadata_va == kAnimationResourceMetadataVa);
+        assert(mgr->head_guard_word == 0x0100u && mgr->head_guard_byte == 0x5cu);
+        assert(mgr->tail_guard_word == 0x0100u && mgr->tail_guard_byte == 0x5cu);
+        assert(obj0.base.references == 0u && obj1.base.references == 1u);
+        assert(entries[0].resource == &obj0.prefix); // resource pointer not cleared
+        assert(entries[0].unknown == static_cast<std::uint32_t>(-2));
+        assert(entries[1].unknown == 0xffffffffu);
+        assert(entries[2].unknown == 0xffffffffu);
+        assert(log.records[2].references == 1u);
+        assert(log.records[5].references == 0u);
+        assert((log.events == std::vector<std::string>{
+            "destroy_ref", "alloc_mgr", "ctor_mgr", "remove:3"
+        }));
+
+        // Allocation failure stores null and still invalidates non-negative handle.
+        log.events.clear();
+        log.fail_alloc = true;
+        GraphicsResourceManagerShell* null_mgr = nullptr;
+        GraphicsEntry single{0u, 0u, nullptr};
+        destroy_graphics_range_430(&single, &single + 1, null_mgr, hooks);
+        assert(null_mgr == nullptr);
+        assert(single.unknown == 0xffffffffu);
+        assert((log.events == std::vector<std::string>{"alloc_mgr"}));
+    }
+
+    // 62. graphics_range_destroy_434.S: destroy_graphics_range_434 (VA 0x49d990)
+    {
+        struct ModelLog {
+            std::vector<std::int32_t> removed;
+            std::uint32_t seen_meta = 0;
+            GraphicsResourceManagerShell storage{};
+            std::int16_t handle_map[4]{0, 1, 2, 3};
+            GraphicsResourceRecord records[4]{{0, 0u}, {0, 1u}, {0, 0u}, {0, 0u}};
+        };
+        ModelLog log{};
+        GraphicsRangeDestroyHooks hooks{};
+        hooks.user_data = &log;
+        hooks.allocate_manager = [](std::size_t bytes, void* ud) -> GraphicsResourceManagerShell* {
+            assert(bytes == 0x58u);
+            return &static_cast<ModelLog*>(ud)->storage;
+        };
+        hooks.construct_manager = [](GraphicsResourceManagerShell& mgr,
+                                     std::uint32_t meta,
+                                     void* ud) {
+            auto* l = static_cast<ModelLog*>(ud);
+            l->seen_meta = meta;
+            mgr.handle_to_dense = l->handle_map;
+            mgr.records = l->records;
+        };
+        hooks.remove_handle = [](GraphicsResourceManagerShell&, std::int32_t handle, void* ud) {
+            static_cast<ModelLog*>(ud)->removed.push_back(handle);
+        };
+
+        GraphicsResourceManagerShell* mgr = nullptr;
+        // Handle 0 has refs==0 (wraps to 0xffffffff, must NOT call remove_handle);
+        // Handle 1 has refs==1 (drops to 0, calls remove_handle(1)).
+        GraphicsEntry entries[2]{{0u, 0u, nullptr}, {0u, 1u, nullptr}};
+        destroy_graphics_range_434(entries, entries + 2, mgr, hooks);
+        assert(mgr == &log.storage);
+        assert(log.seen_meta == kModelResourceMetadataVa);
+        assert(log.records[0].references == 0xffffffffu);
+        assert(log.records[1].references == 0u);
+        assert((log.removed == std::vector<std::int32_t>{1}));
+        assert(entries[0].unknown == 0xffffffffu && entries[1].unknown == 0xffffffffu);
+    }
+
+    // 63. graphics_range_destroy_438.S: destroy_graphics_range_438 (VA 0x49d6b0)
+    {
+        struct TexLog {
+            std::vector<std::int32_t> removed;
+            std::uint32_t seen_meta = 0;
+            GraphicsResourceManagerShell storage{};
+            std::int16_t handle_map[3]{2, 0, 1};
+            GraphicsResourceRecord records[3]{{0, 1u}, {0, 3u}, {0, 1u}};
+        };
+        TexLog log{};
+        GraphicsRangeDestroyHooks hooks{};
+        hooks.user_data = &log;
+        hooks.allocate_manager = [](std::size_t, void* ud) -> GraphicsResourceManagerShell* {
+            return &static_cast<TexLog*>(ud)->storage;
+        };
+        hooks.construct_manager = [](GraphicsResourceManagerShell& mgr,
+                                     std::uint32_t meta,
+                                     void* ud) {
+            auto* l = static_cast<TexLog*>(ud);
+            l->seen_meta = meta;
+            mgr.handle_to_dense = l->handle_map;
+            mgr.records = l->records;
+        };
+        hooks.remove_handle = [](GraphicsResourceManagerShell&, std::int32_t handle, void* ud) {
+            static_cast<TexLog*>(ud)->removed.push_back(handle);
+        };
+
+        GraphicsResourceManagerShell* mgr = nullptr;
+        GraphicsEntry entries[2]{{0u, 0u, nullptr}, {0u, 2u, nullptr}};
+        destroy_graphics_range_438(entries, entries + 2, mgr, hooks);
+        assert(mgr == &log.storage);
+        assert(log.seen_meta == kTextureResourceMetadataVa);
+        assert(log.records[2].references == 0u);
+        assert(log.records[1].references == 2u);
+        assert((log.removed == std::vector<std::int32_t>{0}));
+        assert(entries[0].unknown == 0xffffffffu && entries[1].unknown == 0xffffffffu);
+    }
+
+    // 64-67. graphics_table_dispose_{42c,430,434,438}.S
+    {
+        struct TableLog {
+            std::vector<std::string> events;
+            GraphicsEntryTable** active_slot = nullptr;
+            GraphicsEntryTable* expected_table = nullptr;
+            GraphicsEntry* expected_begin = nullptr;
+            std::uint32_t last_meta = 0;
+            GraphicsResourceManagerShell mgr_storage{};
+            std::int16_t handle_map[2]{0, 1};
+            GraphicsResourceRecord records[2]{{0, 1u}, {0, 1u}};
+        };
+
+        auto make_table_hooks = [](TableLog& log) {
+            GraphicsTableDisposeHooks h{};
+            h.user_data = &log;
+            h.delete_storage = [](void* ptr, void* ud) {
+                auto* l = static_cast<TableLog*>(ud);
+                assert(*l->active_slot == l->expected_table);
+                if (ptr == l->expected_begin) {
+                    assert(l->expected_table->begin == l->expected_begin);
+                    l->events.push_back("del_storage");
+                } else if (ptr == l->expected_table) {
+                    l->events.push_back("del_table");
+                } else {
+                    l->events.push_back("del_other");
+                }
+            };
+            h.range_hooks.user_data = &log;
+            h.range_hooks.allocate_manager = [](std::size_t, void* ud) -> GraphicsResourceManagerShell* {
+                auto* l = static_cast<TableLog*>(ud);
+                l->events.push_back("alloc_mgr");
+                return &l->mgr_storage;
+            };
+            h.range_hooks.construct_manager = [](GraphicsResourceManagerShell& mgr,
+                                                 std::uint32_t meta,
+                                                 void* ud) {
+                auto* l = static_cast<TableLog*>(ud);
+                l->last_meta = meta;
+                mgr.handle_to_dense = l->handle_map;
+                mgr.records = l->records;
+                l->events.push_back("ctor_mgr");
+            };
+            h.range_hooks.remove_handle = [](GraphicsResourceManagerShell&,
+                                             std::int32_t handle,
+                                             void* ud) {
+                static_cast<TableLog*>(ud)->events.push_back("rm:" + std::to_string(handle));
+            };
+            return h;
+        };
+
+        // 64. dispose_graphics_table_42c: null slot, null-begin table, populated table (uses 434/model meta)
+        {
+            TableLog log{};
+            GraphicsEntryTable* slot = nullptr;
+            GraphicsResourceManagerShell* mgr = nullptr;
+            log.active_slot = &slot;
+            auto hooks = make_table_hooks(log);
+
+            dispose_graphics_table_42c(slot, mgr, hooks);
+            assert(slot == nullptr && log.events.empty());
+
+            // Table with begin == nullptr skips range destroy & preserves end/capacity.
+            GraphicsEntry sentinel{};
+            GraphicsEntryTable empty_table{nullptr, &sentinel, &sentinel + 1};
+            slot = &empty_table;
+            log.expected_table = &empty_table;
+            dispose_graphics_table_42c(slot, mgr, hooks);
+            assert(slot == nullptr);
+            assert(empty_table.end == &sentinel && empty_table.capacity == &sentinel + 1);
+            assert((log.events == std::vector<std::string>{"del_table"}));
+
+            // Populated table runs destroy_graphics_range_434 (0x49d990 -> model meta), deletes storage & table.
+            log.events.clear();
+            GraphicsEntry buf[1]{{0u, 0u, nullptr}};
+            GraphicsEntryTable populated{buf, buf + 1, buf + 1};
+            slot = &populated;
+            log.expected_table = &populated;
+            log.expected_begin = buf;
+            dispose_graphics_table_42c(slot, mgr, hooks);
+            assert(slot == nullptr);
+            assert(populated.begin == nullptr && populated.end == nullptr &&
+                   populated.capacity == nullptr);
+            assert(log.last_meta == kModelResourceMetadataVa);
+            assert((log.events == std::vector<std::string>{
+                "alloc_mgr", "ctor_mgr", "rm:0", "del_storage", "del_table"
+            }));
+        }
+
+        // 65. dispose_graphics_table_430: uses animation metadata (0x49d820) + custom destroy_range override
+        {
+            TableLog log{};
+            GraphicsEntry buf[1]{{0u, 0u, nullptr}};
+            GraphicsEntryTable table{buf, buf + 1, buf + 1};
+            GraphicsEntryTable* slot = &table;
+            GraphicsResourceManagerShell* mgr = nullptr;
+            log.active_slot = &slot;
+            log.expected_table = &table;
+            log.expected_begin = buf;
+            auto hooks = make_table_hooks(log);
+            dispose_graphics_table_430(slot, mgr, hooks);
+            assert(slot == nullptr && log.last_meta == kAnimationResourceMetadataVa);
+            assert((log.events == std::vector<std::string>{
+                "alloc_mgr", "ctor_mgr", "rm:0", "del_storage", "del_table"
+            }));
+
+            // Custom destroy_range + delete_table hooks.
+            log.events.clear();
+            table = {buf, buf + 1, buf + 1};
+            slot = &table;
+            hooks.destroy_range = [](GraphicsEntry* b, GraphicsEntry* e, void* ud) {
+                assert(e == b + 1);
+                static_cast<TableLog*>(ud)->events.push_back("custom_range");
+            };
+            hooks.delete_table = [](GraphicsEntryTable* t, void* ud) {
+                auto* l = static_cast<TableLog*>(ud);
+                assert(t == l->expected_table);
+                l->events.push_back("custom_del_table");
+            };
+            dispose_graphics_table_430(slot, mgr, hooks);
+            assert(slot == nullptr);
+            assert((log.events == std::vector<std::string>{
+                "custom_range", "del_storage", "custom_del_table"
+            }));
+        }
+
+        // 66. dispose_graphics_table_434: uses model metadata (0x49d990)
+        {
+            TableLog log{};
+            GraphicsEntry buf[1]{{0u, 1u, nullptr}};
+            GraphicsEntryTable table{buf, buf + 1, buf + 1};
+            GraphicsEntryTable* slot = &table;
+            GraphicsResourceManagerShell* mgr = nullptr;
+            log.active_slot = &slot;
+            log.expected_table = &table;
+            log.expected_begin = buf;
+            auto hooks = make_table_hooks(log);
+            dispose_graphics_table_434(slot, mgr, hooks);
+            assert(slot == nullptr && log.last_meta == kModelResourceMetadataVa);
+            assert((log.events == std::vector<std::string>{
+                "alloc_mgr", "ctor_mgr", "rm:1", "del_storage", "del_table"
+            }));
+        }
+
+        // 67. dispose_graphics_table_438: uses texture metadata (0x49d6b0)
+        {
+            TableLog log{};
+            GraphicsEntry buf[1]{{0u, 0u, nullptr}};
+            GraphicsEntryTable table{buf, buf + 1, buf + 1};
+            GraphicsEntryTable* slot = &table;
+            GraphicsResourceManagerShell* mgr = nullptr;
+            log.active_slot = &slot;
+            log.expected_table = &table;
+            log.expected_begin = buf;
+            auto hooks = make_table_hooks(log);
+            dispose_graphics_table_438(slot, mgr, hooks);
+            assert(slot == nullptr && log.last_meta == kTextureResourceMetadataVa);
+            assert((log.events == std::vector<std::string>{
+                "alloc_mgr", "ctor_mgr", "rm:0", "del_storage", "del_table"
+            }));
+        }
+    }
+
+    // 68. shutdown_buffer_records_destroy.S: destroy_shutdown_buffer_records (VA 0x49fbd0)
+    {
+        int s0[2]{}, s1 = 0, s2[2]{}, s_end = 0;
+        ShutdownBufferRecords recs{};
+        recs.records[0] = {s0, s0 + 1, s0 + 2};
+        recs.records[1] = {nullptr, &s1, &s_end}; // null begin: skipped, end/cap preserved
+        recs.records[2] = {s2, s2 + 1, s2 + 2};
+
+        struct BufLog {
+            std::vector<void*> deleted;
+            ShutdownBufferRecords* recs = nullptr;
+        } log{{}, &recs};
+        ShutdownBufferRecordsHooks hooks{};
+        hooks.user_data = &log;
+        hooks.delete_storage = [](void* ptr, void* ud) {
+            auto* l = static_cast<BufLog*>(ud);
+            // Deleting record 2 must still see record 2 pointers populated and record 0 intact.
+            if (l->deleted.empty()) {
+                assert(l->recs->records[2].begin == ptr);
+                assert(l->recs->records[0].begin != nullptr);
+            } else {
+                assert(l->recs->records[2].begin == nullptr);
+                assert(l->recs->records[0].begin == ptr);
+            }
+            l->deleted.push_back(ptr);
+        };
+
+        destroy_shutdown_buffer_records(recs, hooks);
+        assert((log.deleted == std::vector<void*>{s2, s0}));
+        assert(recs.records[2].begin == nullptr && recs.records[2].end == nullptr &&
+               recs.records[2].capacity == nullptr);
+        assert(recs.records[1].begin == nullptr && recs.records[1].end == &s1 &&
+               recs.records[1].capacity == &s_end);
+        assert(recs.records[0].begin == nullptr && recs.records[0].end == nullptr &&
+               recs.records[0].capacity == nullptr);
+    }
+
+    // 69. window_handles_cleanup.S: cleanup_window_handles (VA 0x48c690)
+    {
+        struct WinCleanLog {
+            std::vector<std::string> events;
+            WindowState* win = nullptr;
+        };
+        WindowState win{};
+        win.instance = 0x400000u;
+        win.primary_window = 0x1111u;
+        win.secondary_window = 0x2222u;
+        win.horizontal_offset = 123u;
+        win.vertical_offset = 456u;
+
+        WinCleanLog log{{}, &win};
+        WindowCleanupHooks hooks{};
+        hooks.user_data = &log;
+        hooks.destroy_window = [](std::uint32_t hwnd, void* ud) -> std::int32_t {
+            auto* l = static_cast<WinCleanLog*>(ud);
+            if (hwnd == 0x2222u) {
+                // Primary must already be cleared before secondary is destroyed.
+                assert(l->win->primary_window == 0u);
+            }
+            l->events.push_back("destroy:" + std::to_string(hwnd));
+            return 0; // Return failure to confirm slots are still cleared.
+        };
+        hooks.unregister_class = [](const char16_t* name,
+                                    std::uint32_t inst,
+                                    void* ud) -> std::int32_t {
+            auto* l = static_cast<WinCleanLog*>(ud);
+            assert(std::char_traits<char16_t>::compare(name, kWindowClassName, 19) == 0);
+            assert(l->win->primary_window == 0u && l->win->secondary_window == 0u);
+            l->events.push_back("unregister:" + std::to_string(inst));
+            return 1;
+        };
+
+        cleanup_window_handles(win, hooks);
+        assert(win.primary_window == 0u && win.secondary_window == 0u && win.instance == 0u);
+        assert(win.horizontal_offset == 123u && win.vertical_offset == 456u);
+        assert((log.events == std::vector<std::string>{
+            "destroy:4369", "destroy:8738", "unregister:4194304"
+        }));
+
+        // Zero slots skip all callbacks.
+        log.events.clear();
+        cleanup_window_handles(win, hooks);
+        assert(log.events.empty());
+    }
+
+    // 70. graphics_shutdown.S: shutdown_graphics (VA 0x4a08e0)
+    {
+        struct ShutdownLog {
+            std::vector<std::string> events;
+            GraphicsShutdownState* state = nullptr;
+            GraphicsShutdownGlobals* globals = nullptr;
+            GraphicsOwnedObject obj_d10{};
+            GraphicsOwnedObject obj_d04{};
+            GraphicsOwnedObject obj_d00{};
+            GraphicsOwnedObject obj_d0c{};
+            GraphicsOwnedObject obj_d04_replaced{};
+            ShutdownBufferRecords buf_recs{};
+            GraphicsEntryTableSlot lazy_434_slot{};
+            GraphicsEntryTable table_42c{};
+            GraphicsEntryTable table_430{};
+            GraphicsEntryTable table_438{};
+            GraphicsShutdownVector vec_d18{};
+            WindowState window{};
+            ComResource com_3a0{};
+            ComResource scratch_vb{};
+            ComResource scratch_ib{};
+            ComResource dev_res{};
+            int buf_mem0 = 0;
+            int buf_mem2 = 0;
+            int vec_mem = 0;
+        };
+
+        GraphicsShutdownState state{};
+        GraphicsShutdownGlobals globals{};
+        ShutdownLog log{};
+        log.state = &state;
+        log.globals = &globals;
+
+        static const ComResourceVtable kTrackedComVt{
+            [](ComResource* self) -> std::uint32_t {
+                auto* l = static_cast<ShutdownLog*>(self->user_data);
+                if (self == &l->com_3a0) {
+                    assert(l->state->flushing_414 == 1u);
+                    l->events.push_back("com_3a0_release");
+                } else if (self == &l->scratch_ib) {
+                    l->events.push_back("scratch_ib_release");
+                } else if (self == &l->scratch_vb) {
+                    l->events.push_back("scratch_vb_release");
+                } else if (self == &l->dev_res) {
+                    assert(l->state->flushing_414 == 0u && l->state->resource_3a0 == nullptr);
+                    l->events.push_back("device_destroy_res");
+                }
+                return 0u;
+            },
+            nullptr
+        };
+        log.com_3a0 = {&kTrackedComVt, &log};
+        log.scratch_ib = {&kTrackedComVt, &log};
+        log.scratch_vb = {&kTrackedComVt, &log};
+        log.dev_res = {&kTrackedComVt, &log};
+
+        // obj_d10 verifies shutting_down_50==1 and swaps shader_manager_bfcd04 to verify reload.
+        log.obj_d10 = {
+            [](GraphicsOwnedObject* self, std::uint32_t flags) {
+                assert(flags == 1u);
+                auto* l = static_cast<ShutdownLog*>(self->user_data);
+                assert(l->state->shutting_down_50 == 1u);
+                assert(l->globals->object_bfcd10 == &l->obj_d10);
+                l->globals->shader_manager_bfcd04 = &l->obj_d04_replaced;
+                l->events.push_back("dtor_bfcd10");
+            },
+            &log
+        };
+        log.obj_d04_replaced = {
+            [](GraphicsOwnedObject* self, std::uint32_t flags) {
+                assert(flags == 1u);
+                auto* l = static_cast<ShutdownLog*>(self->user_data);
+                assert(l->globals->object_bfcd10 == nullptr);
+                assert(l->globals->shader_manager_bfcd04 == &l->obj_d04_replaced);
+                l->events.push_back("dtor_bfcd04_replaced");
+            },
+            &log
+        };
+        log.obj_d00 = {
+            [](GraphicsOwnedObject* self, std::uint32_t flags) {
+                assert(flags == 1u);
+                auto* l = static_cast<ShutdownLog*>(self->user_data);
+                assert(l->globals->shutdown_buffers_bfcc70 == nullptr);
+                l->events.push_back("dtor_bfcd00");
+            },
+            &log
+        };
+        log.obj_d0c = {
+            [](GraphicsOwnedObject* self, std::uint32_t flags) {
+                assert(flags == 1u);
+                auto* l = static_cast<ShutdownLog*>(self->user_data);
+                assert(l->globals->object_bfcd00 == nullptr);
+                l->events.push_back("dtor_bfcd0c");
+            },
+            &log
+        };
+
+        log.buf_recs.records[0] = {&log.buf_mem0, &log.buf_mem0 + 1, &log.buf_mem0 + 1};
+        log.buf_recs.records[2] = {&log.buf_mem2, &log.buf_mem2 + 1, &log.buf_mem2 + 1};
+        log.vec_d18 = {&log.vec_mem, &log.vec_mem + 1, &log.vec_mem + 1};
+        log.window.instance = 0x500000u;
+        log.window.primary_window = 0x10u;
+        log.window.secondary_window = 0x20u;
+
+        globals.object_bfcd10 = &log.obj_d10;
+        globals.shader_manager_bfcd04 = &log.obj_d04;
+        globals.shutdown_buffers_bfcc70 = &log.buf_recs;
+        globals.object_bfcd00 = &log.obj_d00;
+        globals.object_bfcd0c = &log.obj_d0c;
+        globals.table_42c = &log.table_42c;
+        globals.table_430 = &log.table_430;
+        globals.table_434 = nullptr; // forces lazy 16-byte allocation
+        globals.table_438 = &log.table_438;
+        globals.vector_bfcd18 = &log.vec_d18;
+        globals.window_bfcc28 = &log.window;
+
+        state.shutting_down_50 = 0u;
+        state.scratch_buffer_214.index_buffer = &log.scratch_ib;
+        state.scratch_buffer_214.vertex_buffer = &log.scratch_vb;
+        state.resource_3a0 = &log.com_3a0;
+        state.device_resources.resource_290 = &log.dev_res;
+        state.handles_458[0] = 100u;
+        state.handles_458[1] = 0u;   // zero handle is still passed to CloseHandle
+        state.handles_458[2] = 200u;
+        state.handles_458[3] = 300u;
+        state.initialized_ba0 = 1u;
+
+        GraphicsShutdownHooks hooks{};
+        hooks.user_data = &log;
+        hooks.allocate_table = [](std::size_t bytes, void* ud) -> GraphicsEntryTableSlot* {
+            assert(bytes == kGraphicsEntryTableNativeBytes);
+            auto* l = static_cast<ShutdownLog*>(ud);
+            l->lazy_434_slot.reserved_0c = 0xdeadbeefu;
+            l->events.push_back("alloc_table_434");
+            return &l->lazy_434_slot;
+        };
+        hooks.release_all_entries = [](GraphicsEntryTable& tbl, void* ud) {
+            auto* l = static_cast<ShutdownLog*>(ud);
+            if (&tbl == &l->lazy_434_slot.table) {
+                assert(l->lazy_434_slot.reserved_0c == 0u);
+                l->events.push_back("release_all_434");
+            } else if (&tbl == &l->table_438) {
+                l->events.push_back("release_all_438");
+            }
+        };
+        hooks.delete_storage = [](void* ptr, void* ud) {
+            auto* l = static_cast<ShutdownLog*>(ud);
+            if (ptr == &l->buf_mem2) l->events.push_back("del_buf2");
+            else if (ptr == &l->buf_mem0) l->events.push_back("del_buf0");
+            else if (ptr == &l->buf_recs) l->events.push_back("del_buf_recs");
+            else if (ptr == &l->table_42c) l->events.push_back("del_t42c");
+            else if (ptr == &l->lazy_434_slot.table) l->events.push_back("del_t434");
+            else if (ptr == &l->table_438) l->events.push_back("del_t438");
+            else if (ptr == &l->table_430) l->events.push_back("del_t430");
+            else if (ptr == &l->vec_mem) l->events.push_back("del_vec_mem");
+            else if (ptr == &l->vec_d18) l->events.push_back("del_vec_d18");
+            else l->events.push_back("del_unknown");
+        };
+        hooks.flush_resources = [](GraphicsShutdownState& st, void* ud) {
+            assert(st.flushing_414 == 1u);
+            static_cast<ShutdownLog*>(ud)->events.push_back("flush_resources");
+        };
+        hooks.window_cleanup_hooks.user_data = &log;
+        hooks.window_cleanup_hooks.destroy_window = [](std::uint32_t hwnd, void* ud) -> std::int32_t {
+            static_cast<ShutdownLog*>(ud)->events.push_back("win_destroy:" + std::to_string(hwnd));
+            return 1;
+        };
+        hooks.window_cleanup_hooks.unregister_class = [](const char16_t*,
+                                                         std::uint32_t inst,
+                                                         void* ud) -> std::int32_t {
+            static_cast<ShutdownLog*>(ud)->events.push_back("win_unreg:" + std::to_string(inst));
+            return 1;
+        };
+        hooks.close_handle = [](std::uint32_t h, void* ud) -> std::int32_t {
+            auto* l = static_cast<ShutdownLog*>(ud);
+            if (h == 200u) {
+                // Mutate handles_458[0] during CloseHandle(handles[2]) to verify load-after-first-close.
+                assert(l->state->handles_458[2] == 200u);
+                l->state->handles_458[0] = 101u;
+            }
+            l->events.push_back("close:" + std::to_string(h));
+            return 1;
+        };
+
+        shutdown_graphics(state, globals, hooks);
+
+        assert(state.shutting_down_50 == 1u);
+        assert(state.flushing_414 == 0u);
+        assert(state.resource_3a0 == nullptr);
+        assert(state.initialized_ba0 == 0u);
+        for (std::uint32_t h : state.handles_458) assert(h == 0u);
+        assert(globals.object_bfcd10 == nullptr);
+        assert(globals.shader_manager_bfcd04 == nullptr);
+        assert(globals.shutdown_buffers_bfcc70 == nullptr);
+        assert(globals.object_bfcd00 == nullptr);
+        assert(globals.object_bfcd0c == nullptr);
+        assert(globals.table_42c == nullptr && globals.table_430 == nullptr &&
+               globals.table_434 == nullptr && globals.table_438 == nullptr);
+        assert(globals.vector_bfcd18 == nullptr);
+        assert(log.vec_d18.begin == nullptr && log.vec_d18.end == nullptr &&
+               log.vec_d18.capacity == nullptr);
+        assert(log.window.primary_window == 0u && log.window.secondary_window == 0u &&
+               log.window.instance == 0u);
+
+        const std::vector<std::string> expected_events = {
+            "dtor_bfcd10",
+            "dtor_bfcd04_replaced",
+            "del_buf2",
+            "del_buf0",
+            "del_buf_recs",
+            "dtor_bfcd00",
+            "dtor_bfcd0c",
+            "alloc_table_434",
+            "release_all_434",
+            "release_all_438",
+            "del_t42c",
+            "del_t434",
+            "del_t438",
+            "del_t430",
+            "scratch_ib_release",
+            "scratch_vb_release",
+            "del_vec_mem",
+            "del_vec_d18",
+            "flush_resources",
+            "com_3a0_release",
+            "device_destroy_res",
+            "win_destroy:16",
+            "win_destroy:32",
+            "win_unreg:5242880",
+            "close:200",
+            "close:101",
+            "close:300",
+            "close:0",
+        };
+        assert(log.events == expected_events);
+    }
+
+    std::cout << "PASS: subsystems/render all 70 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, and shutdown suites\n";
     return 0;
 }

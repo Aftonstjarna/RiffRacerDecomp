@@ -6,7 +6,11 @@
 // Decomp/native/{shader_base_destructor,shader_boolean_callback,shader_boolean_register,
 //   shader_basic2d_ctor,shader_drawprim_ctor,shader_depthwrite_ctor,shader_drift_ctor,
 //   shader_fxaa_ctor,shader_global_resource_construct,shader_camera_environment_set,
-//   shader_skin_matrix_array_set,shader_material_diffuse_set,device_indexed_handle_select}.S,
+//   shader_skin_matrix_array_set,shader_material_diffuse_set,device_indexed_handle_select,
+//   graphics_range_destroy_430,graphics_range_destroy_434,graphics_range_destroy_438,
+//   graphics_table_dispose_42c,graphics_table_dispose_430,graphics_table_dispose_434,
+//   graphics_table_dispose_438,shutdown_buffer_records_destroy,window_handles_cleanup,
+//   graphics_shutdown}.S,
 // and consolidated oracle-verified batches:
 //   Shader: source-56, source-60, source-200, source-203, source-249, source-251,
 //           source-252, source-253, source-383, source-570
@@ -1451,5 +1455,223 @@ Record68* copy_construct_record68(Record68& dst, const Record68& src);
 Record68* copy_record68_range(const Record68* first,
                               const Record68* last,
                               Record68* destination);
+
+// ---------------------------------------------------------------------------
+// Consolidated Native Graphics Shutdown, Table Disposal, Range Destroy,
+// and Window Cleanup Routines (10)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kAnimationResourceMetadataVa = 0x00baac7cu;
+inline constexpr std::uint32_t kModelResourceMetadataVa = 0x00baac9cu;
+inline constexpr std::uint32_t kTextureResourceMetadataVa = 0x00baac54u;
+inline constexpr std::uint16_t kGraphicsResourceManagerGuardWord = 0x0100u;
+inline constexpr std::uint8_t kGraphicsResourceManagerGuardByte = 0x5cu;
+inline constexpr std::size_t kGraphicsResourceManagerNativeBytes = 0x58u;
+inline constexpr std::size_t kGraphicsEntryTableNativeBytes = 0x10u;
+inline constexpr char16_t kWindowClassName[] = u"Octane5WindowClass";
+
+struct GraphicsResourceRecord {
+    std::int32_t name_offset = 0;
+    std::uint32_t references = 0;
+};
+static_assert(sizeof(GraphicsResourceRecord) == 8, "GraphicsResourceRecord size mismatch");
+
+// 0x58-byte lazy-initialized graphics resource manager wrapper
+// (animation 0xc0d3dc / model 0xc0d3e0 / texture 0xc0d3f0).
+struct GraphicsResourceManagerShell {
+    std::uint16_t head_guard_word = 0;          // +0x00 (set to 0x0100 on lazy init)
+    std::uint8_t head_guard_byte = 0;           // +0x02 (set to 0x5c on lazy init)
+    std::uint8_t padding_03 = 0;
+    std::int16_t* handle_to_dense = nullptr;    // +0x04 in 32-bit original
+    GraphicsResourceRecord* records = nullptr;  // +0x28 in 32-bit original
+    std::uint32_t metadata_va = 0;
+    std::uint16_t tail_guard_word = 0;          // +0x54 (set to 0x0100 on lazy init)
+    std::uint8_t tail_guard_byte = 0;           // +0x56 (set to 0x5c on lazy init)
+    std::uint8_t padding_57 = 0;
+    void* user_data = nullptr;
+};
+
+struct GraphicsRangeDestroyHooks {
+    GraphicsResourceManagerShell* (*allocate_manager)(std::size_t bytes,
+                                                      void* user_data) = nullptr;
+    void (*construct_manager)(GraphicsResourceManagerShell& manager,
+                              std::uint32_t metadata_va,
+                              void* user_data) = nullptr;
+    void (*remove_handle)(GraphicsResourceManagerShell& manager,
+                          std::int32_t handle,
+                          void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsTableDisposeHooks {
+    void (*destroy_range)(GraphicsEntry* begin,
+                          GraphicsEntry* end,
+                          void* user_data) = nullptr;
+    void (*delete_storage)(void* ptr, void* user_data) = nullptr;
+    void (*delete_table)(GraphicsEntryTable* table, void* user_data) = nullptr;
+    GraphicsRangeDestroyHooks range_hooks{};
+    void* user_data = nullptr;
+};
+
+struct ShutdownBufferRecord {
+    void* begin = nullptr;
+    void* end = nullptr;
+    void* capacity = nullptr;
+};
+
+// Decomp/native/shutdown_buffer_records_destroy.S (VA 0x49fbd0..0x49fc41).
+// Three 12-byte vector triples (+0x00, +0x0c, +0x18), deleted in reverse order.
+struct ShutdownBufferRecords {
+    ShutdownBufferRecord records[3]{};
+};
+
+struct ShutdownBufferRecordsHooks {
+    void (*delete_storage)(void* ptr, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// Decomp/native/window_handles_cleanup.S (VA 0x48c690..0x48c6d5).
+struct WindowCleanupHooks {
+    std::int32_t (*destroy_window)(std::uint32_t hwnd, void* user_data) = nullptr;
+    std::int32_t (*unregister_class)(const char16_t* class_name,
+                                     std::uint32_t instance,
+                                     void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsOwnedObject {
+    void (*destroy)(GraphicsOwnedObject* self, std::uint32_t flags) = nullptr;
+    void* user_data = nullptr;
+};
+
+// 16-byte extended table header allocated lazily by graphics_shutdown (0xc0d434 / 0xc0d438).
+struct GraphicsEntryTableSlot {
+    GraphicsEntryTable table{};
+    std::uint32_t reserved_0c = 0;
+};
+
+struct GraphicsShutdownVector {
+    void* begin = nullptr;
+    void* end = nullptr;
+    void* capacity = nullptr;
+};
+
+struct GraphicsShutdownGlobals {
+    GraphicsOwnedObject* object_bfcd10 = nullptr;                  // 0xbfcd10
+    GraphicsOwnedObject* shader_manager_bfcd04 = nullptr;          // 0xbfcd04
+    ShutdownBufferRecords* shutdown_buffers_bfcc70 = nullptr;      // 0xbfcc70
+    GraphicsOwnedObject* object_bfcd00 = nullptr;                  // 0xbfcd00
+    GraphicsOwnedObject* object_bfcd0c = nullptr;                  // 0xbfcd0c
+    GraphicsEntryTable* table_42c = nullptr;                       // 0xc0d42c
+    GraphicsEntryTable* table_430 = nullptr;                       // 0xc0d430
+    GraphicsEntryTable* table_434 = nullptr;                       // 0xc0d434
+    GraphicsEntryTable* table_438 = nullptr;                       // 0xc0d438
+    GraphicsResourceManagerShell* animation_manager_3dc = nullptr; // 0xc0d3dc
+    GraphicsResourceManagerShell* model_manager_3e0 = nullptr;     // 0xc0d3e0
+    GraphicsResourceManagerShell* texture_manager_3f0 = nullptr;   // 0xc0d3f0
+    GraphicsShutdownVector* vector_bfcd18 = nullptr;               // 0xbfcd18
+    WindowState* window_bfcc28 = nullptr;                          // 0xbfcc28
+};
+
+struct GraphicsShutdownState {
+    std::uint8_t shutting_down_50 = 0;       // +0x50 (set to 1 on entry)
+    ScratchBuffer scratch_buffer_214{};      // +0x214 (released via 0x542a40)
+    ComResource* resource_3a0 = nullptr;     // +0x3a0 (COM Release via vtable+8)
+    std::uint8_t flushing_414 = 0;           // +0x414 (1 during flush/release, then 0)
+    std::uint32_t handles_458[4]{};          // +0x458..+0x464 (closed as [2],[0],[3],[1])
+    std::uint8_t initialized_ba0 = 0;        // +0xba0 (cleared to 0 at exit)
+    DeviceResources device_resources{};      // torn down via destroy_device (0x4a5c40)
+    void* resource_subobject_3a0 = nullptr;  // opaque pointer for flush_resources (0x542f80)
+};
+
+struct GraphicsShutdownHooks {
+    GraphicsEntryTableSlot* (*allocate_table)(std::size_t bytes, void* user_data) = nullptr;
+    void (*delete_storage)(void* ptr, void* user_data) = nullptr;
+    void (*destroy_shutdown_buffers)(ShutdownBufferRecords& records,
+                                     void* user_data) = nullptr;
+    void (*release_all_entries)(GraphicsEntryTable& table, void* user_data) = nullptr;
+    void (*dispose_table_42c)(GraphicsShutdownGlobals& globals, void* user_data) = nullptr;
+    void (*dispose_table_434)(GraphicsShutdownGlobals& globals, void* user_data) = nullptr;
+    void (*dispose_table_438)(GraphicsShutdownGlobals& globals, void* user_data) = nullptr;
+    void (*dispose_table_430)(GraphicsShutdownGlobals& globals, void* user_data) = nullptr;
+    void (*release_scratch)(ScratchBuffer& buffer, void* user_data) = nullptr;
+    void (*flush_resources)(GraphicsShutdownState& state, void* user_data) = nullptr;
+    void (*destroy_device_hook)(DeviceResources& device, void* user_data) = nullptr;
+    void (*cleanup_window)(WindowState& window, void* user_data) = nullptr;
+    std::int32_t (*close_handle)(std::uint32_t handle, void* user_data) = nullptr;
+    GraphicsEntryReleaseHooks entry_release_hooks{};
+    GraphicsTableDisposeHooks table_42c_hooks{};
+    GraphicsTableDisposeHooks table_434_hooks{};
+    GraphicsTableDisposeHooks table_438_hooks{};
+    GraphicsTableDisposeHooks table_430_hooks{};
+    DeviceDestroyHooks device_destroy_hooks{};
+    WindowCleanupHooks window_cleanup_hooks{};
+    void* user_data = nullptr;
+};
+
+// Decomp/native/graphics_range_destroy_430.S (VA 0x49d820..0x49d990).
+// Destroys [begin, end) releasing virtual-base refcounted resource (+0x08) and
+// non-negative animation resource handle (+0x04) via manager 0xc0d3dc (metadata 0xbaac7c).
+void destroy_graphics_range_430(GraphicsEntry* begin,
+                                GraphicsEntry* end,
+                                GraphicsResourceManagerShell*& animation_manager,
+                                const GraphicsRangeDestroyHooks& hooks = {});
+
+// Decomp/native/graphics_range_destroy_434.S (VA 0x49d990..0x49db00).
+// Destroys [begin, end) via model resource manager 0xc0d3e0 (metadata 0xbaac9c).
+void destroy_graphics_range_434(GraphicsEntry* begin,
+                                GraphicsEntry* end,
+                                GraphicsResourceManagerShell*& model_manager,
+                                const GraphicsRangeDestroyHooks& hooks = {});
+
+// Decomp/native/graphics_range_destroy_438.S (VA 0x49d6b0..0x49d820).
+// Destroys [begin, end) via texture resource manager 0xc0d3f0 (metadata 0xbaac54).
+void destroy_graphics_range_438(GraphicsEntry* begin,
+                                GraphicsEntry* end,
+                                GraphicsResourceManagerShell*& texture_manager,
+                                const GraphicsRangeDestroyHooks& hooks = {});
+
+// Decomp/native/graphics_table_dispose_42c.S (VA 0x4b2cc0..0x4b2d19).
+// Disposes global table 0xc0d42c using destroy_graphics_range_434 (VA 0x49d990).
+void dispose_graphics_table_42c(GraphicsEntryTable*& table_slot,
+                                GraphicsResourceManagerShell*& model_manager,
+                                const GraphicsTableDisposeHooks& hooks = {});
+
+// Decomp/native/graphics_table_dispose_430.S (VA 0x4b2c00..0x4b2c59).
+// Disposes global table 0xc0d430 using destroy_graphics_range_430 (VA 0x49d820).
+void dispose_graphics_table_430(GraphicsEntryTable*& table_slot,
+                                GraphicsResourceManagerShell*& animation_manager,
+                                const GraphicsTableDisposeHooks& hooks = {});
+
+// Decomp/native/graphics_table_dispose_434.S (VA 0x4b2c60..0x4b2cb9).
+// Disposes global table 0xc0d434 using destroy_graphics_range_434 (VA 0x49d990).
+void dispose_graphics_table_434(GraphicsEntryTable*& table_slot,
+                                GraphicsResourceManagerShell*& model_manager,
+                                const GraphicsTableDisposeHooks& hooks = {});
+
+// Decomp/native/graphics_table_dispose_438.S (VA 0x4b2ba0..0x4b2bf9).
+// Disposes global table 0xc0d438 using destroy_graphics_range_438 (VA 0x49d6b0).
+void dispose_graphics_table_438(GraphicsEntryTable*& table_slot,
+                                GraphicsResourceManagerShell*& texture_manager,
+                                const GraphicsTableDisposeHooks& hooks = {});
+
+// Decomp/native/shutdown_buffer_records_destroy.S (VA 0x49fbd0..0x49fc41).
+// Deletes non-null buffer storage in reverse order (record 2, 1, 0) and clears triples.
+void destroy_shutdown_buffer_records(ShutdownBufferRecords& records,
+                                     const ShutdownBufferRecordsHooks& hooks = {});
+
+// Decomp/native/window_handles_cleanup.S (VA 0x48c690..0x48c6d5).
+// Destroys primary/secondary window handles (+0x04, +0x08), unregisters
+// "Octane5WindowClass" if instance (+0x00) is non-zero, and clears all three slots.
+void cleanup_window_handles(WindowState& window,
+                            const WindowCleanupHooks& hooks = {});
+
+// Decomp/native/graphics_shutdown.S (VA 0x4a08e0..0x4a0ae1).
+// Full wsGraphics shutdown sequence coordinating owned objects, buffer records,
+// table entry releases, four table disposals (42c/434/438/430), scratch buffer,
+// resource flush & COM release, device destroy, window cleanup, and handle close.
+void shutdown_graphics(GraphicsShutdownState& state,
+                       GraphicsShutdownGlobals& globals,
+                       const GraphicsShutdownHooks& hooks = {});
 
 } // namespace rr::recovered::render

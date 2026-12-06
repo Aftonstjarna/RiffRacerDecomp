@@ -34,10 +34,18 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `Decomp/native/shader_*.S`), device handle select, device
    lifecycle (`destroy`, `defaults`, texture cache, pending targets), query
    create/release (`source-31`, `source-94`), presentation parameters & minimum
-   caps (`source-198`, `source-406`), window frame, secondary window, and
-   message pump (`source-46`, `source-166`, `source-245`), scratch buffer
-   allocate/release (`source-63`, `source-298`), graphics entry
-   release/release-all (`source-293`, `source-294`), `Record48` zero-copy
+   caps (`source-198`, `source-406`), window frame, secondary window, message
+   pump, and window handles cleanup (`source-46`, `source-166`, `source-245`,
+   `window_handles_cleanup.S`), scratch buffer allocate/release (`source-63`,
+   `source-298`), graphics entry release/release-all (`source-293`,
+   `source-294`), graphics entry range destroy (`destroy_graphics_range_{430,434,438}`,
+   `graphics_range_destroy_{430,434,438}.S`), graphics table disposal
+   (`dispose_graphics_table_{42c,430,434,438}`,
+   `graphics_table_dispose_{42c,430,434,438}.S`), shutdown buffer records
+   destroy (`destroy_shutdown_buffer_records`,
+   `shutdown_buffer_records_destroy.S`), and full `wsGraphics` shutdown
+   (`shutdown_graphics`, `graphics_shutdown.S`; completes
+   `graphics_range_destroy_*` and `graphics_table_dispose_*`), `Record48` zero-copy
    construct, copy-retain, range copy-retain, and partial default-construct
    (`source-420`, `source-452`, `source-917`, `source-1311`; completes
    `record48-*`), `Record24` growth-capacity, storage allocate, range copy,
