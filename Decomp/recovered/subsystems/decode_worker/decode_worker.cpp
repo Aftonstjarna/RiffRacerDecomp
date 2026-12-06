@@ -1,5 +1,6 @@
 #include "decode_worker.hpp"
 
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -35,6 +36,28 @@ StereoChannelCallbackFn resolve_stereo_callback(const AudioDecoder* decoder,
         return hooks.resolve_callback(decoder->stereo_callback_address, hooks.user_data);
     }
     return hooks.callback;
+}
+
+void* alloc_cache_block(std::size_t bytes, const AudioBufferCacheHooks& hooks) {
+    if (hooks.allocate_block != nullptr) {
+        return hooks.allocate_block(bytes, hooks.user_data);
+    }
+    return std::malloc(bytes);
+}
+
+void free_cache_block(void* block, const AudioBufferCacheHooks& hooks) {
+    if (hooks.free_block != nullptr) {
+        hooks.free_block(block, hooks.user_data);
+        return;
+    }
+    std::free(block);
+}
+
+void write_u32_le(std::uint8_t* dst, std::uint32_t value) {
+    dst[0] = static_cast<std::uint8_t>(value & 0xffu);
+    dst[1] = static_cast<std::uint8_t>((value >> 8u) & 0xffu);
+    dst[2] = static_cast<std::uint8_t>((value >> 16u) & 0xffu);
+    dst[3] = static_cast<std::uint8_t>((value >> 24u) & 0xffu);
 }
 
 } // namespace
@@ -812,6 +835,293 @@ std::int32_t audio_resample_phase_at_count(const AudioDecoder* decoder,
         }
     } while (--count != 0);
     return phase;
+}
+
+void buffer_pack_high_three_bytes(AudioByteBuffer* buffer) {
+    if (buffer == nullptr) {
+        return;
+    }
+    std::uint32_t read_offset = 0u;
+    std::uint32_t write_offset = 0u;
+    // Preserve original unsigned 32-bit next-group addition and comparison.
+    while (static_cast<std::uint32_t>(read_offset + 4u) <= buffer->size) {
+        buffer->data[write_offset] = buffer->data[read_offset + 1u];
+        buffer->data[write_offset + 1u] = buffer->data[read_offset + 2u];
+        buffer->data[write_offset + 2u] = buffer->data[read_offset + 3u];
+        read_offset += 4u;
+        write_offset += 3u;
+    }
+    buffer->size = write_offset;
+}
+
+std::uint32_t audio_flag_selected_product(const AudioDecoder* decoder,
+                                          std::uint32_t multiplier) {
+    if (decoder == nullptr) {
+        return 0u;
+    }
+    if ((decoder->output_flags & kAudioFlag24BitOutput) != 0u) {
+        return static_cast<std::uint32_t>((decoder->output_common_factor * multiplier) << 2u);
+    }
+    return static_cast<std::uint32_t>(
+        decoder->output_common_factor * decoder->output_ordinary_factor * multiplier);
+}
+
+std::int32_t audio_decoder_reset_buffers(AudioDecoder* decoder,
+                                         const AudioDecoderResetBuffersHooks& hooks) {
+    if (decoder == nullptr) {
+        return -1;
+    }
+    const std::uint32_t external_size = decoder->external_buffer_size_2434;
+    const std::uint32_t internal_addr = hooks.self_address_32 + kAudioDecoderInternalBufferOffset;
+    std::uint8_t* const internal_ptr =
+        &decoder->decode_buffer_4da8[kAudioDecoderInternalBufferOffset - 0x4da8u];
+
+    decoder->state_6ce0 = 0u;
+    decoder->state_6cb0 = 0u;
+    decoder->buffered_ptr_6ca8 = internal_addr;
+    decoder->buffered_ptr_6cac = internal_addr;
+    if (hooks.out_buffered_6ca8 != nullptr) {
+        *hooks.out_buffered_6ca8 = internal_ptr;
+    }
+    if (hooks.out_buffered_6cac != nullptr) {
+        *hooks.out_buffered_6cac = internal_ptr;
+    }
+    decoder->state_4da4 = 0u;
+
+    if (hooks.fill_memory != nullptr) {
+        hooks.fill_memory(
+            hooks.external_buffer, 0, static_cast<std::size_t>(external_size), hooks.user_data);
+        hooks.fill_memory(
+            decoder->decode_buffer_4da8, 0, sizeof(decoder->decode_buffer_4da8), hooks.user_data);
+    } else {
+        if (hooks.external_buffer != nullptr && external_size != 0u) {
+            std::memset(hooks.external_buffer, 0, static_cast<std::size_t>(external_size));
+        }
+        std::memset(decoder->decode_buffer_4da8, 0, sizeof(decoder->decode_buffer_4da8));
+    }
+
+    // Original clears 0x22 bytes at +0x254C (two 16-byte XMM stores + 16-bit word),
+    // leaving saved_frame_bytes[0x22..0x23] untouched.
+    std::memset(decoder->saved_frame_bytes, 0, 0x22u);
+    decoder->state_240c = 0u;
+    decoder->state_2408 = 0u;
+
+    if (hooks.fill_memory != nullptr) {
+        hooks.fill_memory(
+            decoder->decode_buffer_0008, 0, sizeof(decoder->decode_buffer_0008), hooks.user_data);
+    } else {
+        std::memset(decoder->decode_buffer_0008, 0, sizeof(decoder->decode_buffer_0008));
+    }
+    return 0;
+}
+
+std::int32_t audio_decoder_reset_state(AudioDecoder* decoder,
+                                       const AudioDecoderResetStateHooks& hooks) {
+    if (decoder == nullptr) {
+        return -1;
+    }
+    if (hooks.reset_buffers != nullptr) {
+        (void)hooks.reset_buffers(decoder, hooks.user_data);
+    } else {
+        (void)audio_decoder_reset_buffers(decoder, hooks.reset_buffers_hooks);
+    }
+    if (hooks.reset_stream != nullptr) {
+        hooks.reset_stream(decoder, hooks.user_data);
+    }
+    if (hooks.heap_buffer_4d40 != nullptr) {
+        if (*hooks.heap_buffer_4d40 != nullptr) {
+            if (hooks.free_block != nullptr) {
+                hooks.free_block(*hooks.heap_buffer_4d40, hooks.user_data);
+            } else {
+                std::free(*hooks.heap_buffer_4d40);
+            }
+            *hooks.heap_buffer_4d40 = nullptr;
+            decoder->heap_buffer_addr_4d40 = 0u;
+        }
+    } else if (decoder->heap_buffer_addr_4d40 != 0u) {
+        if (hooks.free_block != nullptr) {
+            hooks.free_block(
+                reinterpret_cast<void*>(static_cast<std::uintptr_t>(decoder->heap_buffer_addr_4d40)),
+                hooks.user_data);
+        }
+        decoder->heap_buffer_addr_4d40 = 0u;
+    }
+    decoder->state_6cd0 = 0u;
+    decoder->state_6cc4 = 1u;
+    decoder->state_6cc8 = 0u;
+    return 0;
+}
+
+std::int32_t audio_decoder_close_reset(AudioDecoder* decoder,
+                                       const AudioDecoderCloseHooks& hooks) {
+    if (decoder == nullptr) {
+        return -1;
+    }
+    const AudioCloseCallbackFn close_cb =
+        hooks.resolve_close_callback != nullptr
+            ? hooks.resolve_close_callback(decoder->backend_table_address, hooks.user_data)
+            : hooks.close_callback;
+    if (close_cb != nullptr) {
+        close_cb(decoder, hooks.user_data);
+    }
+    if (decoder->state_0004 != 0u) {
+        decoder->output_flags = 0u;
+        decoder->state_6cf8 = 0u;
+        decoder->output_common_factor = 0u;
+        decoder->state_0004 = 0u;
+    }
+    if (hooks.reset_state != nullptr) {
+        (void)hooks.reset_state(decoder, hooks.user_data);
+    } else {
+        (void)audio_decoder_reset_state(decoder, hooks.reset_state_hooks);
+    }
+    return 0;
+}
+
+void audio_buffer_dispose_cached(AudioChunkBuffer* buffer,
+                                 const AudioBufferCacheHooks& hooks) {
+    if (buffer == nullptr) {
+        return;
+    }
+    AudioChunk* node = buffer->cached_head;
+    while (node != nullptr) {
+        AudioChunk* const next = node->next;
+        free_cache_block(const_cast<std::uint8_t*>(node->data), hooks);
+        free_cache_block(node, hooks);
+        node = next;
+    }
+    buffer->other[kAudioChunkBufferCachedCountIndex] = 0u;
+    buffer->other[kAudioChunkBufferRecycledRawIndex] = 0u;
+    buffer->cached_head = nullptr;
+}
+
+std::int32_t audio_buffer_rebalance_cache(AudioChunkBuffer* buffer,
+                                          const AudioBufferCacheHooks& hooks) {
+    if (buffer == nullptr) {
+        return -1;
+    }
+    while (buffer->other[kAudioChunkBufferCachedCountIndex] >
+           buffer->other[kAudioChunkBufferCacheLimitIndex]) {
+        AudioChunk* const node = buffer->cached_head;
+        if (node == nullptr) {
+            return -1;
+        }
+        buffer->cached_head = node->next;
+        free_cache_block(const_cast<std::uint8_t*>(node->data), hooks);
+        free_cache_block(node, hooks);
+        buffer->other[kAudioChunkBufferCachedCountIndex] -= 1u;
+    }
+    while (buffer->other[kAudioChunkBufferCachedCountIndex] <
+           buffer->other[kAudioChunkBufferCacheLimitIndex]) {
+        void* const raw_node = alloc_cache_block(sizeof(AudioChunk), hooks);
+        if (raw_node == nullptr) {
+            return -1;
+        }
+        AudioChunk* const node = static_cast<AudioChunk*>(raw_node);
+        const std::uint32_t chunk_size = buffer->other[kAudioChunkBufferChunkSizeIndex];
+        node->capacity = signed_word(chunk_size);
+        void* const payload = alloc_cache_block(static_cast<std::size_t>(chunk_size), hooks);
+        node->data = static_cast<const std::uint8_t*>(payload);
+        if (payload == nullptr) {
+            free_cache_block(node, hooks);
+            return -1;
+        }
+        node->length = 0;
+        node->next = buffer->cached_head;
+        buffer->other[kAudioChunkBufferCachedCountIndex] += 1u;
+        buffer->cached_head = node;
+    }
+    return 0;
+}
+
+std::int32_t audio_buffer_reset(AudioChunkBuffer* buffer,
+                                const AudioBufferResetHooks& hooks) {
+    if (buffer == nullptr) {
+        return -1;
+    }
+    while (buffer->first != nullptr) {
+        AudioChunk* const node = buffer->first;
+        buffer->first = node->next;
+        if (buffer->other[kAudioChunkBufferCachedCountIndex] <
+            buffer->other[kAudioChunkBufferCacheLimitIndex]) {
+            node->next = buffer->cached_head;
+            buffer->other[kAudioChunkBufferCachedCountIndex] += 1u;
+            buffer->cached_head = node;
+        } else {
+            free_cache_block(const_cast<std::uint8_t*>(node->data), hooks.cache_hooks);
+            free_cache_block(node, hooks.cache_hooks);
+        }
+    }
+    // Rebalance return value survives the active-field zero stores below.
+    const std::int32_t status =
+        hooks.rebalance_cache != nullptr
+            ? hooks.rebalance_cache(buffer, hooks.user_data)
+            : audio_buffer_rebalance_cache(buffer, hooks.cache_hooks);
+    buffer->first = nullptr;
+    buffer->last = nullptr;
+    buffer->length = 0;
+    buffer->cursor = 0;
+    buffer->saved_cursor = 0;
+    buffer->other[kAudioChunkBufferCommittedBaseIndex] = 0u;
+    return status;
+}
+
+std::int32_t audio_buffered_backend_initialize(AudioDecoder* decoder,
+                                               const AudioBufferedBackendInitHooks& hooks) {
+    if (decoder == nullptr) {
+        return -1;
+    }
+    decoder->buffer.head = 0u;
+    decoder->buffer.tail = 0u;
+    decoder->buffer.buffered_bytes = 0u;
+    decoder->buffer.position = 0u;
+    decoder->buffer.checkpoint = 0u;
+    decoder->buffer.committed_base = 0u;
+
+    if (hooks.chunk_buffer != nullptr) {
+        hooks.chunk_buffer->first = nullptr;
+        hooks.chunk_buffer->last = nullptr;
+        hooks.chunk_buffer->length = 0;
+        hooks.chunk_buffer->cursor = 0;
+        hooks.chunk_buffer->saved_cursor = 0;
+        hooks.chunk_buffer->other[kAudioChunkBufferCommittedBaseIndex] = 0u;
+    }
+
+    if (hooks.rebalance_cache != nullptr) {
+        (void)hooks.rebalance_cache(&decoder->buffer, hooks.user_data);
+    } else if (hooks.chunk_buffer != nullptr) {
+        (void)audio_buffer_rebalance_cache(hooks.chunk_buffer, hooks.cache_hooks);
+        decoder->buffer.recycled_count =
+            hooks.chunk_buffer->other[kAudioChunkBufferCachedCountIndex];
+    }
+
+    decoder->stream_flags |= kStreamFlagSuppressPositionAccounting;
+    decoder->state_6d40 = 0;
+    decoder->cached_position = 0u;
+    return 0;
+}
+
+std::int32_t audio_callback_backend_select(AudioDecoder* decoder,
+                                           std::uint32_t handle,
+                                           const AudioCallbackBackendSelectHooks& hooks) {
+    if (decoder == nullptr) {
+        return -1;
+    }
+    decoder->state_6d40 = -1;
+    write_u32_le(&decoder->unknown_6D48[0], 0xffffffffu);
+    write_u32_le(&decoder->unknown_6D48[4], handle);
+    decoder->stream_flags = kStreamFlagAlternateInput;
+    decoder->backend_table_address = kAudioCallbackBackendTableAddress;
+
+    const AudioBackendInitFn init_cb =
+        hooks.resolve_init_backend != nullptr
+            ? hooks.resolve_init_backend(decoder->backend_table_address, hooks.user_data)
+            : hooks.init_backend;
+    if (init_cb == nullptr) {
+        return -1;
+    }
+    const std::int32_t init_result = init_cb(decoder, hooks.user_data);
+    return init_result >= 0 ? 0 : -1;
 }
 
 } // namespace rr::recovered::decode_worker

@@ -63,13 +63,20 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `scalar_deleting_destructor`), unified `0x6FC8`-byte `AudioDecoder`
    lifecycle (`create_audio_decoder`, `reset_format_state`,
    `get_name_buffers`, `update_name_state`, `clear_decoder_metadata`,
-   `audio_unavailable_callback`), audio memory seek/read callbacks, stream
-   commit/query/read-exact/shift/append/backend-reset, buffer position
-   adjust/advance (`audio_buffer_adjust_position`,
-   `audio_buffer_advance_position`), linked chunk-buffer range read & buffered
-   exact-read callback (`audio_buffer_read_range`,
-   `audio_buffered_read_exact_callback`), audio input read dispatch &
-   accumulating read loop (`audio_input_read_dispatch`,
+   `audio_unavailable_callback`, `audio_decoder_reset_buffers`,
+   `audio_decoder_reset_state`, `audio_decoder_close_reset`), output buffer
+   packing and flag-selected sizing (`buffer_pack_high_three_bytes`,
+   `audio_flag_selected_product`; `source-914`, `source-916`, completes
+   `buffer-*`), audio memory seek/read callbacks, stream
+   commit/query/read-exact/shift/append/backend-reset, buffered/callback
+   backend init and select (`audio_buffered_backend_initialize`,
+   `audio_callback_backend_select`), chunk-buffer cache dispose/rebalance/reset
+   (`audio_buffer_dispose_cached`, `audio_buffer_rebalance_cache`,
+   `audio_buffer_reset`), buffer position adjust/advance
+   (`audio_buffer_adjust_position`, `audio_buffer_advance_position`), linked
+   chunk-buffer range read & buffered exact-read callback
+   (`audio_buffer_read_range`, `audio_buffered_read_exact_callback`), audio
+   input read dispatch & accumulating read loop (`audio_input_read_dispatch`,
    `audio_input_read_loop`), bitstream 16-bit reader (`audio_bitstream_read16`),
    frame header plausibility/compatibility (`audio_frame_header_plausible`,
    `audio_frame_headers_compatible`), buffered frame reuse
@@ -77,7 +84,8 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    (`audio_unity_arrays_initialize`), even-entry index compaction
    (`audio_index_compact_even`), stereo bridge, and Q15 resample phase & output
    count (`audio_resample_phase_at_count`, `audio_resample_output_count`,
-   `source-246`..`source-2240`; completes the `audio-*` batch cluster).
+   `source-246`..`source-2240` plus reviewed `Decomp/native/audio_*.S`;
+   completes the `audio-*` and `buffer-*` batch clusters).
 6. **`network/`** (`integrated`): `WsNetworkCloudStorage`, `WsNetworkHTTP`,
    `HttpConnection` reset, HTTP response string erase / request header append,
    cloud device select, `ApplicationService` ctor, and the four

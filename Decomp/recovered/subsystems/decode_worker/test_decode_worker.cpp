@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -2037,6 +2038,694 @@ void test_audio_resample_phase_at_count() {
     assert(std::memcmp(&decoder, &before, sizeof(decoder)) == 0);
 }
 
+void test_buffer_pack_high_three_bytes() {
+    buffer_pack_high_three_bytes(nullptr);
+
+    // Null data pointer is valid for sizes 0..3 and only clears size to 0.
+    for (std::uint32_t sz = 0u; sz <= 3u; ++sz) {
+        AudioByteBuffer b{nullptr, 0x13579bdfu, sz};
+        buffer_pack_high_three_bytes(&b);
+        assert(b.data == nullptr);
+        assert(b.unknown_04 == 0x13579bdfu);
+        assert(b.size == 0u);
+    }
+
+    // Exercise lengths 0..67 and 1027 with external guards and untouched trailing bytes.
+    std::vector<std::uint32_t> lengths;
+    for (std::uint32_t len = 0u; len <= 67u; ++len) {
+        lengths.push_back(len);
+    }
+    lengths.push_back(1027u);
+
+    for (const std::uint32_t len : lengths) {
+        std::vector<std::uint8_t> storage(len + 16u, 0xEEu);
+        for (std::uint32_t i = 0u; i < len; ++i) {
+            storage[8u + i] = static_cast<std::uint8_t>((i * 37u + 13u) & 0xffu);
+        }
+        const std::vector<std::uint8_t> original = storage;
+        AudioByteBuffer b{storage.data() + 8u, 0xCAFEBABEu, len};
+        buffer_pack_high_three_bytes(&b);
+
+        const std::uint32_t groups = len / 4u;
+        const std::uint32_t expected_size = groups * 3u;
+        assert(b.data == storage.data() + 8u);
+        assert(b.unknown_04 == 0xCAFEBABEu);
+        assert(b.size == expected_size);
+
+        // External guards intact.
+        for (std::size_t i = 0u; i < 8u; ++i) {
+            assert(storage[i] == 0xEEu);
+            assert(storage[8u + len + i] == 0xEEu);
+        }
+        // Packed bytes match bytes 1,2,3 of each 4-byte group.
+        for (std::uint32_t g = 0u; g < groups; ++g) {
+            assert(storage[8u + g * 3u + 0u] == original[8u + g * 4u + 1u]);
+            assert(storage[8u + g * 3u + 1u] == original[8u + g * 4u + 2u]);
+            assert(storage[8u + g * 3u + 2u] == original[8u + g * 4u + 3u]);
+        }
+        // Discarded tail bytes remain unchanged.
+        for (std::uint32_t i = expected_size; i < len; ++i) {
+            assert(storage[8u + i] == original[8u + i]);
+        }
+    }
+
+    // Consecutive in-place conversions: 16 -> 12 -> 9 bytes.
+    std::uint8_t seq[16]{};
+    for (std::uint32_t i = 0u; i < 16u; ++i) {
+        seq[i] = static_cast<std::uint8_t>(i + 1u);
+    }
+    AudioByteBuffer chained{seq, 77u, 16u};
+    buffer_pack_high_three_bytes(&chained);
+    assert(chained.size == 12u);
+    const std::uint8_t after_first[12] = {2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16};
+    assert(std::memcmp(seq, after_first, sizeof(after_first)) == 0);
+    buffer_pack_high_three_bytes(&chained);
+    assert(chained.size == 9u);
+    const std::uint8_t after_second[9] = {3, 4, 6, 8, 10, 11, 14, 15, 16};
+    assert(std::memcmp(seq, after_second, sizeof(after_second)) == 0);
+    assert(chained.unknown_04 == 77u);
+}
+
+void test_audio_flag_selected_product() {
+    assert(audio_flag_selected_product(nullptr, 7u) == 0u);
+
+    auto decoder = std::make_unique<AudioDecoder>();
+    std::memset(static_cast<void*>(decoder.get()), 0xA5, sizeof(AudioDecoder));
+    decoder->output_flags = 0u;
+    decoder->output_ordinary_factor = 3u;
+    decoder->output_common_factor = 5u;
+    const AudioDecoder snapshot = *decoder;
+    assert(audio_flag_selected_product(decoder.get(), 7u) == 105u);
+    assert(std::memcmp(decoder.get(), &snapshot, sizeof(AudioDecoder)) == 0);
+
+    // Unrelated bits set, bit 0x4000 clear -> ordinary path.
+    decoder->output_flags = 0xffffbfffu;
+    assert(audio_flag_selected_product(decoder.get(), 7u) == 105u);
+
+    // Isolated 0x4000 bit -> (common * multiplier) << 2 = (5 * 7) * 4 = 140.
+    decoder->output_flags = kAudioFlag24BitOutput;
+    assert(audio_flag_selected_product(decoder.get(), 7u) == 140u);
+
+    // All flags set -> shift path, wrapping modulo 2^32.
+    decoder->output_flags = 0xffffffffu;
+    decoder->output_common_factor = 0x40000001u;
+    decoder->output_ordinary_factor = 0xdeadbeefu;
+    assert(audio_flag_selected_product(decoder.get(), 3u) == 12u);
+
+    // Ordinary path 32-bit wraparound.
+    decoder->output_flags = 0u;
+    decoder->output_common_factor = 0x10001u;
+    decoder->output_ordinary_factor = 0x10001u;
+    assert(audio_flag_selected_product(decoder.get(), 0x10001u) == 0x00030001u);
+}
+
+struct ResetCallRecord {
+    void* dst = nullptr;
+    int value = 0;
+    std::size_t bytes = 0;
+};
+
+struct ResetTestEnv {
+    std::vector<std::string> events;
+    std::vector<ResetCallRecord> fills;
+    std::vector<void*> freed;
+    std::uint32_t resolved_backend_addr = 0;
+    bool close_mutates_state_0004 = false;
+    std::uint32_t new_state_0004 = 0;
+};
+
+void* spy_fill_memory(void* dst, int value, std::size_t bytes, void* user_data) {
+    auto* env = static_cast<ResetTestEnv*>(user_data);
+    env->events.push_back("fill");
+    env->fills.push_back(ResetCallRecord{dst, value, bytes});
+    if (dst != nullptr && bytes != 0u) {
+        std::memset(dst, value, bytes);
+    }
+    return dst;
+}
+
+std::int32_t spy_reset_buffers(AudioDecoder* /*decoder*/, void* user_data) {
+    auto* env = static_cast<ResetTestEnv*>(user_data);
+    env->events.push_back("reset_buffers");
+    return 0;
+}
+
+void spy_reset_stream(AudioDecoder* /*decoder*/, void* user_data) {
+    auto* env = static_cast<ResetTestEnv*>(user_data);
+    env->events.push_back("reset_stream");
+}
+
+void spy_reset_free(void* block, void* user_data) {
+    auto* env = static_cast<ResetTestEnv*>(user_data);
+    env->events.push_back("free");
+    env->freed.push_back(block);
+}
+
+void spy_close_callback(AudioDecoder* decoder, void* user_data) {
+    auto* env = static_cast<ResetTestEnv*>(user_data);
+    env->events.push_back("close_cb");
+    if (env->close_mutates_state_0004) {
+        decoder->state_0004 = env->new_state_0004;
+    }
+}
+
+AudioCloseCallbackFn spy_resolve_close(std::uint32_t backend_addr, void* user_data) {
+    auto* env = static_cast<ResetTestEnv*>(user_data);
+    env->events.push_back("resolve_close");
+    env->resolved_backend_addr = backend_addr;
+    return &spy_close_callback;
+}
+
+std::int32_t spy_reset_state(AudioDecoder* /*decoder*/, void* user_data) {
+    auto* env = static_cast<ResetTestEnv*>(user_data);
+    env->events.push_back("reset_state");
+    return 0;
+}
+
+void test_audio_decoder_reset_buffers_state_and_close() {
+    assert(audio_decoder_reset_buffers(nullptr) == -1);
+    assert(audio_decoder_reset_state(nullptr) == -1);
+    assert(audio_decoder_close_reset(nullptr) == -1);
+
+    // 1. audio_decoder_reset_buffers: exact regions, order, and preserved sentinels.
+    {
+        auto decoder = std::make_unique<AudioDecoder>();
+        std::memset(static_cast<void*>(decoder.get()), 0xCC, sizeof(AudioDecoder));
+        std::uint8_t external_buf[40];
+        std::memset(external_buf, 0xDD, sizeof(external_buf));
+        decoder->external_buffer_size_2434 = 32u;
+
+        std::uint8_t* ptr_6ca8 = nullptr;
+        std::uint8_t* ptr_6cac = nullptr;
+        ResetTestEnv env{};
+        AudioDecoderResetBuffersHooks hooks{};
+        hooks.external_buffer = external_buf;
+        hooks.self_address_32 = 0x10000000u;
+        hooks.out_buffered_6ca8 = &ptr_6ca8;
+        hooks.out_buffered_6cac = &ptr_6cac;
+        hooks.fill_memory = &spy_fill_memory;
+        hooks.user_data = &env;
+
+        assert(audio_decoder_reset_buffers(decoder.get(), hooks) == 0);
+        assert(env.fills.size() == 3u);
+        assert(env.fills[0].dst == external_buf && env.fills[0].value == 0 && env.fills[0].bytes == 32u);
+        assert(env.fills[1].dst == decoder->decode_buffer_4da8 && env.fills[1].value == 0 &&
+               env.fills[1].bytes == 0x1f00u);
+        assert(env.fills[2].dst == decoder->decode_buffer_0008 && env.fills[2].value == 0 &&
+               env.fills[2].bytes == 0x2400u);
+
+        for (std::size_t i = 0u; i < 32u; ++i) {
+            assert(external_buf[i] == 0u);
+        }
+        for (std::size_t i = 32u; i < 40u; ++i) {
+            assert(external_buf[i] == 0xDDu);
+        }
+        assert(decoder->state_6ce0 == 0u);
+        assert(decoder->state_6cb0 == 0u);
+        assert(decoder->state_4da4 == 0u);
+        assert(decoder->state_2408 == 0u);
+        assert(decoder->state_240c == 0u);
+        assert(decoder->buffered_ptr_6ca8 == 0x10005d28u);
+        assert(decoder->buffered_ptr_6cac == 0x10005d28u);
+        assert(ptr_6ca8 == &decoder->decode_buffer_4da8[0x5d28u - 0x4da8u]);
+        assert(ptr_6cac == &decoder->decode_buffer_4da8[0x5d28u - 0x4da8u]);
+        for (std::size_t i = 0u; i < 0x22u; ++i) {
+            assert(decoder->saved_frame_bytes[i] == 0u);
+        }
+        // Bytes +0x256E..+0x256F must remain untouched.
+        assert(decoder->saved_frame_bytes[0x22u] == 0xCCu);
+        assert(decoder->saved_frame_bytes[0x23u] == 0xCCu);
+        // Untouched sentinels around cleared fields.
+        assert(decoder->state_0004 == 0xCCCCCCCCu);
+        assert(decoder->frame_repeats == 0xCCCCCCCCu);
+        assert(decoder->state_6cd8 == 0xCCCCCCCCu);
+        assert(decoder->state_6cdc == 0xCCCCCCCCu);
+        assert(decoder->state_6ce4 == 0xCCCCCCCCu);
+    }
+
+    // 2. audio_decoder_reset_state: call order and conditional +0x4D40 free.
+    {
+        auto decoder = std::make_unique<AudioDecoder>();
+        std::memset(static_cast<void*>(decoder.get()), 0xAA, sizeof(AudioDecoder));
+        int dummy_heap = 42;
+        void* heap_ptr = &dummy_heap;
+        decoder->heap_buffer_addr_4d40 = 0x00443322u;
+
+        ResetTestEnv env{};
+        AudioDecoderResetStateHooks hooks{};
+        hooks.reset_buffers = &spy_reset_buffers;
+        hooks.reset_stream = &spy_reset_stream;
+        hooks.heap_buffer_4d40 = &heap_ptr;
+        hooks.free_block = &spy_reset_free;
+        hooks.user_data = &env;
+
+        assert(audio_decoder_reset_state(decoder.get(), hooks) == 0);
+        assert(env.events.size() == 3u);
+        assert(env.events[0] == "reset_buffers");
+        assert(env.events[1] == "reset_stream");
+        assert(env.events[2] == "free");
+        assert(env.freed.size() == 1u && env.freed[0] == &dummy_heap);
+        assert(heap_ptr == nullptr);
+        assert(decoder->heap_buffer_addr_4d40 == 0u);
+        assert(decoder->state_6cd0 == 0u);
+        assert(decoder->state_6cc4 == 1u);
+        assert(decoder->state_6cc8 == 0u);
+        assert(decoder->unknown_6ccc == 0xAAAAAAAAu);
+
+        // When heap_ptr is null, free_block must not be called.
+        env.events.clear();
+        env.freed.clear();
+        assert(audio_decoder_reset_state(decoder.get(), hooks) == 0);
+        assert(env.events.size() == 2u);
+        assert(env.freed.empty());
+    }
+
+    // 3. audio_decoder_close_reset: state_0004 != 0 vs == 0, callback resolution, full chain.
+    {
+        auto decoder = std::make_unique<AudioDecoder>();
+        std::memset(static_cast<void*>(decoder.get()), 0x77, sizeof(AudioDecoder));
+        decoder->backend_table_address = kAudioCallbackBackendTableAddress;
+        decoder->state_0004 = 1u;
+        decoder->output_flags = 0x4001u;
+        decoder->output_ordinary_factor = 9u;
+        decoder->output_common_factor = 11u;
+        decoder->state_6cf8 = 13u;
+
+        ResetTestEnv env{};
+        AudioDecoderCloseHooks hooks{};
+        hooks.resolve_close_callback = &spy_resolve_close;
+        hooks.reset_state = &spy_reset_state;
+        hooks.user_data = &env;
+
+        assert(audio_decoder_close_reset(decoder.get(), hooks) == 0);
+        assert(env.resolved_backend_addr == kAudioCallbackBackendTableAddress);
+        assert(env.events.size() == 3u);
+        assert(env.events[0] == "resolve_close");
+        assert(env.events[1] == "close_cb");
+        assert(env.events[2] == "reset_state");
+        assert(decoder->output_flags == 0u);
+        assert(decoder->state_6cf8 == 0u);
+        assert(decoder->output_common_factor == 0u);
+        assert(decoder->state_0004 == 0u);
+        assert(decoder->output_ordinary_factor == 9u); // preserved
+    }
+
+    // When state_0004 is 0 (or cleared by close_cb), output format fields are preserved.
+    {
+        auto decoder = std::make_unique<AudioDecoder>();
+        decoder->state_0004 = 1u;
+        decoder->output_flags = 0x1234u;
+        decoder->output_common_factor = 0x5678u;
+        decoder->state_6cf8 = 0x9abcu;
+        decoder->external_buffer_size_2434 = 0u;
+        decoder->heap_buffer_addr_4d40 = 0u;
+
+        ResetTestEnv env{};
+        env.close_mutates_state_0004 = true;
+        env.new_state_0004 = 0u;
+        AudioDecoderCloseHooks hooks{};
+        hooks.close_callback = &spy_close_callback;
+        hooks.user_data = &env;
+
+        // Default reset_state chains directly to audio_decoder_reset_state -> reset_buffers.
+        assert(audio_decoder_close_reset(decoder.get(), hooks) == 0);
+        assert(decoder->output_flags == 0x1234u);
+        assert(decoder->output_common_factor == 0x5678u);
+        assert(decoder->state_6cf8 == 0x9abcu);
+        assert(decoder->state_6cc4 == 1u);
+        assert(decoder->state_6cc8 == 0u);
+        assert(decoder->state_6cd0 == 0u);
+        assert(decoder->buffered_ptr_6ca8 == kAudioDecoderInternalBufferOffset);
+        assert(decoder->buffered_ptr_6cac == kAudioDecoderInternalBufferOffset);
+    }
+}
+
+struct CacheAllocEnv {
+    std::vector<void*> freed;
+    std::vector<std::size_t> alloc_sizes;
+    std::size_t fail_after = std::numeric_limits<std::size_t>::max();
+    std::size_t alloc_calls = 0;
+};
+
+void* spy_cache_alloc(std::size_t bytes, void* user_data) {
+    auto* env = static_cast<CacheAllocEnv*>(user_data);
+    env->alloc_sizes.push_back(bytes);
+    if (env->alloc_calls >= env->fail_after) {
+        ++env->alloc_calls;
+        return nullptr;
+    }
+    ++env->alloc_calls;
+    return std::malloc(bytes == 0u ? 1u : bytes);
+}
+
+void spy_cache_free(void* block, void* user_data) {
+    auto* env = static_cast<CacheAllocEnv*>(user_data);
+    env->freed.push_back(block);
+    std::free(block);
+}
+
+void spy_cache_record_only_free(void* block, void* user_data) {
+    auto* env = static_cast<CacheAllocEnv*>(user_data);
+    env->freed.push_back(block);
+}
+
+std::int32_t spy_rebalance_fail(AudioChunkBuffer* /*buffer*/, void* user_data) {
+    auto* called = static_cast<int*>(user_data);
+    ++(*called);
+    return -1;
+}
+
+void test_audio_buffer_cache_dispose_rebalance_and_reset() {
+    audio_buffer_dispose_cached(nullptr);
+    assert(audio_buffer_rebalance_cache(nullptr) == -1);
+    assert(audio_buffer_reset(nullptr) == -1);
+
+    // 1. audio_buffer_dispose_cached: exact data-before-node free order, including null data.
+    {
+        std::uint8_t payload0[4]{};
+        std::uint8_t payload2[4]{};
+        AudioChunk n2{payload2, 3, 4, nullptr};
+        AudioChunk n1{nullptr, 0, 0, &n2};
+        AudioChunk n0{payload0, 2, 4, &n1};
+        AudioChunkBuffer buf{};
+        buf.other[kAudioChunkBufferCachedCountIndex] = 3u;
+        buf.other[kAudioChunkBufferRecycledRawIndex] = 0xdeadbeefu;
+        buf.cached_head = &n0;
+
+        CacheAllocEnv env{};
+        AudioBufferCacheHooks hooks{nullptr, &spy_cache_record_only_free, &env};
+        audio_buffer_dispose_cached(&buf, hooks);
+
+        assert(buf.cached_head == nullptr);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 0u);
+        assert(buf.other[kAudioChunkBufferRecycledRawIndex] == 0u);
+        assert(env.freed.size() == 6u);
+        assert(env.freed[0] == payload0);
+        assert(env.freed[1] == &n0);
+        assert(env.freed[2] == nullptr);
+        assert(env.freed[3] == &n1);
+        assert(env.freed[4] == payload2);
+        assert(env.freed[5] == &n2);
+    }
+
+    // 2. audio_buffer_rebalance_cache: grow, trim, node failure, payload failure, standalone.
+    {
+        AudioChunkBuffer buf{};
+        buf.other[kAudioChunkBufferChunkSizeIndex] = 64u;
+        buf.other[kAudioChunkBufferCacheLimitIndex] = 3u;
+
+        CacheAllocEnv env{};
+        AudioBufferCacheHooks hooks{&spy_cache_alloc, &spy_cache_free, &env};
+        assert(audio_buffer_rebalance_cache(&buf, hooks) == 0);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 3u);
+        assert(env.alloc_sizes.size() == 6u);
+
+        std::size_t count = 0u;
+        for (AudioChunk* p = buf.cached_head; p != nullptr; p = p->next) {
+            assert(p->data != nullptr);
+            assert(p->length == 0);
+            assert(p->capacity == 64);
+            ++count;
+        }
+        assert(count == 3u);
+
+        // Trim from 3 down to 1: verifies head-first data-then-node free order.
+        AudioChunk* const head0 = buf.cached_head;
+        const void* const head0_data = head0->data;
+        AudioChunk* const head1 = head0->next;
+        const void* const head1_data = head1->data;
+        AudioChunk* const head2 = head1->next;
+        buf.other[kAudioChunkBufferCacheLimitIndex] = 1u;
+        assert(audio_buffer_rebalance_cache(&buf, hooks) == 0);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 1u);
+        assert(buf.cached_head == head2);
+        assert(head2->next == nullptr);
+        assert(env.freed.size() == 4u);
+        assert(env.freed[0] == head0_data);
+        assert(env.freed[1] == head0);
+        assert(env.freed[2] == head1_data);
+        assert(env.freed[3] == head1);
+
+        // Failure on payload malloc frees the freshly allocated node and returns -1.
+        env.freed.clear();
+        env.alloc_calls = 0u;
+        env.fail_after = 1u; // node succeeds (call 0), payload fails (call 1)
+        buf.other[kAudioChunkBufferCacheLimitIndex] = 2u;
+        assert(audio_buffer_rebalance_cache(&buf, hooks) == -1);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 1u);
+        assert(buf.cached_head == head2);
+        assert(env.freed.size() == 1u && env.freed[0] != nullptr);
+
+        // Failure on node malloc returns -1 without freeing anything.
+        env.freed.clear();
+        env.alloc_calls = 0u;
+        env.fail_after = 0u;
+        assert(audio_buffer_rebalance_cache(&buf, hooks) == -1);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 1u);
+        assert(env.freed.empty());
+
+        // Cleanup via dispose_cached.
+        audio_buffer_dispose_cached(&buf, hooks);
+        assert(buf.cached_head == nullptr);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 0u);
+    }
+
+    // Standalone default-hook (std::malloc / std::free) round-trip.
+    {
+        AudioChunkBuffer buf{};
+        buf.other[kAudioChunkBufferChunkSizeIndex] = 32u;
+        buf.other[kAudioChunkBufferCacheLimitIndex] = 4u;
+        assert(audio_buffer_rebalance_cache(&buf) == 0);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 4u);
+        buf.other[kAudioChunkBufferCacheLimitIndex] = 2u;
+        assert(audio_buffer_rebalance_cache(&buf) == 0);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 2u);
+        audio_buffer_dispose_cached(&buf);
+        assert(buf.cached_head == nullptr);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 0u);
+    }
+
+    // 3. audio_buffer_reset: recycles up to cache_limit, frees overflow, zeroes active fields.
+    {
+        std::uint8_t d0[8]{}, d1[8]{}, d2[8]{}, d3[8]{}, dc[8]{};
+        AudioChunk c0{dc, 0, 8, nullptr};
+        AudioChunk a3{d3, 4, 8, nullptr};
+        AudioChunk a2{d2, 3, 8, &a3};
+        AudioChunk a1{d1, 2, 8, &a2};
+        AudioChunk a0{d0, 1, 8, &a1};
+
+        AudioChunkBuffer buf{};
+        buf.first = &a0;
+        buf.last = &a3;
+        buf.length = 10;
+        buf.cursor = 5;
+        buf.saved_cursor = 2;
+        buf.other[kAudioChunkBufferCommittedBaseIndex] = 100u;
+        buf.other[kAudioChunkBufferChunkSizeIndex] = 8u;
+        buf.other[kAudioChunkBufferCacheLimitIndex] = 3u;
+        buf.other[kAudioChunkBufferCachedCountIndex] = 1u;
+        buf.cached_head = &c0;
+
+        CacheAllocEnv env{};
+        AudioBufferResetHooks hooks{};
+        hooks.cache_hooks.free_block = &spy_cache_record_only_free;
+        hooks.cache_hooks.user_data = &env;
+
+        assert(audio_buffer_reset(&buf, hooks) == 0);
+        assert(buf.first == nullptr);
+        assert(buf.last == nullptr);
+        assert(buf.length == 0);
+        assert(buf.cursor == 0);
+        assert(buf.saved_cursor == 0);
+        assert(buf.other[kAudioChunkBufferCommittedBaseIndex] == 0u);
+        assert(buf.other[kAudioChunkBufferChunkSizeIndex] == 8u);
+        assert(buf.other[kAudioChunkBufferCacheLimitIndex] == 3u);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 3u);
+        // a0 and a1 were pushed onto cached_head (LIFO: a1 -> a0 -> c0); a2 and a3 were freed.
+        assert(buf.cached_head == &a1);
+        assert(a1.next == &a0);
+        assert(a0.next == &c0);
+        assert(c0.next == nullptr);
+        assert(a0.length == 1 && a1.length == 2); // detached nodes keep fields intact
+        assert(env.freed.size() == 4u);
+        assert(env.freed[0] == d2 && env.freed[1] == &a2);
+        assert(env.freed[2] == d3 && env.freed[3] == &a3);
+    }
+
+    // Rebalance failure status survives active-field zeroing.
+    {
+        AudioChunkBuffer buf{};
+        buf.last = reinterpret_cast<AudioChunk*>(0x1234u);
+        buf.length = 99;
+        buf.cursor = 11;
+        buf.saved_cursor = 7;
+        buf.other[kAudioChunkBufferCommittedBaseIndex] = 55u;
+        int rebalance_calls = 0;
+        AudioBufferResetHooks hooks{};
+        hooks.rebalance_cache = &spy_rebalance_fail;
+        hooks.user_data = &rebalance_calls;
+
+        assert(audio_buffer_reset(&buf, hooks) == -1);
+        assert(rebalance_calls == 1);
+        assert(buf.first == nullptr);
+        assert(buf.last == nullptr);
+        assert(buf.length == 0);
+        assert(buf.cursor == 0);
+        assert(buf.saved_cursor == 0);
+        assert(buf.other[kAudioChunkBufferCommittedBaseIndex] == 0u);
+    }
+}
+
+struct BackendInitSpy {
+    int rebalance_calls = 0;
+    AudioBuffer32* seen_buf = nullptr;
+    AudioBuffer32 snapshot_at_call{};
+};
+
+std::int32_t spy_backend_rebalance_fail(AudioBuffer32* buf, void* user_data) {
+    auto* spy = static_cast<BackendInitSpy*>(user_data);
+    ++spy->rebalance_calls;
+    spy->seen_buf = buf;
+    spy->snapshot_at_call = *buf;
+    return -1; // Failure must be ignored by audio_buffered_backend_initialize.
+}
+
+struct CallbackSelectSpy {
+    int calls = 0;
+    std::uint32_t seen_table_addr = 0;
+    std::int32_t seen_state_6d40 = 0;
+    std::uint32_t seen_flags = 0;
+    std::uint32_t seen_default_handle = 0;
+    std::uint32_t seen_alt_handle = 0;
+    std::int32_t return_value = 0;
+};
+
+std::uint32_t read_u32_le_test(const std::uint8_t* p) {
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8u) |
+           (static_cast<std::uint32_t>(p[2]) << 16u) |
+           (static_cast<std::uint32_t>(p[3]) << 24u);
+}
+
+std::int32_t spy_callback_backend_init(AudioDecoder* decoder, void* user_data) {
+    auto* spy = static_cast<CallbackSelectSpy*>(user_data);
+    ++spy->calls;
+    spy->seen_table_addr = decoder->backend_table_address;
+    spy->seen_state_6d40 = decoder->state_6d40;
+    spy->seen_flags = decoder->stream_flags;
+    spy->seen_default_handle = read_u32_le_test(&decoder->unknown_6D48[0]);
+    spy->seen_alt_handle = read_u32_le_test(&decoder->unknown_6D48[4]);
+    return spy->return_value;
+}
+
+AudioBackendInitFn spy_resolve_backend_init(std::uint32_t table_addr, void* user_data) {
+    auto* spy = static_cast<CallbackSelectSpy*>(user_data);
+    spy->seen_table_addr = table_addr;
+    return &spy_callback_backend_init;
+}
+
+void test_audio_buffered_backend_initialize_and_callback_select() {
+    assert(audio_buffered_backend_initialize(nullptr) == -1);
+    assert(audio_callback_backend_select(nullptr, 0u) == -1);
+
+    // 1. audio_buffered_backend_initialize: zeroes active fields, preserves cache config,
+    //    ignores rebalance failure, ORs stream_flags |= 8, clears state_6d40 & cached_position.
+    {
+        auto decoder = std::make_unique<AudioDecoder>();
+        decoder->buffer.head = 0x1111u;
+        decoder->buffer.tail = 0x2222u;
+        decoder->buffer.buffered_bytes = 0x3333u;
+        decoder->buffer.position = 0x4444u;
+        decoder->buffer.checkpoint = 0x5555u;
+        decoder->buffer.committed_base = 0x6666u;
+        decoder->buffer.unknown_18 = 4096u;
+        decoder->buffer.recycle_limit = 4u;
+        decoder->buffer.recycled_count = 2u;
+        decoder->buffer.recycled = 0x7777u;
+        decoder->stream_flags = 0x41u;
+        decoder->state_6d40 = 99;
+        decoder->cached_position = 12345u;
+
+        BackendInitSpy spy{};
+        AudioBufferedBackendInitHooks hooks{};
+        hooks.rebalance_cache = &spy_backend_rebalance_fail;
+        hooks.user_data = &spy;
+
+        assert(audio_buffered_backend_initialize(decoder.get(), hooks) == 0);
+        assert(spy.rebalance_calls == 1);
+        assert(spy.seen_buf == &decoder->buffer);
+        // Active fields were zeroed BEFORE rebalance_cache was invoked.
+        assert(spy.snapshot_at_call.head == 0u && spy.snapshot_at_call.tail == 0u &&
+               spy.snapshot_at_call.buffered_bytes == 0u && spy.snapshot_at_call.position == 0u &&
+               spy.snapshot_at_call.checkpoint == 0u && spy.snapshot_at_call.committed_base == 0u);
+        assert(decoder->buffer.unknown_18 == 4096u);
+        assert(decoder->buffer.recycle_limit == 4u);
+        assert(decoder->buffer.recycled_count == 2u);
+        assert(decoder->buffer.recycled == 0x7777u);
+        assert(decoder->stream_flags == 0x49u);
+        assert(decoder->state_6d40 == 0);
+        assert(decoder->cached_position == 0u);
+    }
+
+    // Portable chunk_buffer path: chains into audio_buffer_rebalance_cache and syncs count.
+    {
+        auto decoder = std::make_unique<AudioDecoder>();
+        AudioChunkBuffer chunk_buf{};
+        chunk_buf.length = 50;
+        chunk_buf.cursor = 10;
+        chunk_buf.other[kAudioChunkBufferCommittedBaseIndex] = 77u;
+        chunk_buf.other[kAudioChunkBufferChunkSizeIndex] = 16u;
+        chunk_buf.other[kAudioChunkBufferCacheLimitIndex] = 2u;
+
+        AudioBufferedBackendInitHooks hooks{};
+        hooks.chunk_buffer = &chunk_buf;
+        assert(audio_buffered_backend_initialize(decoder.get(), hooks) == 0);
+        assert(chunk_buf.length == 0 && chunk_buf.cursor == 0);
+        assert(chunk_buf.other[kAudioChunkBufferCommittedBaseIndex] == 0u);
+        assert(chunk_buf.other[kAudioChunkBufferCachedCountIndex] == 2u);
+        assert(decoder->buffer.recycled_count == 2u);
+        assert(decoder->stream_flags == kStreamFlagSuppressPositionAccounting);
+        audio_buffer_dispose_cached(&chunk_buf);
+    }
+
+    // 2. audio_callback_backend_select: state setup before callback and sign normalization.
+    {
+        auto decoder = std::make_unique<AudioDecoder>();
+        decoder->stream_flags = 0x12345678u;
+        decoder->state_6d40 = 77;
+        decoder->backend_table_address = 0x11111111u;
+
+        CallbackSelectSpy spy{};
+        spy.return_value = 0;
+        AudioCallbackBackendSelectHooks hooks{};
+        hooks.resolve_init_backend = &spy_resolve_backend_init;
+        hooks.user_data = &spy;
+
+        assert(audio_callback_backend_select(decoder.get(), 0x89abcdefu, hooks) == 0);
+        assert(spy.calls == 1);
+        assert(spy.seen_table_addr == kAudioCallbackBackendTableAddress);
+        assert(spy.seen_state_6d40 == -1);
+        assert(spy.seen_flags == kStreamFlagAlternateInput);
+        assert(spy.seen_default_handle == 0xffffffffu);
+        assert(spy.seen_alt_handle == 0x89abcdefu);
+
+        // Positive values normalize to 0; negative values normalize to -1.
+        spy.return_value = 42;
+        assert(audio_callback_backend_select(decoder.get(), 1u, hooks) == 0);
+        spy.return_value = std::numeric_limits<std::int32_t>::max();
+        assert(audio_callback_backend_select(decoder.get(), 2u, hooks) == 0);
+        spy.return_value = -1;
+        assert(audio_callback_backend_select(decoder.get(), 3u, hooks) == -1);
+        spy.return_value = std::numeric_limits<std::int32_t>::min();
+        assert(audio_callback_backend_select(decoder.get(), 4u, hooks) == -1);
+
+        // Null callback returns -1 after applying fields.
+        assert(audio_callback_backend_select(decoder.get(), 0x55aa55aau) == -1);
+        assert(decoder->backend_table_address == kAudioCallbackBackendTableAddress);
+        assert(read_u32_le_test(&decoder->unknown_6D48[4]) == 0x55aa55aau);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2065,6 +2754,11 @@ int main() {
     test_audio_unity_arrays_initialize();
     test_audio_index_compact_even();
     test_audio_resample_phase_at_count();
+    test_buffer_pack_high_three_bytes();
+    test_audio_flag_selected_product();
+    test_audio_decoder_reset_buffers_state_and_close();
+    test_audio_buffer_cache_dispose_rebalance_and_reset();
+    test_audio_buffered_backend_initialize_and_callback_select();
     std::printf("PASS: test-decode-worker\n");
     return 0;
 }

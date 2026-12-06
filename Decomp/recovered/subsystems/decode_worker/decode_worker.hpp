@@ -18,6 +18,9 @@ inline constexpr std::uint32_t kDecodeWorkerActiveVtable = 0x009fbdf0u;
 inline constexpr std::uint32_t kDecodeWorkerBaseVtable = 0x009fbe20u;
 inline constexpr std::uint32_t kDecodeWorkerEntryAddress = 0x0048dc50u;
 inline constexpr std::uint32_t kAudioBackendResetTableAddress = 0x00baf470u;
+inline constexpr std::uint32_t kAudioCallbackBackendTableAddress = 0x00baf4a0u;
+inline constexpr std::uint32_t kAudioDecoderInternalBufferOffset = 0x5d28u;
+inline constexpr std::uint32_t kAudioFlag24BitOutput = 0x4000u;
 inline constexpr std::int32_t kStreamReadExactMismatchStatus = -10;
 inline constexpr std::int32_t kStreamAppendDiagnosticLine = 0x301;
 inline constexpr const char* kStreamAppendDiagnosticFormat =
@@ -136,7 +139,13 @@ static_assert(sizeof(DecodeFormatState) == 0x110, "DecodeFormatState size");
 struct AudioDecoder {
     std::uint8_t unknown_0000[0x0004]{};                 // +0x0000..+0x0003
     std::uint32_t state_0004 = 0;                        // +0x0004
-    std::uint8_t unknown_0008[0x2448 - 0x0008]{};        // +0x0008..+0x2447
+    std::uint8_t decode_buffer_0008[0x2400]{};           // +0x0008..+0x2407
+    std::uint32_t state_2408 = 0;                        // +0x2408
+    std::uint32_t state_240c = 0;                        // +0x240C
+    std::uint8_t unknown_2410[0x2430 - 0x2410]{};        // +0x2410..+0x242F
+    std::uint32_t external_buffer_addr_2430 = 0;         // +0x2430
+    std::uint32_t external_buffer_size_2434 = 0;         // +0x2434
+    std::uint8_t unknown_2438[0x2448 - 0x2438]{};        // +0x2438..+0x2447
     std::uint32_t unity_word_2448 = 0;                   // +0x2448
     float unity_first[32]{};                             // +0x244C..+0x24CB
     float unity_second[32]{};                            // +0x24CC..+0x254B
@@ -151,16 +160,33 @@ struct AudioDecoder {
     std::int32_t resample_chunk_input_limit = 0;         // +0x4CEC
     std::uint8_t unknown_4CF0[0x4CF4 - 0x4CF0]{};        // +0x4CF0..+0x4CF3
     std::uint32_t frame_read_prefix = 0;                 // +0x4CF4
-    std::uint8_t unknown_4CF8[0x4D4C - 0x4CF8]{};        // +0x4CF8..+0x4D4B
+    std::uint8_t unknown_4CF8[0x4D40 - 0x4CF8]{};        // +0x4CF8..+0x4D3F
+    std::uint32_t heap_buffer_addr_4d40 = 0;             // +0x4D40
+    std::uint8_t unknown_4D44[0x4D4C - 0x4D44]{};        // +0x4D44..+0x4D4B
     std::uint32_t bitstream_bit_offset = 0;              // +0x4D4C
     std::uint8_t unknown_4D50[0x4DA0 - 0x4D50]{};        // +0x4D50..+0x4D9F (32-bit cursor at +0x4D50)
     std::uint32_t frame_copy_size = 0;                   // +0x4DA0
-    std::uint8_t unknown_4DA4[0x6CD8 - 0x4DA4]{};        // +0x4DA4..+0x6CD7 (32-bit buffered at +0x6CA8)
+    std::uint32_t state_4da4 = 0;                        // +0x4DA4
+    std::uint8_t decode_buffer_4da8[0x1F00]{};           // +0x4DA8..+0x6CA7 (+0x5D28 at [0xF80])
+    std::uint32_t buffered_ptr_6ca8 = 0;                 // +0x6CA8
+    std::uint32_t buffered_ptr_6cac = 0;                 // +0x6CAC
+    std::uint32_t state_6cb0 = 0;                        // +0x6CB0
+    std::uint8_t unknown_6CB4[0x6CC4 - 0x6CB4]{};        // +0x6CB4..+0x6CC3
+    std::uint32_t state_6cc4 = 0;                        // +0x6CC4
+    std::uint32_t state_6cc8 = 0;                        // +0x6CC8
+    std::uint32_t unknown_6ccc = 0;                      // +0x6CCC
+    std::uint32_t state_6cd0 = 0;                        // +0x6CD0
+    std::uint32_t unknown_6cd4 = 0;                      // +0x6CD4
     std::uint32_t state_6cd8 = 0;                        // +0x6CD8
     std::uint32_t state_6cdc = 0;                        // +0x6CDC
     std::uint32_t state_6ce0 = 0;                        // +0x6CE0
     std::uint32_t state_6ce4 = 0;                        // +0x6CE4
-    std::uint8_t unknown_6CE8[0x6D00 - 0x6CE8]{};        // +0x6CE8..+0x6CFF
+    std::uint32_t unknown_6ce8 = 0;                      // +0x6CE8
+    std::uint32_t output_flags = 0;                      // +0x6CEC
+    std::uint32_t output_ordinary_factor = 0;            // +0x6CF0
+    std::uint32_t output_common_factor = 0;              // +0x6CF4
+    std::uint32_t state_6cf8 = 0;                        // +0x6CF8
+    std::uint32_t unknown_6cfc = 0;                      // +0x6CFC
     std::uint32_t state_6d00 = 0;                        // +0x6D00
     std::uint32_t state_6d04 = 0;                        // +0x6D04
     std::uint32_t state_6d08 = 0;                        // +0x6D08
@@ -186,6 +212,11 @@ struct AudioDecoder {
 };
 
 static_assert(offsetof(AudioDecoder, state_0004) == 0x0004, "state_0004 offset");
+static_assert(offsetof(AudioDecoder, decode_buffer_0008) == 0x0008, "decode_buffer_0008 offset");
+static_assert(offsetof(AudioDecoder, state_2408) == 0x2408, "state_2408 offset");
+static_assert(offsetof(AudioDecoder, state_240c) == 0x240C, "state_240c offset");
+static_assert(offsetof(AudioDecoder, external_buffer_addr_2430) == 0x2430, "external_buffer_addr_2430 offset");
+static_assert(offsetof(AudioDecoder, external_buffer_size_2434) == 0x2434, "external_buffer_size_2434 offset");
 static_assert(offsetof(AudioDecoder, unity_word_2448) == 0x2448, "unity_word_2448 offset");
 static_assert(offsetof(AudioDecoder, unity_first) == 0x244C, "unity_first offset");
 static_assert(offsetof(AudioDecoder, unity_second) == 0x24CC, "unity_second offset");
@@ -196,12 +227,25 @@ static_assert(offsetof(AudioDecoder, stereo_callback_address) == 0x4CB4, "stereo
 static_assert(offsetof(AudioDecoder, frame_mode) == 0x4CE8, "frame_mode offset");
 static_assert(offsetof(AudioDecoder, resample_chunk_input_limit) == 0x4CEC, "resample_chunk_input_limit offset");
 static_assert(offsetof(AudioDecoder, frame_read_prefix) == 0x4CF4, "frame_read_prefix offset");
+static_assert(offsetof(AudioDecoder, heap_buffer_addr_4d40) == 0x4D40, "heap_buffer_addr_4d40 offset");
 static_assert(offsetof(AudioDecoder, bitstream_bit_offset) == 0x4D4C, "bitstream_bit_offset offset");
 static_assert(offsetof(AudioDecoder, frame_copy_size) == 0x4DA0, "frame_copy_size offset");
+static_assert(offsetof(AudioDecoder, state_4da4) == 0x4DA4, "state_4da4 offset");
+static_assert(offsetof(AudioDecoder, decode_buffer_4da8) == 0x4DA8, "decode_buffer_4da8 offset");
+static_assert(offsetof(AudioDecoder, buffered_ptr_6ca8) == 0x6CA8, "buffered_ptr_6ca8 offset");
+static_assert(offsetof(AudioDecoder, buffered_ptr_6cac) == 0x6CAC, "buffered_ptr_6cac offset");
+static_assert(offsetof(AudioDecoder, state_6cb0) == 0x6CB0, "state_6cb0 offset");
+static_assert(offsetof(AudioDecoder, state_6cc4) == 0x6CC4, "state_6cc4 offset");
+static_assert(offsetof(AudioDecoder, state_6cc8) == 0x6CC8, "state_6cc8 offset");
+static_assert(offsetof(AudioDecoder, state_6cd0) == 0x6CD0, "state_6cd0 offset");
 static_assert(offsetof(AudioDecoder, state_6cd8) == 0x6CD8, "state_6cd8 offset");
 static_assert(offsetof(AudioDecoder, state_6cdc) == 0x6CDC, "state_6cdc offset");
 static_assert(offsetof(AudioDecoder, state_6ce0) == 0x6CE0, "state_6ce0 offset");
 static_assert(offsetof(AudioDecoder, state_6ce4) == 0x6CE4, "state_6ce4 offset");
+static_assert(offsetof(AudioDecoder, output_flags) == 0x6CEC, "output_flags offset");
+static_assert(offsetof(AudioDecoder, output_ordinary_factor) == 0x6CF0, "output_ordinary_factor offset");
+static_assert(offsetof(AudioDecoder, output_common_factor) == 0x6CF4, "output_common_factor offset");
+static_assert(offsetof(AudioDecoder, state_6cf8) == 0x6CF8, "state_6cf8 offset");
 static_assert(offsetof(AudioDecoder, state_6d00) == 0x6D00, "state_6d00 offset");
 static_assert(offsetof(AudioDecoder, state_6d04) == 0x6D04, "state_6d04 offset");
 static_assert(offsetof(AudioDecoder, state_6d08) == 0x6D08, "state_6d08 offset");
@@ -244,7 +288,15 @@ struct AudioChunk {
 };
 
 /// Portable native-pointer view of the embedded chunk buffer at AudioDecoder +0x6D7C
-/// (VAs 0x58e0d0, 0x58e2a0).
+/// (VAs 0x58de70, 0x58deb0, 0x58df50, 0x58e0d0, 0x58e1f0, 0x58e2a0).
+/// other[0..4] correspond to +0x14 (committed_base), +0x18 (chunk_size),
+/// +0x1C (cache_limit), +0x20 (cached_count), and +0x24 (raw 32-bit recycled).
+inline constexpr std::size_t kAudioChunkBufferCommittedBaseIndex = 0;
+inline constexpr std::size_t kAudioChunkBufferChunkSizeIndex = 1;
+inline constexpr std::size_t kAudioChunkBufferCacheLimitIndex = 2;
+inline constexpr std::size_t kAudioChunkBufferCachedCountIndex = 3;
+inline constexpr std::size_t kAudioChunkBufferRecycledRawIndex = 4;
+
 struct AudioChunkBuffer {
     AudioChunk* first = nullptr;
     AudioChunk* last = nullptr;
@@ -252,6 +304,15 @@ struct AudioChunkBuffer {
     std::int32_t cursor = 0;
     std::int32_t saved_cursor = 0;
     std::uint32_t other[5]{};
+    AudioChunk* cached_head = nullptr;
+};
+
+/// Portable view of the output byte buffer subobject at AudioDecoder +0x6CD8
+/// (VA 0x55d1c0, source-916).
+struct AudioByteBuffer {
+    std::uint8_t* data = nullptr; // original +0x00 (+0x6CD8)
+    std::uint32_t unknown_04 = 0; // original +0x04 (+0x6CDC)
+    std::uint32_t size = 0;       // original +0x08 (+0x6CE0)
 };
 
 /// Portable wrapper embedding AudioChunkBuffer for buffered exact-read callbacks
@@ -419,6 +480,63 @@ struct AudioStereoBridgeHooks {
     StereoChannelCallbackFn callback = nullptr;
     StereoChannelCallbackFn (*resolve_callback)(std::uint32_t callback_address,
                                                 void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct AudioDecoderResetBuffersHooks {
+    void* external_buffer = nullptr;          // portable native pointer for +0x2430
+    std::uint32_t self_address_32 = 0;        // optional 32-bit base for +0x6CA8/+0x6CAC
+    std::uint8_t** out_buffered_6ca8 = nullptr; // optional native pointer synced to +0x5D28
+    std::uint8_t** out_buffered_6cac = nullptr; // optional native pointer synced to +0x5D28
+    void* (*fill_memory)(void* dst, int value, std::size_t bytes, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct AudioDecoderResetStateHooks {
+    std::int32_t (*reset_buffers)(AudioDecoder* decoder, void* user_data) = nullptr;
+    AudioDecoderResetBuffersHooks reset_buffers_hooks{};
+    void (*reset_stream)(AudioDecoder* decoder, void* user_data) = nullptr;
+    void** heap_buffer_4d40 = nullptr; // optional portable native pointer paired with +0x4D40
+    void (*free_block)(void* block, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+using AudioCloseCallbackFn = void (*)(AudioDecoder* decoder, void* user_data);
+
+struct AudioDecoderCloseHooks {
+    AudioCloseCallbackFn close_callback = nullptr; // original backend_table[+4]
+    AudioCloseCallbackFn (*resolve_close_callback)(std::uint32_t backend_table_address,
+                                                   void* user_data) = nullptr;
+    std::int32_t (*reset_state)(AudioDecoder* decoder, void* user_data) = nullptr;
+    AudioDecoderResetStateHooks reset_state_hooks{};
+    void* user_data = nullptr;
+};
+
+struct AudioBufferCacheHooks {
+    void* (*allocate_block)(std::size_t bytes, void* user_data) = nullptr;
+    void (*free_block)(void* block, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct AudioBufferResetHooks {
+    AudioBufferCacheHooks cache_hooks{};
+    std::int32_t (*rebalance_cache)(AudioChunkBuffer* buffer, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct AudioBufferedBackendInitHooks {
+    AudioChunkBuffer* chunk_buffer = nullptr; // optional portable chunk buffer synced with decoder->buffer
+    AudioBufferCacheHooks cache_hooks{};
+    std::int32_t (*rebalance_cache)(AudioBuffer32* buffer, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+using AudioBackendInitFn = std::int32_t (*)(AudioDecoder* decoder, void* user_data);
+
+struct AudioCallbackBackendSelectHooks {
+    AudioBackendInitFn init_backend = nullptr; // original backend_table[0] (0x00baf4a0)
+    AudioBackendInitFn (*resolve_init_backend)(std::uint32_t backend_table_address,
+                                               void* user_data) = nullptr;
     void* user_data = nullptr;
 };
 
@@ -601,5 +719,67 @@ void audio_index_compact_even(AudioIndex* index);
 /// remainder modulo 32768 (original VA 0x5908d0).
 std::int32_t audio_resample_phase_at_count(const AudioDecoder* decoder,
                                            std::int32_t count);
+
+/// Compacts bytes 1, 2, 3 of each complete 4-byte group in place inside
+/// AudioByteBuffer (AudioDecoder +0x6CD8) and replaces size with bytes written
+/// (original VA 0x55d1c0, source-916; completes buffer-*).
+void buffer_pack_high_three_bytes(AudioByteBuffer* buffer);
+
+/// Computes wrapping 32-bit product for AudioDecoder output format sizing:
+/// (output_common_factor * multiplier) << 2 when output_flags & 0x4000 is set,
+/// else output_common_factor * output_ordinary_factor * multiplier
+/// (original VA 0x55d190, source-914).
+std::uint32_t audio_flag_selected_product(const AudioDecoder* decoder,
+                                          std::uint32_t multiplier);
+
+/// Resets AudioDecoder internal/external decode buffers, buffered pointers at
+/// +0x6CA8/+0x6CAC (+0x5D28), first 0x22 bytes of saved_frame_bytes, and state
+/// words (+0x2408/+0x240C/+0x4DA4/+0x6CB0/+0x6CE0) (original VA 0x58a410).
+std::int32_t audio_decoder_reset_buffers(AudioDecoder* decoder,
+                                         const AudioDecoderResetBuffersHooks& hooks = {});
+
+/// Resets AudioDecoder buffers and stream, frees optional heap allocation at
+/// +0x4D40, clears +0x6CD0/+0x6CC8, and sets +0x6CC4 = 1 (original VA 0x58a500).
+std::int32_t audio_decoder_reset_state(AudioDecoder* decoder,
+                                       const AudioDecoderResetStateHooks& hooks = {});
+
+/// Invokes optional backend close callback, clears format/active fields
+/// (+0x6CEC/+0x6CF8/+0x6CF4/+0x0004) when state_0004 != 0, and resets decoder
+/// state via audio_decoder_reset_state (original VA 0x55c990).
+std::int32_t audio_decoder_close_reset(AudioDecoder* decoder,
+                                       const AudioDecoderCloseHooks& hooks = {});
+
+/// Walks AudioChunkBuffer::cached_head freeing each node's payload then node,
+/// and clears cached_count (+0x20) and cached_head (+0x24) (original VA 0x58de70).
+void audio_buffer_dispose_cached(AudioChunkBuffer* buffer,
+                                 const AudioBufferCacheHooks& hooks = {});
+
+/// Trims or grows AudioChunkBuffer::cached_head to match unsigned cache_limit
+/// (+0x1C), allocating AudioChunk nodes and chunk_size (+0x18) buffers; returns
+/// 0 on success or -1 on allocation failure (original VA 0x58deb0).
+std::int32_t audio_buffer_rebalance_cache(AudioChunkBuffer* buffer,
+                                          const AudioBufferCacheHooks& hooks = {});
+
+/// Drains active AudioChunkBuffer::first nodes into the cache (up to unsigned
+/// cache_limit) or frees excess nodes, calls audio_buffer_rebalance_cache, and
+/// zeroes active pointers/counts/committed_base while returning rebalance status
+/// (original VA 0x58df50).
+std::int32_t audio_buffer_reset(AudioChunkBuffer* buffer,
+                                const AudioBufferResetHooks& hooks = {});
+
+/// Resets active fields (+0x00..+0x14) of AudioDecoder::buffer while preserving
+/// cache settings (+0x18..+0x24), invokes cache rebalance (ignoring its return),
+/// sets stream_flags |= 0x08, zeroes state_6d40/cached_position, and returns 0
+/// (original VA 0x58e1f0).
+std::int32_t audio_buffered_backend_initialize(AudioDecoder* decoder,
+                                               const AudioBufferedBackendInitHooks& hooks = {});
+
+/// Selects the callback reader backend (0x00baf4a0), stores state_6d40 = -1,
+/// default handle -1 (+0x6D48), alternate handle (+0x6D4C), stream_flags = 0x40,
+/// invokes backend_table[0], and normalizes result to 0 (>= 0) or -1 (< 0)
+/// (original VA 0x58e750).
+std::int32_t audio_callback_backend_select(AudioDecoder* decoder,
+                                           std::uint32_t handle,
+                                           const AudioCallbackBackendSelectHooks& hooks = {});
 
 } // namespace rr::recovered::decode_worker

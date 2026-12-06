@@ -177,6 +177,8 @@
       "provenance": [
         "Decomp/recovered/batches/source-246",
         "Decomp/recovered/batches/source-250",
+        "Decomp/recovered/batches/source-914",
+        "Decomp/recovered/batches/source-916",
         "Decomp/recovered/batches/source-925",
         "Decomp/recovered/batches/source-926",
         "Decomp/recovered/batches/source-927",
@@ -207,9 +209,17 @@
         "Decomp/recovered/batches/source-2235",
         "Decomp/recovered/batches/source-2240",
         "Decomp/native/decode_worker_name_state_update.S",
-        "Decomp/native/audio_unavailable_callback.S"
+        "Decomp/native/audio_unavailable_callback.S",
+        "Decomp/native/audio_decoder_close_reset.S",
+        "Decomp/native/audio_decoder_reset_buffers.S",
+        "Decomp/native/audio_decoder_reset_state.S",
+        "Decomp/native/audio_buffer_dispose_cached.S",
+        "Decomp/native/audio_buffer_rebalance_cache.S",
+        "Decomp/native/audio_buffer_reset.S",
+        "Decomp/native/audio_buffered_backend_initialize.S",
+        "Decomp/native/audio_callback_backend_select.S"
       ],
-      "notes": "Consolidates full DecodeWorkerThread ctor/cleanup/deleting-dtor lifecycle, unified 0x6FC8-byte AudioDecoder lifecycle/metadata/format-reset, audio memory seek/read callbacks, stream commit/query/read-exact/shift/append/backend-reset, buffer position adjust/advance, linked chunk-buffer read-range and buffered exact-read callback, audio input read dispatch and accumulating read loop, bitstream 16-bit reader, frame header plausibility/compatibility predicates, buffered frame reuse, unity array initialization, even-entry audio index compaction, stereo bridge, and Q15 resample phase/output count."
+      "notes": "Consolidates full DecodeWorkerThread ctor/cleanup/deleting-dtor lifecycle, unified 0x6FC8-byte AudioDecoder lifecycle/metadata/format-reset/buffer-reset/state-reset/close-reset, output packing & flag-selected sizing (buffer_pack_high_three_bytes, audio_flag_selected_product; completes buffer-*), audio memory seek/read callbacks, stream commit/query/read-exact/shift/append/backend-reset, buffered/callback backend init & select, chunk-buffer cache dispose/rebalance/reset, buffer position adjust/advance, linked chunk-buffer read-range and buffered exact-read callback, audio input read dispatch and accumulating read loop, bitstream 16-bit reader, frame header plausibility/compatibility predicates, buffered frame reuse, unity array initialization, even-entry audio index compaction, stereo bridge, and Q15 resample phase/output count."
     },
     "network": {
       "status": "integrated",
