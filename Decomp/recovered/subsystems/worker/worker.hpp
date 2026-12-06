@@ -8,16 +8,24 @@
 //   - worker-resource-name-handle-construct (VA 0x418010, RVA 0x18010, source-1710)
 //   - worker-pair-vector-reallocate         (VA 0x41C5E0, RVA 0x1C5E0, source-1982)
 //   - worker-record12-reallocate            (VA 0x41DA10, RVA 0x1DA10, source-1984)
+//   - record12-default-initialize           (VA 0x41DB10, RVA 0x1DB10, source-534)
 //   - worker-record12-range-destroy         (VA 0x41DB40, RVA 0x1DB40, source-2020)
 //   - worker-record12-destroy-one           (VA 0x41DDE0, RVA 0x1DDE0, source-1964)
 //   - worker-view-release                   (VA 0x421E00, RVA 0x21E00, source-2216)
 //   - worker-state-construct                (VA 0x4242E0, RVA 0x242E0, source-410)
+//   - record12-vector-reallocate            (VA 0x429B50, RVA 0x29B50, source-1949)
+//   - record12-vector-ensure-spare          (VA 0x429BE0, RVA 0x29BE0, source-1948)
+//   - record12-copy-range                   (VA 0x42BB40, RVA 0x2BB40, source-967)
 //   - worker-view-pivot-order               (VA 0x42C5C0, RVA 0x2C5C0, source-1553)
 //   - worker-view-heap-prepare              (VA 0x42C7D0, RVA 0x2C7D0, source-1549)
 //   - worker-view-heap-finish               (VA 0x42C8C0, RVA 0x2C8C0, source-1546)
 //   - worker-view-pointer-small-sort        (VA 0x42C920, RVA 0x2C920, source-1535)
 //   - worker-view-heap-sift                 (VA 0x42C9D0, RVA 0x2C9D0, source-1547)
 //   - worker-view-heap-push                 (VA 0x42CA50, RVA 0x2CA50, source-1542)
+//   - record12-zero-initialize              (VA 0x437ED0, RVA 0x37ED0, source-554)
+//   - record12-range-copy-construct         (VA 0x437FE0, RVA 0x37FE0, source-639)
+//   - record12-copy-assign-range            (VA 0x43E7A0, RVA 0x3E7A0, source-595)
+//   - nested-vector12-range-assign          (VA 0x43E7D0, RVA 0x3E7D0, source-742)
 //   - worker-reference-vector-storage-release (VA 0x43ED80, RVA 0x3ED80, source-2223)
 //   - worker-view-pointer-range-destroy     (VA 0x43EE20, RVA 0x3EE20, source-1525)
 //   - worker-view-pointer-vector-reallocate (VA 0x43EE60, RVA 0x3EE60, source-1981)
@@ -32,6 +40,7 @@
 //   - worker-dispatch                       (VA 0x48DC50, RVA 0x8DC50, source-237)
 //   - worker-record-reset                   (VA 0x4909E0, RVA 0x909E0, source-1164)
 //   - worker-slot-reset                     (VA 0x490D30, RVA 0x90D30, source-1147)
+//   - nested-record-pair-copy               (VA 0x490E70, RVA 0x90E70, source-504)
 //   - worker-collect-slot                   (VA 0x492610, RVA 0x92610, source-1988)
 //   - worker-flush-slot                     (VA 0x492730, RVA 0x92730, source-1996)
 //   - worker-stop-cleanup                   (VA 0x498E00, RVA 0x98E00, source-2013)
@@ -53,6 +62,7 @@
 //   - record32-copy-construct-range         (VA 0x520C40, RVA 0x120C40, source-736)
 //   - worker-thread-create                  (VA 0x528120, RVA 0x127120, source-1972)
 //   - worker-resource-state-update          (VA 0x59EFD0, RVA 0x19DFD0, source-1712)
+//   - record12-capacity-growth              (VA 0x5A95F0, RVA 0x1A95F0, source-1051)
 //   - worker-byte-vector-append             (VA 0x5C20E0, RVA 0x1C20E0, source-1210)
 //   - worker-narrow-range-replace           (VA 0x5C2140, RVA 0x1C2140, source-1292)
 //   - worker-string-compose                 (VA 0x5C21D0, RVA 0x1C21D0, source-1268)
@@ -1356,5 +1366,138 @@ bool reallocate_worker_record56_vector(WorkerRecord56Vector& vector,
 bool reallocate_worker_record84_vector(WorkerRecord84Vector& vector,
                                        std::uint32_t capacity,
                                        const WorkerRecordVectorHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Opaque 12-byte record initialization, range copy/construct/assign, vector
+// growth/reallocation, and nested 12-byte record/vector helpers
+// (completes record12-* and nested-* batch clusters; VAs 0x41DB10..0x5A95F0).
+// ---------------------------------------------------------------------------
+
+/// Opaque 12-byte record layout (three 32-bit words; VAs 0x41DB10, 0x429B50,
+/// 0x429BE0, 0x42BB40, 0x437ED0, 0x437FE0, 0x43E7A0, 0x5A95F0).
+struct OpaqueRecord12 {
+    std::uint32_t words[3]{};
+};
+static_assert(sizeof(OpaqueRecord12) == 12u, "OpaqueRecord12 size mismatch");
+
+/// Three-pointer dynamic vector of opaque 12-byte records (VAs 0x429B50, 0x429BE0;
+/// source-1949, source-1948).
+struct OpaqueRecord12Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+/// Explicit allocation, error, and chained-reallocation hooks for
+/// OpaqueRecord12Vector operations (VAs 0x429B50, 0x429BE0; source-1949, source-1948).
+/// When allocate/deallocate are null, global operator new (nothrow) and operator delete
+/// are used. When reallocate_override is null, ensure_opaque_record12_vector_spare
+/// delegates directly to reallocate_opaque_record12_vector.
+struct OpaqueRecord12VectorHooks {
+    void* (*allocate)(std::uint32_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    void (*reallocate_override)(OpaqueRecord12Vector* vector,
+                                std::uint32_t capacity,
+                                void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Portable 3-pointer nested vector record (original 12-byte x86 vector header;
+/// VA 0x43E7D0, source-742).
+struct NestedVector12 {
+    std::uint32_t* begin = nullptr;
+    std::uint32_t* end = nullptr;
+    std::uint32_t* capacity_end = nullptr;
+};
+static_assert(sizeof(NestedVector12) == 3u * sizeof(void*),
+              "NestedVector12 pointer layout mismatch");
+
+/// Explicit per-record vector assignment hook for assign_nested_vector12_range
+/// (models the original VA 0x43E240 vector copy-assignment member; source-742).
+/// When assign is null, shallow header assignment (*destination = *source) is performed.
+struct NestedVector12AssignHooks {
+    void (*assign)(NestedVector12* destination,
+                   const NestedVector12* source,
+                   void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Owner holding an optional nested record pointer (original +0x44 on x86;
+/// VA 0x490E70, source-504). Copies 12-byte records from nested+0x70 and
+/// nested+0x64 in ordered 8+4 byte snapshots, reloading `nested` in between.
+struct NestedRecordPairOwner {
+    std::uint8_t opaque00[0x44]{};
+    std::uint8_t* nested = nullptr; // original +0x44
+};
+
+/// Default-initializes `count` 12-byte records to `{0, 0xffffffff, 0}`
+/// (original VA 0x41DB10, RVA 0x1DB10, source-534): skips stores when the
+/// current destination cursor is null and advances by 12 per element.
+void record12_default_initialize(void* destination, std::uint32_t count);
+
+/// Zero-initializes `count` 12-byte records to `{0, 0, 0}`
+/// (original VA 0x437ED0, RVA 0x37ED0, source-554): skips stores when the
+/// current destination cursor is null and advances by 12 per element.
+void record12_zero_initialize(void* destination, std::uint32_t count);
+
+/// Forward copy-assigns a half-open range `[first, last)` of opaque 12-byte
+/// records as ordered 8-byte then 4-byte snapshots (original VA 0x43E7A0,
+/// RVA 0x3E7A0, source-595), returning the advanced destination pointer.
+void* copy_assign_record12_range(const void* first, const void* last, void* destination);
+
+/// Forward copy-constructs a half-open range `[first, last)` of 12-byte records
+/// as three ordered 32-bit words (original VA 0x437FE0, RVA 0x37FE0, source-639),
+/// skipping source loads and stores when the destination cursor is null, and
+/// returning the advanced destination pointer.
+void* copy_construct_record12_range(const void* first, const void* last, void* destination);
+
+/// Forward copies a half-open range `[begin, end)` of opaque 12-byte records
+/// as ordered 8-byte then 4-byte snapshots (original VA 0x42BB40, RVA 0x2BB40,
+/// source-967), skipping source loads and stores when the destination cursor is
+/// null, and returning the advanced destination pointer.
+void* copy_record12_range(const void* begin, const void* end, void* destination);
+
+/// Computes the 1.5x geometric growth capacity for a 32-bit 12-byte-record
+/// vector header (original VA 0x5A95F0, RVA 0x1A95F0, source-1051): divides
+/// signed wrapped `(capacity_end - begin)` toward zero by 12, computes
+/// `capacity + (capacity >> 1)` with overflow guard against 0x15555555 (falling
+/// back to 0), and returns `max(grown, minimum)`.
+std::uint32_t select_record12_growth_capacity(const VectorHeader32& header,
+                                              std::uint32_t minimum);
+
+/// Reallocates an OpaqueRecord12Vector to `capacity` records (original
+/// VA 0x429B50, RVA 0x29B50, source-1949): guards `capacity > 0x15555555`,
+/// allocates `capacity * 12` bytes, copies via linked `copy_record12_range`,
+/// reloads old begin/end, frees old storage before updating fields, and updates
+/// `begin`/`capacity_end`/`end`. Returns false if `on_bad_alloc` returns without throwing.
+bool reallocate_opaque_record12_vector(OpaqueRecord12Vector& vector,
+                                       std::uint32_t capacity,
+                                       const OpaqueRecord12VectorHooks& hooks = {});
+
+/// Ensures at least one spare 12-byte record slot in an OpaqueRecord12Vector
+/// (original VA 0x429BE0, RVA 0x29BE0, source-1948): ignores `unused_slot`,
+/// returns true when unsigned spare >= 1, checks `0x15555555 - size < 1`
+/// invoking `on_length_error` ("vector<T> too long"), then delegates to
+/// `reallocate_opaque_record12_vector` (or `hooks.reallocate_override`) with
+/// `max(size + 1, 1.5 * capacity)`.
+bool ensure_opaque_record12_vector_spare(OpaqueRecord12Vector& vector,
+                                         const void* unused_slot = nullptr,
+                                         const OpaqueRecord12VectorHooks& hooks = {});
+
+/// Forward-assigns a half-open range `[first, last)` of nested 3-pointer vector
+/// records into `destination` (original VA 0x43E7D0, RVA 0x3E7D0, source-742),
+/// invoking `hooks.assign` once per element and returning the advanced destination.
+NestedVector12* assign_nested_vector12_range(const NestedVector12* first,
+                                             const NestedVector12* last,
+                                             NestedVector12* destination,
+                                             const NestedVector12AssignHooks& hooks = {});
+
+/// Copies a pair of 12-byte records from `owner.nested + 0x70` into `first` and
+/// `owner.nested + 0x64` into `second` (original VA 0x490E70, RVA 0x90E70,
+/// source-504), returning false without writes when `owner.nested` is null.
+/// Preserves ordered 8+4 byte snapshots and reloads `owner.nested` between copies.
+bool copy_nested_record12_pair(NestedRecordPairOwner& owner, void* first, void* second);
 
 } // namespace rr::recovered::worker

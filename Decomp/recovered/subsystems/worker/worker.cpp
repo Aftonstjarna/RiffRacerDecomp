@@ -1617,4 +1617,229 @@ bool reallocate_worker_record84_vector(WorkerRecord84Vector& vector,
     return true;
 }
 
+// Original VA 0x41DB10, RVA 0x1DB10, source-534.
+void record12_default_initialize(void* destination, std::uint32_t count) {
+    std::uintptr_t address = reinterpret_cast<std::uintptr_t>(destination);
+    const std::uint32_t zero = 0u;
+    const std::uint32_t invalid_handle = 0xffffffffu;
+    while (count != 0u) {
+        if (address != 0u) {
+            auto* record = reinterpret_cast<std::uint8_t*>(address);
+            std::memcpy(record + 0u, &zero, sizeof(zero));
+            std::memcpy(record + 4u, &invalid_handle, sizeof(invalid_handle));
+            std::memcpy(record + 8u, &zero, sizeof(zero));
+        }
+        address += 12u;
+        --count;
+    }
+}
+
+// Original VA 0x437ED0, RVA 0x37ED0, source-554.
+void record12_zero_initialize(void* destination, std::uint32_t count) {
+    std::uintptr_t address = reinterpret_cast<std::uintptr_t>(destination);
+    const std::uint32_t zero = 0u;
+    while (count != 0u) {
+        if (address != 0u) {
+            auto* record = reinterpret_cast<std::uint8_t*>(address);
+            std::memcpy(record + 0u, &zero, sizeof(zero));
+            std::memcpy(record + 4u, &zero, sizeof(zero));
+            std::memcpy(record + 8u, &zero, sizeof(zero));
+        }
+        address += 12u;
+        --count;
+    }
+}
+
+// Original VA 0x43E7A0, RVA 0x3E7A0, source-595.
+void* copy_assign_record12_range(const void* first, const void* last, void* destination) {
+    std::uintptr_t source = reinterpret_cast<std::uintptr_t>(first);
+    const std::uintptr_t finish = reinterpret_cast<std::uintptr_t>(last);
+    std::uintptr_t output = reinterpret_cast<std::uintptr_t>(destination);
+    while (source != finish) {
+        const auto* from = reinterpret_cast<const std::uint8_t*>(source);
+        auto* to = reinterpret_cast<std::uint8_t*>(output);
+        // Preserve the original two-stage MOVQ + MOV32 transfer for overlapping ranges.
+        copy_chunk_snapshot(to, from, 8u);
+        copy_chunk_snapshot(to + 8u, from + 8u, 4u);
+        source += 12u;
+        output += 12u;
+    }
+    return reinterpret_cast<void*>(output);
+}
+
+// Original VA 0x437FE0, RVA 0x37FE0, source-639.
+void* copy_construct_record12_range(const void* first, const void* last, void* destination) {
+    std::uintptr_t source = reinterpret_cast<std::uintptr_t>(first);
+    const std::uintptr_t finish = reinterpret_cast<std::uintptr_t>(last);
+    std::uintptr_t output = reinterpret_cast<std::uintptr_t>(destination);
+    while (source != finish) {
+        if (output != 0u) {
+            const auto* from = reinterpret_cast<const std::uint8_t*>(source);
+            auto* to = reinterpret_cast<std::uint8_t*>(output);
+            // Ordered 32-bit word stores preserve forward overlap propagation.
+            copy_chunk_snapshot(to, from, 4u);
+            copy_chunk_snapshot(to + 4u, from + 4u, 4u);
+            copy_chunk_snapshot(to + 8u, from + 8u, 4u);
+        }
+        source += 12u;
+        output += 12u;
+    }
+    return reinterpret_cast<void*>(output);
+}
+
+// Original VA 0x42BB40, RVA 0x2BB40, source-967.
+void* copy_record12_range(const void* begin, const void* end, void* destination) {
+    std::uintptr_t source = reinterpret_cast<std::uintptr_t>(begin);
+    const std::uintptr_t finish = reinterpret_cast<std::uintptr_t>(end);
+    std::uintptr_t output = reinterpret_cast<std::uintptr_t>(destination);
+    while (source != finish) {
+        if (output != 0u) {
+            const auto* from = reinterpret_cast<const std::uint8_t*>(source);
+            auto* to = reinterpret_cast<std::uint8_t*>(output);
+            // MOVQ snapshots 8 bytes before storing; the trailing 4 bytes are read after.
+            copy_chunk_snapshot(to, from, 8u);
+            copy_chunk_snapshot(to + 8u, from + 8u, 4u);
+        }
+        source += 12u;
+        output += 12u;
+    }
+    return reinterpret_cast<void*>(output);
+}
+
+// Original VA 0x5A95F0, RVA 0x1A95F0, source-1051.
+std::uint32_t select_record12_growth_capacity(const VectorHeader32& header,
+                                              std::uint32_t minimum) {
+    const std::uint32_t capacity =
+        static_cast<std::uint32_t>(signed_record_count_32(header.capacity_end, header.begin, 12u));
+    const std::uint32_t half = capacity >> 1u;
+    const std::uint32_t grown = (kWorkerRecord12VectorMaxCapacity - half < capacity)
+                                    ? 0u
+                                    : static_cast<std::uint32_t>(capacity + half);
+    return grown < minimum ? minimum : grown;
+}
+
+// Original VA 0x429B50, RVA 0x29B50, source-1949.
+bool reallocate_opaque_record12_vector(OpaqueRecord12Vector& vector,
+                                       std::uint32_t capacity,
+                                       const OpaqueRecord12VectorHooks& hooks) {
+    std::uint8_t* replacement = nullptr;
+    if (capacity != 0u) {
+        if (capacity <= kWorkerRecord12VectorMaxCapacity) {
+            const std::uint32_t bytes = static_cast<std::uint32_t>(capacity * 12u);
+            replacement = hooks.allocate != nullptr
+                              ? static_cast<std::uint8_t*>(hooks.allocate(bytes, hooks.user_data))
+                              : static_cast<std::uint8_t*>(
+                                    ::operator new(static_cast<std::size_t>(bytes), std::nothrow));
+        }
+        if (replacement == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+    }
+
+    (void)copy_record12_range(vector.begin, vector.end, replacement);
+
+    // Reload container pointers after copy; deallocate old buffer before updating fields.
+    std::uint8_t* const old_begin = vector.begin;
+    const std::int32_t count = signed_record_count_32(
+        reinterpret_cast<std::uintptr_t>(vector.end),
+        reinterpret_cast<std::uintptr_t>(old_begin),
+        12u);
+    if (old_begin != nullptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(old_begin, hooks.user_data);
+        } else {
+            ::operator delete(old_begin);
+        }
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(replacement);
+    vector.begin = replacement;
+    vector.capacity_end = reinterpret_cast<std::uint8_t*>(
+        base + static_cast<std::uintptr_t>(static_cast<std::uint32_t>(capacity * 12u)));
+    vector.end = reinterpret_cast<std::uint8_t*>(
+        base + static_cast<std::uintptr_t>(static_cast<std::uint32_t>(count) * 12u));
+    return true;
+}
+
+// Original VA 0x429BE0, RVA 0x29BE0, source-1948.
+bool ensure_opaque_record12_vector_spare(OpaqueRecord12Vector& vector,
+                                         const void* unused_slot,
+                                         const OpaqueRecord12VectorHooks& hooks) {
+    (void)unused_slot;
+    const std::uint32_t spare = static_cast<std::uint32_t>(signed_record_count_32(
+        reinterpret_cast<std::uintptr_t>(vector.capacity_end),
+        reinterpret_cast<std::uintptr_t>(vector.end),
+        12u));
+    if (spare >= 1u) {
+        return true;
+    }
+
+    const std::uint32_t size = static_cast<std::uint32_t>(signed_record_count_32(
+        reinterpret_cast<std::uintptr_t>(vector.end),
+        reinterpret_cast<std::uintptr_t>(vector.begin),
+        12u));
+    if (static_cast<std::uint32_t>(kWorkerRecord12VectorMaxCapacity - size) < 1u) {
+        if (hooks.on_length_error != nullptr) {
+            hooks.on_length_error(kWorkerVectorTooLongMessage, hooks.user_data);
+        }
+        return false;
+    }
+
+    const std::uint32_t capacity = static_cast<std::uint32_t>(signed_record_count_32(
+        reinterpret_cast<std::uintptr_t>(vector.capacity_end),
+        reinterpret_cast<std::uintptr_t>(vector.begin),
+        12u));
+    const std::uint32_t minimum = static_cast<std::uint32_t>(size + 1u);
+    const std::uint32_t half = capacity >> 1u;
+    std::uint32_t grown = (kWorkerRecord12VectorMaxCapacity - half < capacity)
+                              ? 0u
+                              : static_cast<std::uint32_t>(capacity + half);
+    if (grown < minimum) {
+        grown = minimum;
+    }
+
+    if (hooks.reallocate_override != nullptr) {
+        hooks.reallocate_override(&vector, grown, hooks.user_data);
+        return true;
+    }
+    return reallocate_opaque_record12_vector(vector, grown, hooks);
+}
+
+// Original VA 0x43E7D0, RVA 0x3E7D0, source-742.
+NestedVector12* assign_nested_vector12_range(const NestedVector12* first,
+                                             const NestedVector12* last,
+                                             NestedVector12* destination,
+                                             const NestedVector12AssignHooks& hooks) {
+    while (first != last) {
+        if (hooks.assign != nullptr) {
+            hooks.assign(destination, first, hooks.user_data);
+        } else {
+            *destination = *first;
+        }
+        ++first;
+        ++destination;
+    }
+    return destination;
+}
+
+// Original VA 0x490E70, RVA 0x90E70, source-504.
+bool copy_nested_record12_pair(NestedRecordPairOwner& owner, void* first, void* second) {
+    std::uint8_t* source = owner.nested;
+    if (source == nullptr) {
+        return false;
+    }
+    auto* out_first = static_cast<std::uint8_t*>(first);
+    copy_chunk_snapshot(out_first, source + 0x70u, 8u);
+    copy_chunk_snapshot(out_first + 8u, source + 0x78u, 4u);
+    // Reload nested pointer: first output may alias and redirect owner.nested.
+    source = owner.nested;
+    auto* out_second = static_cast<std::uint8_t*>(second);
+    copy_chunk_snapshot(out_second, source + 0x64u, 8u);
+    copy_chunk_snapshot(out_second + 8u, source + 0x6cu, 4u);
+    return true;
+}
+
 } // namespace rr::recovered::worker

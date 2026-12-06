@@ -3194,6 +3194,478 @@ void test_worker_opaque_record_reallocations() {
     }
 }
 
+// 31. record12-default-initialize & record12-zero-initialize
+//     (source-534 VA 0x41DB10, source-554 VA 0x437ED0)
+void test_record12_initializers() {
+    // Null and invalid non-null pointers with count 0, plus null with count 1 (no-op).
+    record12_default_initialize(nullptr, 0u);
+    record12_default_initialize(nullptr, 1u);
+    record12_default_initialize(reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1000u)), 0u);
+    record12_zero_initialize(nullptr, 0u);
+    record12_zero_initialize(nullptr, 1u);
+    record12_zero_initialize(reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1000u)), 0u);
+
+    constexpr std::size_t kTotal = 8u;
+    OpaqueRecord12 buf[kTotal]{};
+    auto seed = [&buf](std::uint32_t salt) {
+        for (std::size_t i = 0u; i < kTotal; ++i) {
+            buf[i].words[0] = 0x11110000u ^ salt ^ static_cast<std::uint32_t>(i * 3u);
+            buf[i].words[1] = 0x22220000u ^ salt ^ static_cast<std::uint32_t>(i * 5u);
+            buf[i].words[2] = 0x33330000u ^ salt ^ static_cast<std::uint32_t>(i * 7u);
+        }
+    };
+
+    for (std::uint32_t count = 0u; count <= 6u; ++count) {
+        // Default-initialize: {0, 0xffffffff, 0} on [1..1+count), guards untouched.
+        seed(0xa5a5u + count);
+        OpaqueRecord12 snapshot[kTotal]{};
+        std::memcpy(snapshot, buf, sizeof(buf));
+        record12_default_initialize(&buf[1], count);
+        assert(std::memcmp(&buf[0], &snapshot[0], sizeof(OpaqueRecord12)) == 0);
+        for (std::uint32_t i = 0u; i < count; ++i) {
+            assert(buf[1u + i].words[0] == 0u);
+            assert(buf[1u + i].words[1] == 0xffffffffu);
+            assert(buf[1u + i].words[2] == 0u);
+        }
+        for (std::size_t i = 1u + count; i < kTotal; ++i) {
+            assert(std::memcmp(&buf[i], &snapshot[i], sizeof(OpaqueRecord12)) == 0);
+        }
+
+        // Zero-initialize: {0, 0, 0} on [1..1+count), guards untouched.
+        seed(0x5a5au + count);
+        std::memcpy(snapshot, buf, sizeof(buf));
+        record12_zero_initialize(&buf[1], count);
+        assert(std::memcmp(&buf[0], &snapshot[0], sizeof(OpaqueRecord12)) == 0);
+        for (std::uint32_t i = 0u; i < count; ++i) {
+            assert(buf[1u + i].words[0] == 0u);
+            assert(buf[1u + i].words[1] == 0u);
+            assert(buf[1u + i].words[2] == 0u);
+        }
+        for (std::size_t i = 1u + count; i < kTotal; ++i) {
+            assert(std::memcmp(&buf[i], &snapshot[i], sizeof(OpaqueRecord12)) == 0);
+        }
+    }
+}
+
+// 32. record12-copy-assign-range, record12-range-copy-construct, record12-copy-range
+//     (source-595 VA 0x43E7A0, source-639 VA 0x437FE0, source-967 VA 0x42BB40)
+void test_record12_range_copies() {
+    auto* fake_ptr = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(0x1000u));
+
+    // Empty ranges never dereference.
+    assert(copy_assign_record12_range(nullptr, nullptr, fake_ptr) == fake_ptr);
+    assert(copy_construct_record12_range(fake_ptr, fake_ptr, nullptr) == nullptr);
+    assert(copy_record12_range(fake_ptr, fake_ptr, nullptr) == nullptr);
+
+    // Single-record null destination skips source loads and advances cursor to 12.
+    assert(reinterpret_cast<std::uintptr_t>(
+               copy_construct_record12_range(fake_ptr, fake_ptr + 12u, nullptr)) == 12u);
+    assert(reinterpret_cast<std::uintptr_t>(
+               copy_record12_range(fake_ptr, fake_ptr + 12u, nullptr)) == 12u);
+
+    // Disjoint, self-copy, forward record-aligned overlap, and backward overlap across all three.
+    {
+        std::uint8_t arena[96]{};
+        auto fill = [&arena]() {
+            for (std::size_t i = 0u; i < sizeof(arena); ++i) {
+                arena[i] = static_cast<std::uint8_t>(i * 29u + 7u);
+            }
+        };
+
+        // copy_assign_record12_range: disjoint 3 records.
+        fill();
+        void* end = copy_assign_record12_range(arena + 12u, arena + 48u, arena + 48u);
+        assert(end == arena + 84u);
+        assert(std::memcmp(arena + 48u, arena + 12u, 36u) == 0);
+        // Guards untouched.
+        for (std::size_t i = 0u; i < 12u; ++i) {
+            assert(arena[i] == static_cast<std::uint8_t>(i * 29u + 7u));
+        }
+        for (std::size_t i = 84u; i < 96u; ++i) {
+            assert(arena[i] == static_cast<std::uint8_t>(i * 29u + 7u));
+        }
+
+        // Forward record-aligned overlap propagates first record across range.
+        fill();
+        std::uint8_t first_rec[12]{};
+        std::memcpy(first_rec, arena + 12u, 12u);
+        end = copy_assign_record12_range(arena + 12u, arena + 48u, arena + 24u);
+        assert(end == arena + 60u);
+        assert(std::memcmp(arena + 24u, first_rec, 12u) == 0);
+        assert(std::memcmp(arena + 36u, first_rec, 12u) == 0);
+        assert(std::memcmp(arena + 48u, first_rec, 12u) == 0);
+
+        // Sub-record overlap (+4 bytes): compare 8+4 snapshot (copy_record12_range /
+        // copy_assign_record12_range) against 4+4+4 word copy (copy_construct_record12_range).
+        // With src = [A0..A3, B0..B3, C0..C3] and dst = src + 4:
+        // - 8+4: reads [A,B] snapshot, writes [A,B] at +4..+11 (overwriting C with B!),
+        //        then reads +8..+11 (now B!) and writes B at +12..+15 -> [A, A, B, B].
+        // - 4+4+4: word0 writes A at +4 (overwriting B!), word1 reads +4 (now A!) and
+        //          writes A at +8 (overwriting C!), word2 reads +8 (now A!) and writes A at +12
+        //          -> [A, A, A, A].
+        std::uint8_t ov_84[16] = {
+            0x10u, 0x11u, 0x12u, 0x13u,
+            0x20u, 0x21u, 0x22u, 0x23u,
+            0x30u, 0x31u, 0x32u, 0x33u,
+            0x40u, 0x41u, 0x42u, 0x43u,
+        };
+        std::uint8_t ov_assign[16]{};
+        std::uint8_t ov_444[16]{};
+        std::memcpy(ov_assign, ov_84, 16u);
+        std::memcpy(ov_444, ov_84, 16u);
+
+        assert(copy_record12_range(ov_84, ov_84 + 12u, ov_84 + 4u) == ov_84 + 16u);
+        assert(copy_assign_record12_range(ov_assign, ov_assign + 12u, ov_assign + 4u) ==
+               ov_assign + 16u);
+        assert(copy_construct_record12_range(ov_444, ov_444 + 12u, ov_444 + 4u) == ov_444 + 16u);
+
+        const std::uint8_t expect_84[16] = {
+            0x10u, 0x11u, 0x12u, 0x13u,
+            0x10u, 0x11u, 0x12u, 0x13u,
+            0x20u, 0x21u, 0x22u, 0x23u,
+            0x20u, 0x21u, 0x22u, 0x23u,
+        };
+        const std::uint8_t expect_444[16] = {
+            0x10u, 0x11u, 0x12u, 0x13u,
+            0x10u, 0x11u, 0x12u, 0x13u,
+            0x10u, 0x11u, 0x12u, 0x13u,
+            0x10u, 0x11u, 0x12u, 0x13u,
+        };
+        assert(std::memcmp(ov_84, expect_84, 16u) == 0);
+        assert(std::memcmp(ov_assign, expect_84, 16u) == 0);
+        assert(std::memcmp(ov_444, expect_444, 16u) == 0);
+    }
+}
+
+// 33. record12-capacity-growth, record12-vector-reallocate, record12-vector-ensure-spare
+//     (source-1051 VA 0x5A95F0, source-1949 VA 0x429B50, source-1948 VA 0x429BE0)
+void test_record12_growth_and_vector_lifecycle() {
+    // A. select_record12_growth_capacity (VA 0x5A95F0, source-1051)
+    {
+        // Normal even/odd capacities and minimum selection.
+        assert(select_record12_growth_capacity({0x1000u, 0x1000u, 0x1000u}, 0u) == 0u);
+        assert(select_record12_growth_capacity({0x1000u, 0x1000u, 0x1000u}, 1u) == 1u);
+        assert(select_record12_growth_capacity({0x1000u, 0x1000u, 0x100cu}, 1u) == 1u);
+        assert(select_record12_growth_capacity({0x1000u, 0x1000u, 0x1018u}, 1u) == 3u);
+        assert(select_record12_growth_capacity({0x1000u, 0x1000u, 0x1024u}, 1u) == 4u);
+        assert(select_record12_growth_capacity({0x1000u, 0x1000u, 0x1030u}, 1u) == 6u);
+        assert(select_record12_growth_capacity({0x1000u, 0x1000u, 0x1030u}, 9u) == 9u);
+
+        // Partial byte delta truncates toward zero (23 / 12 == 1 -> grown = 1).
+        assert(select_record12_growth_capacity({0x1000u, 0x1000u, 0x1017u}, 1u) == 1u);
+
+        // Max positive signed 32-bit delta: 0x7fffffff / 12 = 0x0aaaaaaa -> 1.5x = 0x0fffffff.
+        assert(select_record12_growth_capacity({0u, 0u, 0x7fffffffu}, 1u) == 0x0fffffffu);
+        assert(select_record12_growth_capacity({0u, 0u, 0x7fffffffu}, 0x10000000u) == 0x10000000u);
+
+        // Most-negative signed 32-bit delta (0x80000000 -> -0x0aaaaaaa = 0xf5555556u) triggers
+        // the unsigned overflow guard (grown = 0) and returns minimum.
+        assert(select_record12_growth_capacity({0u, 0u, 0x80000000u}, 7u) == 7u);
+
+        // Negative signed byte difference (-12 -> 0xffffffffu) also clamps grown to 0 -> minimum.
+        assert(select_record12_growth_capacity({0x2000u, 0x2000u, 0x1ff4u}, 5u) == 5u);
+    }
+
+    // B. reallocate_opaque_record12_vector (VA 0x429B50, source-1949)
+    {
+        struct Env {
+            OpaqueRecord12Vector* vec = nullptr;
+            std::uint8_t* new_buf = nullptr;
+            std::uint8_t* expected_old_begin = nullptr;
+            std::uint8_t* expected_old_end = nullptr;
+            std::uint8_t* expected_old_cap = nullptr;
+            std::vector<int> events;
+            std::uint32_t last_alloc_bytes = 0u;
+            void* last_freed = nullptr;
+            bool fail_alloc = false;
+            int alloc_calls = 0;
+            int bad_alloc_calls = 0;
+        };
+        auto alloc_fn = [](std::uint32_t bytes, void* ud) -> void* {
+            auto* e = static_cast<Env*>(ud);
+            ++e->alloc_calls;
+            e->last_alloc_bytes = bytes;
+            e->events.push_back(1);
+            if (e->fail_alloc) {
+                return nullptr;
+            }
+            return e->new_buf;
+        };
+        auto free_fn = [](void* ptr, void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            e->last_freed = ptr;
+            e->events.push_back(2);
+            // Deallocate must observe the old header pointers before replacement.
+            assert(e->vec->begin == e->expected_old_begin);
+            assert(e->vec->end == e->expected_old_end);
+            assert(e->vec->capacity_end == e->expected_old_cap);
+        };
+        auto bad_alloc_fn = [](void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            ++e->bad_alloc_calls;
+            e->events.push_back(3);
+        };
+
+        std::uint8_t old_buf[96]{};
+        std::uint8_t new_buf[144]{};
+        for (std::size_t i = 0u; i < sizeof(old_buf); ++i) {
+            old_buf[i] = static_cast<std::uint8_t>(i * 17u + 3u);
+        }
+        for (std::size_t i = 0u; i < sizeof(new_buf); ++i) {
+            new_buf[i] = static_cast<std::uint8_t>(i * 13u + 0x55u);
+        }
+
+        OpaqueRecord12Vector vec{old_buf, old_buf + 4u * 12u, old_buf + 6u * 12u};
+        Env env{};
+        env.vec = &vec;
+        env.new_buf = new_buf;
+        env.expected_old_begin = vec.begin;
+        env.expected_old_end = vec.end;
+        env.expected_old_cap = vec.capacity_end;
+
+        OpaqueRecord12VectorHooks hooks{};
+        hooks.allocate = alloc_fn;
+        hooks.deallocate = free_fn;
+        hooks.on_bad_alloc = bad_alloc_fn;
+        hooks.user_data = &env;
+
+        // Capacity above 0x15555555 skips allocate and invokes on_bad_alloc.
+        assert(!reallocate_opaque_record12_vector(vec, kWorkerRecord12VectorMaxCapacity + 1u, hooks));
+        assert(env.alloc_calls == 0 && env.bad_alloc_calls == 1);
+        assert(vec.begin == old_buf && vec.end == old_buf + 48u && vec.capacity_end == old_buf + 72u);
+
+        // Allocation failure at max capacity invokes allocate(0xfffffffc) then on_bad_alloc.
+        env.fail_alloc = true;
+        assert(!reallocate_opaque_record12_vector(vec, kWorkerRecord12VectorMaxCapacity, hooks));
+        assert(env.alloc_calls == 1 && env.last_alloc_bytes == kWorkerRecord12VectorMaxCapacity * 12u);
+        assert(env.bad_alloc_calls == 2);
+
+        // Normal grow copies 4 records, frees old_buf, and updates pointers.
+        env.fail_alloc = false;
+        env.events.clear();
+        assert(reallocate_opaque_record12_vector(vec, 8u, hooks));
+        assert(env.events.size() == 2u && env.events[0] == 1 && env.events[1] == 2);
+        assert(env.last_alloc_bytes == 96u && env.last_freed == old_buf);
+        assert(vec.begin == new_buf && vec.end == new_buf + 48u && vec.capacity_end == new_buf + 96u);
+        assert(std::memcmp(new_buf, old_buf, 48u) == 0);
+        for (std::size_t i = 48u; i < sizeof(new_buf); ++i) {
+            assert(new_buf[i] == static_cast<std::uint8_t>(i * 13u + 0x55u));
+        }
+
+        // Single-record zero-capacity probe skips null write and sets end = 12.
+        vec.end = vec.begin + 12u;
+        env.expected_old_begin = vec.begin;
+        env.expected_old_end = vec.end;
+        env.expected_old_cap = vec.capacity_end;
+        assert(reallocate_opaque_record12_vector(vec, 0u, hooks));
+        assert(vec.begin == nullptr && vec.capacity_end == nullptr &&
+               reinterpret_cast<std::uintptr_t>(vec.end) == 12u);
+    }
+
+    // C. ensure_opaque_record12_vector_spare (VA 0x429BE0, source-1948)
+    {
+        struct Env {
+            int realloc_calls = 0;
+            std::uint32_t last_cap = 0u;
+            std::string error_msg;
+        };
+        auto realloc_override = [](OpaqueRecord12Vector*, std::uint32_t cap, void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            ++e->realloc_calls;
+            e->last_cap = cap;
+        };
+        auto length_err = [](const char* msg, void* ud) {
+            static_cast<Env*>(ud)->error_msg = msg;
+        };
+
+        Env env{};
+        OpaqueRecord12VectorHooks hooks{};
+        hooks.reallocate_override = realloc_override;
+        hooks.on_length_error = length_err;
+        hooks.user_data = &env;
+
+        // Sufficient spare (>= 12 bytes) -> no reallocation.
+        OpaqueRecord12Vector v{
+            reinterpret_cast<std::uint8_t*>(0x1000u),
+            reinterpret_cast<std::uint8_t*>(0x100cu),
+            reinterpret_cast<std::uint8_t*>(0x1018u),
+        };
+        assert(ensure_opaque_record12_vector_spare(v, nullptr, hooks));
+        assert(env.realloc_calls == 0);
+
+        // Negative signed spare (capacity_end < end) wraps to large unsigned >= 1 -> early return.
+        OpaqueRecord12Vector neg_spare{
+            reinterpret_cast<std::uint8_t*>(0x1000u),
+            reinterpret_cast<std::uint8_t*>(0x1024u),
+            reinterpret_cast<std::uint8_t*>(0x1018u),
+        };
+        assert(ensure_opaque_record12_vector_spare(neg_spare, nullptr, hooks));
+        assert(env.realloc_calls == 0);
+
+        // Partial byte spare (< 12 bytes -> 0 records spare) triggers reallocation.
+        OpaqueRecord12Vector partial{
+            reinterpret_cast<std::uint8_t*>(0x1000u),
+            reinterpret_cast<std::uint8_t*>(0x1030u), // size = 4
+            reinterpret_cast<std::uint8_t*>(0x103bu), // cap = 4 (59 / 12 == 4), spare = 11 / 12 == 0
+        };
+        assert(ensure_opaque_record12_vector_spare(partial, nullptr, hooks));
+        assert(env.realloc_calls == 1 && env.last_cap == 6u);
+
+        // Empty null vector grows to minimum = 1.
+        OpaqueRecord12Vector empty{};
+        assert(ensure_opaque_record12_vector_spare(empty, nullptr, hooks));
+        assert(env.realloc_calls == 2 && env.last_cap == 1u);
+
+        // Max positive signed 32-bit span (0x7ffffffc -> 0x0aaaaaaa records) grows 1.5x to 0x0fffffff.
+        OpaqueRecord12Vector max_pos{
+            reinterpret_cast<std::uint8_t*>(0x1000u),
+            reinterpret_cast<std::uint8_t*>(0x1000u + 0x7ffffffcu),
+            reinterpret_cast<std::uint8_t*>(0x1000u + 0x7ffffffcu),
+        };
+        assert(ensure_opaque_record12_vector_spare(max_pos, nullptr, hooks));
+        assert(env.realloc_calls == 3 && env.last_cap == 0x0fffffffu);
+
+        // Wrapped negative span with zero spare (end == capacity_end == begin - 12):
+        // size = 0xffffffff, minimum = 0, overflow guard clamps grown = 0 -> reallocate(0).
+        OpaqueRecord12Vector wrapped_neg{
+            reinterpret_cast<std::uint8_t*>(0x2000u),
+            reinterpret_cast<std::uint8_t*>(0x1ff4u),
+            reinterpret_cast<std::uint8_t*>(0x1ff4u),
+        };
+        assert(ensure_opaque_record12_vector_spare(wrapped_neg, nullptr, hooks));
+        assert(env.realloc_calls == 4 && env.last_cap == 0u);
+        assert(env.error_msg.empty());
+
+        // Full integrated chain (no override): grows via reallocate_opaque_record12_vector
+        // and preserves payload bytes across multiple growths.
+        OpaqueRecord12Vector live{};
+        for (std::uint32_t i = 0u; i < 6u; ++i) {
+            assert(ensure_opaque_record12_vector_spare(live));
+            assert(live.capacity_end - live.end >= 12);
+            OpaqueRecord12 rec{{i + 1u, i * 10u + 2u, i * 100u + 3u}};
+            std::memcpy(live.end, &rec, sizeof(rec));
+            live.end += 12u;
+        }
+        assert(live.end - live.begin == 72);
+        assert(live.capacity_end - live.begin == 72); // 0->1->2->3->4->6
+        for (std::uint32_t i = 0u; i < 6u; ++i) {
+            OpaqueRecord12 got{};
+            std::memcpy(&got, live.begin + i * 12u, sizeof(got));
+            assert(got.words[0] == i + 1u && got.words[1] == i * 10u + 2u &&
+                   got.words[2] == i * 100u + 3u);
+        }
+        live.end = live.begin;
+        assert(reallocate_opaque_record12_vector(live, 0u));
+        assert(live.begin == nullptr && live.end == nullptr && live.capacity_end == nullptr);
+    }
+}
+
+// 34. nested-vector12-range-assign & nested-record-pair-copy
+//     (source-742 VA 0x43E7D0, source-504 VA 0x490E70)
+void test_nested_vector12_and_pair_copy() {
+    // A. assign_nested_vector12_range (VA 0x43E7D0, source-742)
+    {
+        struct Env {
+            std::vector<std::pair<NestedVector12*, const NestedVector12*>> calls;
+        };
+        auto assign_fn = [](NestedVector12* dst, const NestedVector12* src, void* ud) {
+            static_cast<Env*>(ud)->calls.push_back({dst, src});
+            *dst = *src;
+        };
+
+        Env env{};
+        NestedVector12AssignHooks hooks{assign_fn, &env};
+
+        // Empty range never invokes hook.
+        assert(assign_nested_vector12_range(nullptr, nullptr, nullptr, hooks) == nullptr);
+        assert(env.calls.empty());
+
+        // Forward sequential aliasing: dst = src + 1 propagates element 0 across all slots.
+        std::uint32_t storage[8]{};
+        NestedVector12 arr[4] = {
+            {storage + 0, storage + 1, storage + 2},
+            {storage + 2, storage + 3, storage + 4},
+            {storage + 4, storage + 5, storage + 6},
+            {storage + 6, storage + 7, storage + 8},
+        };
+        NestedVector12* end = assign_nested_vector12_range(&arr[0], &arr[3], &arr[1], hooks);
+        assert(end == &arr[4]);
+        assert(env.calls.size() == 3u);
+        assert(env.calls[0].first == &arr[1] && env.calls[0].second == &arr[0]);
+        assert(env.calls[1].first == &arr[2] && env.calls[1].second == &arr[1]);
+        assert(env.calls[2].first == &arr[3] && env.calls[2].second == &arr[2]);
+        for (std::size_t i = 0u; i < 4u; ++i) {
+            assert(arr[i].begin == storage + 0 && arr[i].end == storage + 1 &&
+                   arr[i].capacity_end == storage + 2);
+        }
+
+        // Default null hook performs shallow copy.
+        NestedVector12 src[2] = {
+            {storage + 1, storage + 2, storage + 3},
+            {storage + 3, storage + 4, storage + 5},
+        };
+        NestedVector12 dst[2]{};
+        assert(assign_nested_vector12_range(src, src + 2, dst) == dst + 2);
+        assert(dst[0].begin == storage + 1 && dst[1].capacity_end == storage + 5);
+    }
+
+    // B. copy_nested_record12_pair (VA 0x490E70, source-504)
+    {
+        // Null nested returns false without touching outputs.
+        NestedRecordPairOwner absent{};
+        absent.nested = nullptr;
+        assert(!copy_nested_record12_pair(absent, nullptr, nullptr));
+
+        // Disjoint copy from nested+0x70 and nested+0x64.
+        std::uint8_t buf_a[256]{};
+        std::uint8_t buf_b[256]{};
+        for (std::size_t i = 0u; i < 256u; ++i) {
+            buf_a[i] = static_cast<std::uint8_t>(i * 37u + 11u);
+            buf_b[i] = static_cast<std::uint8_t>(i * 53u + 29u);
+        }
+
+        NestedRecordPairOwner owner{};
+        owner.nested = buf_a;
+        std::uint8_t out_first[12]{};
+        std::uint8_t out_second[12]{};
+        assert(copy_nested_record12_pair(owner, out_first, out_second));
+        assert(std::memcmp(out_first, buf_a + 0x70u, 12u) == 0);
+        assert(std::memcmp(out_second, buf_a + 0x64u, 12u) == 0);
+
+        // Overlapping first output (nested + 0x74) verifies ordered 8-byte then 4-byte transfer.
+        std::uint8_t overlap_buf[256]{};
+        std::memcpy(overlap_buf, buf_a, 256u);
+        owner.nested = overlap_buf;
+        std::uint8_t expected_first_8[8]{};
+        std::memcpy(expected_first_8, overlap_buf + 0x70u, 8u);
+        assert(copy_nested_record12_pair(owner, overlap_buf + 0x74u, out_second));
+        // Bytes [0x74..0x7b] received [0x70..0x77]; then trailing 4 bytes read from [0x78..0x7b]
+        // (which now equal original [0x74..0x77]!) and wrote to [0x7c..0x7f].
+        assert(std::memcmp(overlap_buf + 0x74u, expected_first_8, 8u) == 0);
+        assert(std::memcmp(overlap_buf + 0x7cu, expected_first_8 + 4u, 4u) == 0);
+        assert(std::memcmp(out_second, overlap_buf + 0x64u, 12u) == 0);
+
+        // Pointer-redirect aliasing: `first` writes directly over `owner.nested` (first 8 bytes)
+        // plus 4 scratch bytes following it, redirecting `owner.nested` to `buf_b`.
+        // Reloading `owner.nested` before the second copy must read `buf_b + 0x64..0x6f`.
+        struct RedirectOwner {
+            NestedRecordPairOwner owner{};
+            std::uint8_t tail_pad[8]{};
+        } redir{};
+        std::uint8_t redirect_src[256]{};
+        std::memcpy(redirect_src, buf_a, 256u);
+        std::uint8_t* const replacement_ptr = buf_b;
+        static_assert(sizeof(replacement_ptr) <= 8u, "pointer fits in first 8-byte store");
+        std::memcpy(redirect_src + 0x70u, &replacement_ptr, sizeof(replacement_ptr));
+        redir.owner.nested = redirect_src;
+
+        std::uint8_t redirected_second[12]{};
+        assert(copy_nested_record12_pair(redir.owner, &redir.owner.nested, redirected_second));
+        assert(redir.owner.nested == buf_b);
+        assert(std::memcmp(redirected_second, buf_b + 0x64u, 12u) == 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3227,6 +3699,10 @@ int main() {
     test_worker_pair_vector_reallocate();
     test_worker_opaque_record_ranges();
     test_worker_opaque_record_reallocations();
-    std::printf("test-worker: all 51 consolidated worker routines passed\n");
+    test_record12_initializers();
+    test_record12_range_copies();
+    test_record12_growth_and_vector_lifecycle();
+    test_nested_vector12_and_pair_copy();
+    std::printf("test-worker: all 61 consolidated worker routines passed\n");
     return 0;
 }

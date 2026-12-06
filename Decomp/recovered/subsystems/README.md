@@ -116,12 +116,13 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
    `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
    `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.
-10. **`worker/`** (`integrated`): consolidates 51 oracle-verified first-party
+10. **`worker/`** (`integrated`): consolidates 61 oracle-verified first-party
     worker thread lifecycle, application/embedded/state construction, resource
     handle & async state-machine update, request handoff, slot/record/reference
     lifecycle, queue dispatch, cleanup, worker-view lifecycle/storage/sort,
     byte-vector growth/append/reallocation, narrow-string helpers, 12-byte
-    record destruction/reallocation, pooled pair-vector reallocation, and
+    record initialization/destruction/range-copy/growth/reallocation, nested
+    12-byte vector/pair helpers, pooled pair-vector reallocation, and
     fixed-stride opaque record (32/40/56/64/84-byte) range-transfer and
     vector-reallocation routines (`worker_dispatch`, `destroy_worker_thread`,
     `delete_worker_thread`, `start_worker_thread`, `create_application_worker`,
@@ -145,8 +146,13 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `transfer_worker_record40_range`, `transfer_worker_record56_range`,
     `construct_worker_record64_range`, `move_worker_record84_range`,
     `reallocate_worker_record32_vector`, `reallocate_worker_record40_vector`,
-    `reallocate_worker_record56_vector`, and `reallocate_worker_record84_vector`,
-    `source-237`..`source-2223`).
+    `reallocate_worker_record56_vector`, `reallocate_worker_record84_vector`,
+    `record12_default_initialize`, `record12_zero_initialize`,
+    `copy_assign_record12_range`, `copy_construct_record12_range`,
+    `copy_record12_range`, `select_record12_growth_capacity`,
+    `reallocate_opaque_record12_vector`, `ensure_opaque_record12_vector_spare`,
+    `assign_nested_vector12_range`, and `copy_nested_record12_pair`;
+    `source-237`..`source-2223`; completes `record12-*` and `nested-*`).
 11. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
     prioritize first-party `ga*` / `el*` / `ws*` code over third-party libraries
     (Bullet, Lua, MSVC STL, mpg123), and require genuine `original_*` /

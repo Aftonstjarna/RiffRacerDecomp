@@ -340,7 +340,15 @@
         "Decomp/recovered/batches/source-242",
         "Decomp/recovered/batches/source-247",
         "Decomp/recovered/batches/source-410",
+        "Decomp/recovered/batches/source-504",
+        "Decomp/recovered/batches/source-534",
+        "Decomp/recovered/batches/source-554",
+        "Decomp/recovered/batches/source-595",
+        "Decomp/recovered/batches/source-639",
         "Decomp/recovered/batches/source-736",
+        "Decomp/recovered/batches/source-742",
+        "Decomp/recovered/batches/source-967",
+        "Decomp/recovered/batches/source-1051",
         "Decomp/recovered/batches/source-1125",
         "Decomp/recovered/batches/source-1147",
         "Decomp/recovered/batches/source-1163",
@@ -369,6 +377,8 @@
         "Decomp/recovered/batches/source-1910",
         "Decomp/recovered/batches/source-1916",
         "Decomp/recovered/batches/source-1947",
+        "Decomp/recovered/batches/source-1948",
+        "Decomp/recovered/batches/source-1949",
         "Decomp/recovered/batches/source-1951",
         "Decomp/recovered/batches/source-1964",
         "Decomp/recovered/batches/source-1969",
@@ -386,7 +396,7 @@
         "Decomp/recovered/batches/source-2216",
         "Decomp/recovered/batches/source-2223"
       ],
-      "notes": "Consolidates 51 oracle-verified first-party worker routines: worker_dispatch, destroy_worker_thread, delete_worker_thread, start_worker_thread, create_application_worker, construct_worker_state, construct_worker_embedded, construct_resource_name_handle, set_worker_resource_handle, update_worker_resource_states (+ commit_worker_resource_result), worker_request, clear_record_range, reset_worker_slot, clear_reference_range, reset_worker_record, dispatch_queue_record, collect_slot, flush_slot, prepare_cleanup, stop_cleanup, construct_worker_view, release_worker_view, copy_worker_view_pointer_range, destroy_worker_view_pointer_range, reallocate_worker_view_pointer_vector, release_worker_view_pointer_vector_storage, worker_view_pivot_order, worker_view_heap_push, worker_view_heap_sift, worker_view_heap_prepare, worker_view_heap_finish, worker_view_pointer_small_sort, reallocate_worker_byte_vector, ensure_worker_byte_vector_spare, append_worker_byte_vector, construct_worker_empty_string, compose_worker_string, replace_worker_narrow_range, destroy_worker_record12, destroy_worker_record12_range, reallocate_worker_record12_vector, reallocate_worker_pair_vector, copy_worker_record32_range, transfer_worker_record40_range, transfer_worker_record56_range, construct_worker_record64_range, move_worker_record84_range, reallocate_worker_record32_vector, reallocate_worker_record40_vector, reallocate_worker_record56_vector, and reallocate_worker_record84_vector."
+      "notes": "Consolidates 61 oracle-verified first-party worker routines: worker_dispatch, destroy_worker_thread, delete_worker_thread, start_worker_thread, create_application_worker, construct_worker_state, construct_worker_embedded, construct_resource_name_handle, set_worker_resource_handle, update_worker_resource_states (+ commit_worker_resource_result), worker_request, clear_record_range, reset_worker_slot, clear_reference_range, reset_worker_record, dispatch_queue_record, collect_slot, flush_slot, prepare_cleanup, stop_cleanup, construct_worker_view, release_worker_view, copy_worker_view_pointer_range, destroy_worker_view_pointer_range, reallocate_worker_view_pointer_vector, release_worker_view_pointer_vector_storage, worker_view_pivot_order, worker_view_heap_push, worker_view_heap_sift, worker_view_heap_prepare, worker_view_heap_finish, worker_view_pointer_small_sort, reallocate_worker_byte_vector, ensure_worker_byte_vector_spare, append_worker_byte_vector, construct_worker_empty_string, compose_worker_string, replace_worker_narrow_range, destroy_worker_record12, destroy_worker_record12_range, reallocate_worker_record12_vector, reallocate_worker_pair_vector, copy_worker_record32_range, transfer_worker_record40_range, transfer_worker_record56_range, construct_worker_record64_range, move_worker_record84_range, reallocate_worker_record32_vector, reallocate_worker_record40_vector, reallocate_worker_record56_vector, reallocate_worker_record84_vector, record12_default_initialize, record12_zero_initialize, copy_assign_record12_range, copy_construct_record12_range, copy_record12_range, select_record12_growth_capacity, reallocate_opaque_record12_vector, ensure_opaque_record12_vector_spare, assign_nested_vector12_range, and copy_nested_record12_pair (completes record12-* and nested-*)."
     }
   },
   "legacy_batches_audit": {
