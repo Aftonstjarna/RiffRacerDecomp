@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -478,6 +480,615 @@ void test_zero_initialize_block64() {
     }
 }
 
+void test_record16_range_copy() {
+    std::uint8_t dummy[16]{};
+    assert(record16_range_copy(dummy, dummy, nullptr) == nullptr);
+    assert(record16_range_copy(dummy, dummy, dummy) == dummy);
+
+    // Single-record null destination skips stores and advances by 16.
+    const std::uint8_t single[16] = {
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    assert(record16_range_copy(single, single + 16, nullptr) ==
+           reinterpret_cast<void*>(std::uintptr_t{16u}));
+
+    // Multi-record copy at unaligned offsets.
+    std::array<std::uint8_t, 52> src_buf{};
+    std::array<std::uint8_t, 52> dst_buf{};
+    for (std::size_t i = 0; i < src_buf.size(); ++i) {
+        src_buf[i] = static_cast<std::uint8_t>(i * 7u + 3u);
+        dst_buf[i] = 0xaau;
+    }
+    void* ret = record16_range_copy(src_buf.data() + 1, src_buf.data() + 49, dst_buf.data() + 3);
+    assert(ret == dst_buf.data() + 51);
+    assert(dst_buf[2] == 0xaau);
+    assert(std::memcmp(dst_buf.data() + 3, src_buf.data() + 1, 48u) == 0);
+    assert(dst_buf[51] == 0xaau);
+
+    // Forward partial overlap (+4 bytes): word 0 propagates across all 4 words.
+    std::array<std::uint32_t, 6> overlap = {10u, 20u, 30u, 40u, 50u, 60u};
+    ret = record16_range_copy(&overlap[0], &overlap[4], &overlap[1]);
+    assert(ret == &overlap[5]);
+    assert(overlap[0] == 10u);
+    assert(overlap[1] == 10u);
+    assert(overlap[2] == 10u);
+    assert(overlap[3] == 10u);
+    assert(overlap[4] == 10u);
+    assert(overlap[5] == 60u);
+}
+
+void test_initialize_four_record20() {
+    struct GuardedFour {
+        std::uint32_t before = 0x12345678u;
+        FourRecord20 block{};
+        std::uint32_t after = 0x87654321u;
+    } g{};
+
+    for (std::uint32_t i = 0; i < 4u; ++i) {
+        auto& r = g.block.records[i];
+        r.preserved = 0x11110000u + i;
+        r.field04 = 0xaaaa0000u + i;
+        r.field08 = 0xbbbb0000u + i;
+        r.field0c = 0xcccc0000u + i;
+        r.flag10 = 0x7fu;
+        r.preserved11[0] = static_cast<std::uint8_t>(0x20u + i);
+        r.preserved11[1] = static_cast<std::uint8_t>(0x30u + i);
+        r.preserved11[2] = static_cast<std::uint8_t>(0x40u + i);
+    }
+
+    FourRecord20* ret = initialize_four_record20(&g.block);
+    assert(ret == &g.block);
+    assert(g.before == 0x12345678u);
+    assert(g.after == 0x87654321u);
+    for (std::uint32_t i = 0; i < 4u; ++i) {
+        const auto& r = g.block.records[i];
+        assert(r.preserved == 0x11110000u + i);
+        assert(r.field04 == 0u);
+        assert(r.field08 == 0u);
+        assert(r.field0c == 0u);
+        assert(r.flag10 == 1u);
+        assert(r.preserved11[0] == static_cast<std::uint8_t>(0x20u + i));
+        assert(r.preserved11[1] == static_cast<std::uint8_t>(0x30u + i));
+        assert(r.preserved11[2] == static_cast<std::uint8_t>(0x40u + i));
+    }
+}
+
+void test_initialize_record52() {
+    struct GuardedRecord52 {
+        std::uint32_t before = 0xfeedfaceu;
+        Record52 rec{};
+        std::uint32_t after = 0xcafebabeu;
+    } g{};
+    g.rec.value00 = 42.5f;
+    for (std::uint32_t& w : g.rec.words04) {
+        w = 0x5a5a5a5au;
+    }
+    g.rec.word1c = 0x12345678u;
+    g.rec.word20 = 0x9abcdef0u;
+    for (float& f : g.rec.values24) {
+        f = -99.25f;
+    }
+
+    Record52* ret = initialize_record52(&g.rec);
+    assert(ret == &g.rec);
+    assert(g.before == 0xfeedfaceu);
+    assert(g.after == 0xcafebabeu);
+
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &g.rec.value00, 4u);
+    assert(bits == 0xbf800000u); // -1.0f
+    for (std::uint32_t w : g.rec.words04) {
+        assert(w == 0u);
+    }
+    assert(g.rec.word1c == 0xffffffffu);
+    assert(g.rec.word20 == 0u);
+    for (float f : g.rec.values24) {
+        std::memcpy(&bits, &f, 4u);
+        assert(bits == 0x3f800000u); // 1.0f
+    }
+}
+
+void test_record88_copy_construct() {
+    Record88 src{};
+    Record88 dst{};
+    for (std::uint32_t i = 0; i < 22u; ++i) {
+        src.words[i] = 0x20000000u + i * 0x01010101u;
+        dst.words[i] = 0xdeadbeefu;
+    }
+
+    Record88* ret = record88_copy_construct(&dst, &src);
+    assert(ret == &dst);
+    for (std::size_t i = 0; i < 22u; ++i) {
+        assert(dst.words[i] == src.words[i]);
+    }
+
+    // Forward partial overlap (+4 byte shift): word 0 propagates through words 1..21.
+    std::array<std::uint32_t, 24> buf{};
+    for (std::uint32_t i = 0; i < 24u; ++i) {
+        buf[i] = 300u + i;
+    }
+    auto* overlap_src = reinterpret_cast<const Record88*>(&buf[0]);
+    auto* overlap_dst = reinterpret_cast<Record88*>(&buf[1]);
+    ret = record88_copy_construct(overlap_dst, overlap_src);
+    assert(ret == overlap_dst);
+    for (std::size_t i = 0; i <= 22u; ++i) {
+        assert(buf[i] == 300u);
+    }
+    assert(buf[23] == 323u);
+}
+
+void test_u32_vector_growth_capacity() {
+    // Empty header: capacity 0 -> returns requested.
+    VectorHeader32 v{0x1000u, 0x1000u, 0x1000u};
+    assert(u32_vector_growth_capacity(v, 0u) == 0u);
+    assert(u32_vector_growth_capacity(v, 1u) == 1u);
+    assert(u32_vector_growth_capacity(v, 5u) == 5u);
+
+    // Capacity 10 -> geometric 15; picks max(15, requested).
+    v = {0x1000u, 0x1010u, 0x1028u};
+    assert(u32_vector_growth_capacity(v, 11u) == 15u);
+    assert(u32_vector_growth_capacity(v, 15u) == 15u);
+    assert(u32_vector_growth_capacity(v, 16u) == 16u);
+
+    // Overflow guard: capacity 0x2aaaaaab -> half 0x15555555 -> 0x3fffffff - half < capacity -> grown = 0.
+    // Wait: SAR2(0x7ffffffcu) = 0x1fffffff; half = 0x0fffffff; 0x3fffffff - 0x0fffffff = 0x30000000 >= 0x1fffffff -> 0x2ffffffe.
+    v = {0x00000000u, 0x00000000u, 0x7ffffffcu};
+    assert(u32_vector_growth_capacity(v, 1u) == 0x2ffffffeu);
+
+    // Wrapped negative byte distance (capacity_end < begin): SAR2 sets top two bits -> capacity >= 0xe0000000 -> overflow fallback -> requested.
+    v = {0x1000u, 0x1000u, 0x0ffcu}; // diff = 0xfffffffc -> SAR2 = 0xffffffff
+    assert(u32_vector_growth_capacity(v, 7u) == 7u);
+    assert(u32_vector_growth_capacity(v, 0u) == 0u);
+}
+
+void test_fast_vector_ensure_one_spare() {
+    struct Trace {
+        std::vector<std::uint32_t> realloc_caps;
+        std::vector<std::string> errors;
+    } trace{};
+
+    FastU32VectorHooks hooks{};
+    hooks.reallocate = [](VectorHeader32* vec, std::uint32_t cap, void* ud) {
+        auto* t = static_cast<Trace*>(ud);
+        t->realloc_caps.push_back(cap);
+        const std::uint32_t len_bytes = vec->end - vec->begin;
+        vec->begin = 0x2000u;
+        vec->end = vec->begin + len_bytes;
+        vec->capacity_end = vec->begin + cap * 4u;
+    };
+    hooks.length_error = [](const char* msg, void* ud) {
+        static_cast<Trace*>(ud)->errors.emplace_back(msg);
+    };
+    hooks.user_data = &trace;
+
+    // Already has 1 spare slot -> no-op.
+    VectorHeader32 v{0x1000u, 0x1008u, 0x100cu};
+    fast_vector_ensure_one_spare(&v, 0xdeadbeefu, hooks);
+    assert(trace.realloc_caps.empty());
+    assert(trace.errors.empty());
+    assert(v.begin == 0x1000u);
+
+    // Malformed header where capacity_end < end -> SAR2 negative -> unsigned >= 1 -> no-op.
+    v = {0x1000u, 0x1008u, 0x1004u};
+    fast_vector_ensure_one_spare(&v, 0u, hooks);
+    assert(trace.realloc_caps.empty());
+
+    // Empty vector (0/0) -> grows to required = 1.
+    v = {0x1000u, 0x1000u, 0x1000u};
+    fast_vector_ensure_one_spare(&v, 0x12345678u, hooks);
+    assert((trace.realloc_caps == std::vector<std::uint32_t>{1u}));
+    assert(v.begin == 0x2000u && v.end == 0x2000u && v.capacity_end == 0x2004u);
+
+    // Full vector of size 4, cap 4 -> grows by 50% to 6.
+    v = {0x1000u, 0x1010u, 0x1010u};
+    fast_vector_ensure_one_spare(&v, 99u, hooks);
+    assert((trace.realloc_caps == std::vector<std::uint32_t>{1u, 6u}));
+    assert(v.capacity_end == 0x2000u + 24u);
+
+    // Wrapped capacity_end - begin (negative SAR2) with spare == 0 (end == capacity_end):
+    // size = 0xffffffff, required = 0, geometric term overflows -> grown = 0.
+    v = {0x1004u, 0x1000u, 0x1000u};
+    fast_vector_ensure_one_spare(&v, 0u, hooks);
+    assert((trace.realloc_caps == std::vector<std::uint32_t>{1u, 6u, 0u}));
+    assert(trace.errors.empty());
+}
+
+void test_fixed_stride_pool_allocate() {
+    struct PoolMem {
+        std::array<std::uint8_t, 4096> mem{};
+        std::uint32_t next_addr = 0x0100u;
+        std::vector<std::uint32_t> op_new_sizes;
+        std::vector<std::uint32_t> arr_new_sizes;
+        std::vector<std::uint32_t> realloc_caps;
+        std::vector<std::string> length_errors;
+
+        std::uint32_t alloc(std::uint32_t bytes) {
+            const std::uint32_t aligned = (next_addr + 15u) & ~15u;
+            assert(aligned + bytes <= mem.size());
+            next_addr = aligned + bytes;
+            return aligned;
+        }
+        std::uint32_t read32(std::uint32_t addr) const {
+            assert(addr + 4u <= mem.size());
+            std::uint32_t v = 0;
+            std::memcpy(&v, mem.data() + addr, 4u);
+            return v;
+        }
+        void write32(std::uint32_t addr, std::uint32_t v) {
+            assert(addr + 4u <= mem.size());
+            std::memcpy(mem.data() + addr, &v, 4u);
+        }
+        void reallocate(VectorHeader32* vec, std::uint32_t cap) {
+            realloc_caps.push_back(cap);
+            const std::uint32_t new_base = alloc(cap * 4u);
+            const std::uint32_t old_bytes = vec->end - vec->begin;
+            if (old_bytes != 0u) {
+                std::memcpy(mem.data() + new_base, mem.data() + vec->begin, old_bytes);
+            }
+            vec->begin = new_base;
+            vec->end = new_base + old_bytes;
+            vec->capacity_end = new_base + cap * 4u;
+        }
+        void append(VectorHeader32* vec, const std::uint32_t* val) {
+            if (vec->end == vec->capacity_end) {
+                const std::uint32_t cur = (vec->capacity_end - vec->begin) / 4u;
+                reallocate(vec, cur == 0u ? 1u : cur * 2u);
+            }
+            write32(vec->end, *val);
+            vec->end += 4u;
+        }
+    } pm{};
+
+    FixedStridePoolHooks hooks{};
+    hooks.operator_new = [](std::uint32_t sz, void* ud) -> std::uint32_t {
+        auto* m = static_cast<PoolMem*>(ud);
+        m->op_new_sizes.push_back(sz);
+        return m->alloc(sz == 0u ? 1u : sz);
+    };
+    hooks.array_new = [](std::uint32_t sz, void* ud) -> std::uint32_t {
+        auto* m = static_cast<PoolMem*>(ud);
+        m->arr_new_sizes.push_back(sz);
+        return m->alloc(sz == 0u ? 1u : sz);
+    };
+    hooks.append_slot = [](VectorHeader32* vec, const std::uint32_t* val, void* ud) {
+        static_cast<PoolMem*>(ud)->append(vec, val);
+    };
+    hooks.reallocate_slots = [](VectorHeader32* vec, std::uint32_t cap, void* ud) {
+        static_cast<PoolMem*>(ud)->reallocate(vec, cap);
+    };
+    hooks.read_u32 = [](std::uint32_t addr, void* ud) -> std::uint32_t {
+        return static_cast<PoolMem*>(ud)->read32(addr);
+    };
+    hooks.length_error = [](const char* msg, void* ud) {
+        static_cast<PoolMem*>(ud)->length_errors.emplace_back(msg);
+    };
+    hooks.user_data = &pm;
+
+    FixedStridePool pool{};
+    pool.block_count = 4u;
+    pool.last_stride = 0xabcdef01u;
+
+    // Case 1: requested_size != stride -> direct operator_new.
+    const std::uint32_t direct = fixed_stride_pool_allocate(&pool, 24u, 16u, hooks);
+    assert(direct != 0u);
+    assert(pool.direct_allocations == 1u);
+    assert(pool.active_requests == 0u);
+    assert(pool.last_stride == 0xabcdef01u);
+    assert((pm.op_new_sizes == std::vector<std::uint32_t>{24u}));
+
+    // Case 2: empty free_slots with active_requests == 0 -> allocates 4*16 block,
+    // pushes descending slots [base+48, base+32, base+16, base], pops base!
+    const std::uint32_t s0 = fixed_stride_pool_allocate(&pool, 16u, 16u, hooks);
+    assert(pool.active_requests == 1u);
+    assert(pool.last_stride == 16u);
+    assert((pm.arr_new_sizes == std::vector<std::uint32_t>{64u}));
+    assert((pool.blocks.end - pool.blocks.begin) == 4u);
+    assert(pm.read32(pool.blocks.begin) == s0);
+    assert((pool.free_slots.end - pool.free_slots.begin) == 12u);
+
+    // Subsequent pops yield ascending addresses base+16, base+32, base+48 (LIFO).
+    assert(fixed_stride_pool_allocate(&pool, 16u, 16u, hooks) == s0 + 16u);
+    assert(fixed_stride_pool_allocate(&pool, 16u, 16u, hooks) == s0 + 32u);
+    assert(fixed_stride_pool_allocate(&pool, 16u, 16u, hooks) == s0 + 48u);
+    assert(pool.active_requests == 4u);
+    assert(pool.free_slots.begin == pool.free_slots.end);
+
+    // Case 3: empty free_slots with active_requests != 0 -> direct fallback & restore count.
+    const std::uint32_t overflow = fixed_stride_pool_allocate(&pool, 16u, 16u, hooks);
+    assert(overflow != 0u);
+    assert(pool.active_requests == 4u);
+    assert(pool.direct_allocations == 2u);
+    assert((pm.op_new_sizes == std::vector<std::uint32_t>{24u, 16u}));
+    assert(pm.length_errors.empty());
+}
+
+void test_allocator_statistics_snapshot() {
+    struct FakeHeap {
+        std::uint32_t base = 0x10000u;
+        std::array<std::uint8_t, 512> bytes{};
+        void* expected_lock = reinterpret_cast<void*>(std::uintptr_t{0xbfcbd0u});
+        std::vector<int> lock_events;
+        AllocatorStatistics* check_zero_target = nullptr;
+        std::uint32_t* mutate_end_marker_on_enter = nullptr;
+
+        void clear() { bytes.fill(0xa5u); }
+        void put32(std::uint32_t offset, std::uint32_t val) {
+            std::memcpy(bytes.data() + offset, &val, 4u);
+        }
+        std::uint32_t read32(std::uint32_t addr) const {
+            assert(addr >= base && (addr - base) + 4u <= bytes.size());
+            std::uint32_t val = 0;
+            std::memcpy(&val, bytes.data() + (addr - base), 4u);
+            return val;
+        }
+    } heap{};
+
+    std::uint32_t end_marker = 0;
+    std::uint32_t initial_bytes = 0;
+    std::uint32_t total_bytes = 0;
+    std::uint32_t recorded_size = 0;
+    std::uint32_t region_start = 0;
+    std::uint32_t region_size = 0;
+
+    AllocatorSnapshotEnvironment env{};
+    env.end_marker = &end_marker;
+    env.initial_bytes = &initial_bytes;
+    env.total_bytes = &total_bytes;
+    env.recorded_size = &recorded_size;
+    env.region_start = &region_start;
+    env.region_size = &region_size;
+    env.lock = heap.expected_lock;
+    env.enter = [](void* lock, void* ud) {
+        auto* h = static_cast<FakeHeap*>(ud);
+        assert(lock == h->expected_lock);
+        h->lock_events.push_back(1);
+        if (h->check_zero_target != nullptr) {
+            assert(h->check_zero_target->traversed_and_initial_bytes == 0u);
+            assert(h->check_zero_target->unflagged_block_count == 0u);
+            assert(h->check_zero_target->total_minus_traversed == 0u);
+            assert(h->check_zero_target->recorded_size == 0u);
+            assert(h->check_zero_target->total_minus_unflagged == 0u);
+            assert(h->check_zero_target->unflagged_and_initial_bytes == 0u);
+        }
+        if (h->mutate_end_marker_on_enter != nullptr) {
+            *h->mutate_end_marker_on_enter = 0u;
+        }
+    };
+    env.leave = [](void* lock, void* ud) {
+        auto* h = static_cast<FakeHeap*>(ud);
+        assert(lock == h->expected_lock);
+        h->lock_events.push_back(2);
+    };
+    env.read_u32 = [](std::uint32_t addr, void* ud) -> std::uint32_t {
+        return static_cast<FakeHeap*>(ud)->read32(addr);
+    };
+    env.user_data = &heap;
+
+    auto run_case = [&](const std::array<std::uint32_t, 6>& expected) {
+        AllocatorStatistics out{1, 2, 3, 4, 5, 6};
+        heap.lock_events.clear();
+        heap.check_zero_target = &out;
+        AllocatorStatistics* ret = allocator_statistics_snapshot(&out, env);
+        assert(ret == &out);
+        assert((heap.lock_events == std::vector<int>{1, 2}));
+        assert(out.traversed_and_initial_bytes == expected[0]);
+        assert(out.unflagged_block_count == expected[1]);
+        assert(out.total_minus_traversed == expected[2]);
+        assert(out.recorded_size == expected[3]);
+        assert(out.total_minus_unflagged == expected[4]);
+        assert(out.unflagged_and_initial_bytes == expected[5]);
+    };
+
+    // Case 1: end_marker == 0 -> all zeros.
+    heap.clear();
+    region_start = heap.base; region_size = 128u; end_marker = 0u;
+    initial_bytes = 55u; total_bytes = 1000u; recorded_size = 777u;
+    run_case({0u, 0u, 0u, 0u, 0u, 0u});
+
+    // Case 2: alignment skips 5 bytes (+3 -> +8); both flag bits; marker stops traversal.
+    heap.clear();
+    heap.put32(12u, 17u); // block at +8: size 16, unflagged
+    heap.put32(28u, 26u); // block at +24: size 24, flagged (&2)
+    heap.put32(52u, 12u); // block at +48: size 12, unflagged
+    heap.put32(64u, 7u);  // block at +60: sentinel 7
+    region_start = heap.base + 3u; region_size = 120u; end_marker = heap.base + 60u;
+    initial_bytes = 100u; total_bytes = 1000u; recorded_size = 777u;
+    run_case({184u, 3u, 816u, 777u, 840u, 160u});
+
+    // Case 3: sentinel 7 stops without counting even when end_marker is later.
+    end_marker = heap.base + 112u;
+    run_case({184u, 3u, 816u, 777u, 840u, 160u});
+
+    // Case 4: marker at first aligned block, region_size 0, wrapped end, wrapped alignment.
+    initial_bytes = 0xfffffff0u; total_bytes = 10u; recorded_size = 0x12345678u;
+    end_marker = heap.base + 8u;
+    run_case({16u, 1u, 0xfffffffau, 0x12345678u, 0xfffffffau, 16u});
+    region_start = heap.base; region_size = 0u;
+    run_case({16u, 1u, 0xfffffffau, 0x12345678u, 0xfffffffau, 16u});
+    region_size = 0xffffffffu;
+    run_case({16u, 1u, 0xfffffffau, 0x12345678u, 0xfffffffau, 16u});
+    region_start = 0xfffffffdu; region_size = 100u; end_marker = 1u;
+    run_case({16u, 1u, 0xfffffffau, 0x12345678u, 0xfffffffau, 16u});
+
+    // Case 5: jump across region boundary and subtraction wrap.
+    heap.clear();
+    heap.put32(4u, 0x202u);
+    region_start = heap.base; region_size = 32u; end_marker = heap.base + 16u;
+    initial_bytes = 0u; total_bytes = 100u; recorded_size = 9u;
+    run_case({544u, 1u, 0xfffffe44u, 9u, 68u, 32u});
+
+    // Case 6: cursor wraps below region_start after huge flagged block.
+    heap.clear();
+    heap.put32(4u, (0u - heap.base) | 2u);
+    region_start = heap.base; region_size = 32u; end_marker = heap.base + 16u;
+    initial_bytes = 7u; total_bytes = 0x200u; recorded_size = 11u;
+    const std::uint32_t jump = (0u - heap.base) & ~3u;
+    run_case({39u + jump, 1u, 0x200u - (39u + jump), 11u, 0x200u - 39u, 39u});
+
+    // Case 7: end_marker is read AFTER acquiring the lock.
+    region_start = heap.base; region_size = 32u; end_marker = heap.base + 8u;
+    heap.mutate_end_marker_on_enter = &end_marker;
+    run_case({0u, 0u, 0u, 0u, 0u, 0u});
+    assert(end_marker == 0u);
+    heap.mutate_end_marker_on_enter = nullptr;
+}
+
+void test_dispose_three_pointer_record() {
+    struct DisposeTrace {
+        ThreePointerRecord* rec = nullptr;
+        ThreePointerDisposeHooks* hooks = nullptr;
+        std::vector<std::pair<int, void*>> events; // 1 = array_delete, 2 = scalar_delete, 3 = swapped scalar_delete
+        bool array_swap_attempted = false;
+    } trace{};
+
+    std::uint8_t blk0 = 1, blk1 = 2, blk2 = 3;
+    ThreePointerRecord rec{};
+    rec.owned_00 = &blk0;
+    rec.owned_0c = nullptr; // intentionally null to verify unconditional call
+    rec.owned_18 = &blk2;
+    for (std::uint8_t i = 0; i < 8u; ++i) {
+        rec.gap_04[i] = static_cast<std::uint8_t>(0x10u + i);
+        rec.gap_10[i] = static_cast<std::uint8_t>(0x20u + i);
+    }
+    for (std::uint8_t i = 0; i < 4u; ++i) {
+        rec.tail_1c[i] = static_cast<std::uint8_t>(0x30u + i);
+    }
+
+    ThreePointerDisposeHooks hooks{};
+    trace.rec = &rec;
+    trace.hooks = &hooks;
+    hooks.user_data = &trace;
+    hooks.array_delete = [](void* ptr, void* ud) {
+        auto* t = static_cast<DisposeTrace*>(ud);
+        t->events.emplace_back(1, ptr);
+        // Verify earlier fields were cleared immediately after their own call.
+        if (t->events.size() == 1u) {
+            assert(t->rec->owned_18 == ptr);
+            // Attempt to swap both hooks during first call:
+            // array_delete must stay cached; scalar_delete must observe swap.
+            t->array_swap_attempted = true;
+            t->hooks->array_delete = [](void*, void*) { assert(false); };
+            t->hooks->scalar_delete = [](void* p, void* u) {
+                static_cast<DisposeTrace*>(u)->events.emplace_back(3, p);
+            };
+        } else if (t->events.size() == 2u) {
+            assert(t->rec->owned_18 == nullptr);
+            assert(t->rec->owned_0c == nullptr);
+        } else if (t->events.size() == 3u) {
+            assert(t->rec->owned_18 == nullptr);
+            assert(t->rec->owned_0c == nullptr);
+            assert(t->rec->owned_00 == ptr);
+        }
+    };
+    hooks.scalar_delete = [](void* ptr, void* ud) {
+        static_cast<DisposeTrace*>(ud)->events.emplace_back(2, ptr);
+    };
+
+    ThreePointerRecord* ret = dispose_three_pointer_record(&rec, 0x9999u, hooks);
+    assert(ret == &rec);
+    assert(trace.array_swap_attempted);
+    assert(rec.owned_00 == nullptr);
+    assert(rec.owned_0c == nullptr);
+    assert(rec.owned_18 == nullptr);
+    assert(trace.events.size() == 4u);
+    assert(trace.events[0].first == 1 && trace.events[0].second == &blk2);
+    assert(trace.events[1].first == 1 && trace.events[1].second == nullptr);
+    assert(trace.events[2].first == 1 && trace.events[2].second == &blk0);
+    assert(trace.events[3].first == 3 && trace.events[3].second == &rec);
+    for (std::uint8_t i = 0; i < 8u; ++i) {
+        assert(rec.gap_04[i] == static_cast<std::uint8_t>(0x10u + i));
+        assert(rec.gap_10[i] == static_cast<std::uint8_t>(0x20u + i));
+    }
+    for (std::uint8_t i = 0; i < 4u; ++i) {
+        assert(rec.tail_1c[i] == static_cast<std::uint8_t>(0x30u + i));
+    }
+    (void)blk1;
+}
+
+void test_recycle_record_pointer_stack() {
+    // Normal LIFO pops leave source slots intact.
+    RecordPointerOwner owner{};
+    RecordPointerStack stack{};
+    stack.count = 4u;
+    for (std::uint32_t i = 0; i < 4u; ++i) {
+        stack.records[i] = 0x1000u + i * 16u;
+    }
+    for (std::uint32_t i = 0; i < 4u; ++i) {
+        recycle_record_pointer_stack(&owner, &stack);
+        assert(stack.count == 3u - i);
+        assert(owner.recycle_count == i + 1u);
+        assert(owner.recycled[i] == 0x1000u + (3u - i) * 16u);
+    }
+    for (std::uint32_t i = 0; i < 4u; ++i) {
+        assert(stack.records[i] == 0x1000u + i * 16u);
+    }
+
+    // Destination/count overlap (recycle_count == 4 overwrites recycle_count with value,
+    // then increments it to value + 1) and source count==9 reads decremented count (8).
+    RecordPointerOwner overlap_owner{};
+    RecordPointerStack overlap_stack{};
+    overlap_stack.count = 9u;
+    overlap_owner.recycle_count = 4u;
+    recycle_record_pointer_stack(&overlap_owner, &overlap_stack);
+    assert(overlap_stack.count == 8u);
+    assert(overlap_owner.recycle_count == 9u);
+
+    // Parallel-word read (count == 6 -> source_index == 5 -> parallel[1]).
+    RecordPointerOwner par_owner{};
+    RecordPointerStack par_stack{};
+    par_stack.parallel[1] = 0x42424242u;
+    par_stack.count = 6u;
+    par_owner.recycle_count = 1u;
+    recycle_record_pointer_stack(&par_owner, &par_stack);
+    assert(par_stack.count == 5u);
+    assert(par_owner.recycled[1] == 0x42424242u);
+    assert(par_owner.recycle_count == 2u);
+}
+
+void test_random_range_inclusive() {
+    RiffRandom rng{0u};
+    // Step 1: mixed = 0x27a39e8f; rotl13 = (mixed << 13) | (mixed >> 19).
+    const std::uint32_t m1 = 0x27a39e8fu;
+    const std::uint32_t s1 = (m1 << 13u) | (m1 >> 19u);
+    const std::uint32_t r1 = random_range_inclusive(&rng, 10u, 20u);
+    assert(rng.state == s1);
+    assert(r1 == 10u + ((s1 & 0x7fffffffu) % 11u));
+    assert(r1 >= 10u && r1 <= 20u);
+
+    // Degenerate single-element range lower == upper always returns lower while advancing state.
+    const std::uint32_t m2 = s1 * 39u + 0x27a39e8fu;
+    const std::uint32_t s2 = (m2 << 13u) | (m2 >> 19u);
+    assert(random_range_inclusive(&rng, 42u, 42u) == 42u);
+    assert(rng.state == s2);
+
+    // Full bit-31 masking check: choose state whose updated bit 31 is 1.
+    RiffRandom hi{0x12345678u};
+    const std::uint32_t m3 = hi.state * 39u + 0x27a39e8fu;
+    const std::uint32_t s3 = (m3 << 13u) | (m3 >> 19u);
+    const std::uint32_t r3 = random_range_inclusive(&hi, 0u, 0x7fffffffu);
+    assert(hi.state == s3);
+    assert(r3 == (s3 & 0x7fffffffu));
+}
+
+void test_object_flags_channel_enabled() {
+    ObjectFlags obj{};
+    obj.channel_mask = 0xffffffffu;
+
+    // Only flags with low 3 bits == 7 can return true.
+    for (std::uint8_t f = 0; f < 8u; ++f) {
+        obj.flags = static_cast<std::uint8_t>(0xf0u | f);
+        assert(object_flags_channel_enabled(obj, 0u) == (f == 7u));
+    }
+
+    // Channel modulo 32 bit test.
+    obj.flags = 7u;
+    obj.channel_mask = (1u << 0u) | (1u << 17u) | (1u << 31u);
+    for (std::uint32_t ch = 0; ch < 64u; ++ch) {
+        const std::uint32_t bit = ch & 31u;
+        const bool expected = (bit == 0u || bit == 17u || bit == 31u);
+        assert(object_flags_channel_enabled(obj, ch) == expected);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -492,6 +1103,18 @@ int main() {
     test_copy_record36_range();
     test_record32_index_reference();
     test_zero_initialize_block64();
-    std::printf("test-core: all 12 consolidated core routines passed\n");
+    test_record16_range_copy();
+    test_initialize_four_record20();
+    test_initialize_record52();
+    test_record88_copy_construct();
+    test_u32_vector_growth_capacity();
+    test_fast_vector_ensure_one_spare();
+    test_fixed_stride_pool_allocate();
+    test_allocator_statistics_snapshot();
+    test_dispose_three_pointer_record();
+    test_recycle_record_pointer_stack();
+    test_random_range_inclusive();
+    test_object_flags_channel_enabled();
+    std::printf("test-core: all 24 consolidated core routines passed\n");
     return 0;
 }

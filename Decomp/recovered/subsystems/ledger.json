@@ -408,20 +408,32 @@
       "test_binary": "test-core",
       "oracle_verified": true,
       "provenance": [
+        "Decomp/recovered/batches/source-419",
         "Decomp/recovered/batches/source-454",
         "Decomp/recovered/batches/source-510",
         "Decomp/recovered/batches/source-531",
         "Decomp/recovered/batches/source-565",
         "Decomp/recovered/batches/source-566",
+        "Decomp/recovered/batches/source-574",
         "Decomp/recovered/batches/source-578",
+        "Decomp/recovered/batches/source-604",
+        "Decomp/recovered/batches/source-608",
+        "Decomp/recovered/batches/source-638",
+        "Decomp/recovered/batches/source-674",
         "Decomp/recovered/batches/source-734",
+        "Decomp/recovered/batches/source-735",
         "Decomp/recovered/batches/source-766",
+        "Decomp/recovered/batches/source-770",
         "Decomp/recovered/batches/source-771",
         "Decomp/recovered/batches/source-772",
         "Decomp/recovered/batches/source-918",
-        "Decomp/recovered/batches/source-1302"
+        "Decomp/recovered/batches/source-1302",
+        "Decomp/recovered/batches/source-1685",
+        "Decomp/recovered/batches/source-1980",
+        "Decomp/recovered/batches/source-1983",
+        "Decomp/recovered/batches/source-2225"
       ],
-      "notes": "Consolidates 12 oracle-verified first-party byte/UTF-16 and fixed-stride record routines: byte_range_compare, byte_range_transform_callback, byte_widen_terminated, utf16_terminated_length, record40_copy_assign, record40_range_copy, copy_record520_range, construct_record520_range, copy_record513_range, copy_record36_range, record32_index_reference, and zero_initialize_block64 (completes byte-*, utf16-*, record40-*, record520-*, record513-*, record36-*, record32-*, and block64-*)."
+      "notes": "Consolidates 24 oracle-verified first-party core routines: byte_range_compare, byte_range_transform_callback, byte_widen_terminated, utf16_terminated_length, record40_copy_assign, record40_range_copy, copy_record520_range, construct_record520_range, copy_record513_range, copy_record36_range, record32_index_reference, zero_initialize_block64, record16_range_copy, initialize_four_record20, initialize_record52, record88_copy_construct, u32_vector_growth_capacity, fast_vector_ensure_one_spare, fixed_stride_pool_allocate, allocator_statistics_snapshot, dispose_three_pointer_record, recycle_record_pointer_stack, random_range_inclusive, and object_flags_channel_enabled (completes byte-*, utf16-*, record16-*, four-*, record32-*, record36-*, record40-*, record52-*, block64-*, record88-*, record513-*, record520-*, u32-*, fast-*, fixed-*, allocator-*, three-*, record-*, random-*, and object-*)."
     }
   },
   "legacy_batches_audit": {

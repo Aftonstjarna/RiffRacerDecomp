@@ -153,16 +153,27 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `reallocate_opaque_record12_vector`, `ensure_opaque_record12_vector_spare`,
     `assign_nested_vector12_range`, and `copy_nested_record12_pair`;
     `source-237`..`source-2223`; completes `record12-*` and `nested-*`).
-11. **`core/`** (`integrated`): consolidates 12 oracle-verified first-party
-    byte/UTF-16 buffer utilities and fixed-stride opaque record copy, assign,
-    index-reference, and initialization routines (`byte_range_compare`,
+11. **`core/`** (`integrated`): consolidates 24 oracle-verified first-party
+    byte/UTF-16 buffer utilities, fixed-stride opaque record copy/assign/init
+    routines, 32-bit vector growth and `vectorfast<T>` length-guard helpers,
+    fixed-stride pool allocation and locked allocator statistics snapshots,
+    three-pointer record disposal, pointer-stack recycling, stateful PRNG, and
+    object channel-flag predicates (`byte_range_compare`,
     `byte_range_transform_callback`, `byte_widen_terminated`,
     `utf16_terminated_length`, `record40_copy_assign`, `record40_range_copy`,
     `copy_record520_range`, `construct_record520_range`,
     `copy_record513_range`, `copy_record36_range`, `record32_index_reference`,
-    and `zero_initialize_block64`; `source-454`..`source-1302`; completes
-    `byte-*`, `utf16-*`, `record40-*`, `record520-*`, `record513-*`,
-    `record36-*`, `record32-*`, and `block64-*`).
+    `zero_initialize_block64`, `record16_range_copy`,
+    `initialize_four_record20`, `initialize_record52`,
+    `record88_copy_construct`, `u32_vector_growth_capacity`,
+    `fast_vector_ensure_one_spare`, `fixed_stride_pool_allocate`,
+    `allocator_statistics_snapshot`, `dispose_three_pointer_record`,
+    `recycle_record_pointer_stack`, `random_range_inclusive`, and
+    `object_flags_channel_enabled`; `source-419`..`source-2225`; completes
+    `byte-*`, `utf16-*`, `record16-*`, `four-*`, `record32-*`, `record36-*`,
+    `record40-*`, `record52-*`, `block64-*`, `record88-*`, `record513-*`,
+    `record520-*`, `u32-*`, `fast-*`, `fixed-*`, `allocator-*`, `three-*`,
+    `record-*`, `random-*`, and `object-*`).
 12. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
     prioritize first-party `ga*` / `el*` / `ws*` code over third-party libraries
     (Bullet, Lua, MSVC STL, mpg123), and require genuine `original_*` /
