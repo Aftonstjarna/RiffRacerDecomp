@@ -12,7 +12,7 @@ make -C Decomp/recovered test-subsystems
 
 Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
 `test-resource`, `test-decode-worker`, `test-network`, `test-vehicle`, `test-ui`,
-`test-input-font`, and `test-worker` with `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`.
+`test-input-font`, `test-worker`, and `test-core` with `-std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror`.
 
 ## Subsystems
 
@@ -153,7 +153,17 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `reallocate_opaque_record12_vector`, `ensure_opaque_record12_vector_spare`,
     `assign_nested_vector12_range`, and `copy_nested_record12_pair`;
     `source-237`..`source-2223`; completes `record12-*` and `nested-*`).
-11. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
+11. **`core/`** (`integrated`): consolidates 12 oracle-verified first-party
+    byte/UTF-16 buffer utilities and fixed-stride opaque record copy, assign,
+    index-reference, and initialization routines (`byte_range_compare`,
+    `byte_range_transform_callback`, `byte_widen_terminated`,
+    `utf16_terminated_length`, `record40_copy_assign`, `record40_range_copy`,
+    `copy_record520_range`, `construct_record520_range`,
+    `copy_record513_range`, `copy_record36_range`, `record32_index_reference`,
+    and `zero_initialize_block64`; `source-454`..`source-1302`; completes
+    `byte-*`, `utf16-*`, `record40-*`, `record520-*`, `record513-*`,
+    `record36-*`, `record32-*`, and `block64-*`).
+12. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
     prioritize first-party `ga*` / `el*` / `ws*` code over third-party libraries
     (Bullet, Lua, MSVC STL, mpg123), and require genuine `original_*` /
     verified disassembly evidence (no `LIMIT:` / C++-only assertions).

@@ -6,11 +6,11 @@ OUT ?= ../../../build/subsystems
 
 OBJS := $(OUT)/trackgen.o $(OUT)/render.o $(OUT)/vfs.o $(OUT)/resource.o \
         $(OUT)/decode_worker.o $(OUT)/network.o $(OUT)/vehicle.o \
-        $(OUT)/ui.o $(OUT)/input_font.o $(OUT)/worker.o
+        $(OUT)/ui.o $(OUT)/input_font.o $(OUT)/worker.o $(OUT)/core.o
 TESTS := $(OUT)/test-trackgen $(OUT)/test-render $(OUT)/test-vfs \
          $(OUT)/test-resource $(OUT)/test-decode-worker $(OUT)/test-network \
          $(OUT)/test-vehicle $(OUT)/test-ui $(OUT)/test-input-font \
-         $(OUT)/test-worker
+         $(OUT)/test-worker $(OUT)/test-core
 
 .PHONY: all test clean
 all: $(OUT)/libsubsystems.a $(TESTS)
@@ -48,6 +48,9 @@ $(OUT)/input_font.o: input_font/input_font.cpp input_font/input_font.hpp common/
 $(OUT)/worker.o: worker/worker.cpp worker/worker.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(OUT)/core.o: core/core.cpp core/core.hpp common/types.hpp Makefile | $(OUT)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 $(OUT)/libsubsystems.a: $(OBJS)
 	rm -f "$@"
 	$(AR) rcs "$@" $^
@@ -82,6 +85,9 @@ $(OUT)/test-input-font: input_font/test_input_font.cpp $(OUT)/libsubsystems.a in
 $(OUT)/test-worker: worker/test_worker.cpp $(OUT)/libsubsystems.a worker/worker.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
+$(OUT)/test-core: core/test_core.cpp $(OUT)/libsubsystems.a core/core.hpp common/types.hpp Makefile | $(OUT)
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
+
 test: all
 	$(OUT)/test-trackgen
 	$(OUT)/test-render
@@ -93,6 +99,7 @@ test: all
 	$(OUT)/test-ui
 	$(OUT)/test-input-font
 	$(OUT)/test-worker
+	$(OUT)/test-core
 
 clean:
 	rm -rf "$(OUT)"

@@ -397,6 +397,31 @@
         "Decomp/recovered/batches/source-2223"
       ],
       "notes": "Consolidates 61 oracle-verified first-party worker routines: worker_dispatch, destroy_worker_thread, delete_worker_thread, start_worker_thread, create_application_worker, construct_worker_state, construct_worker_embedded, construct_resource_name_handle, set_worker_resource_handle, update_worker_resource_states (+ commit_worker_resource_result), worker_request, clear_record_range, reset_worker_slot, clear_reference_range, reset_worker_record, dispatch_queue_record, collect_slot, flush_slot, prepare_cleanup, stop_cleanup, construct_worker_view, release_worker_view, copy_worker_view_pointer_range, destroy_worker_view_pointer_range, reallocate_worker_view_pointer_vector, release_worker_view_pointer_vector_storage, worker_view_pivot_order, worker_view_heap_push, worker_view_heap_sift, worker_view_heap_prepare, worker_view_heap_finish, worker_view_pointer_small_sort, reallocate_worker_byte_vector, ensure_worker_byte_vector_spare, append_worker_byte_vector, construct_worker_empty_string, compose_worker_string, replace_worker_narrow_range, destroy_worker_record12, destroy_worker_record12_range, reallocate_worker_record12_vector, reallocate_worker_pair_vector, copy_worker_record32_range, transfer_worker_record40_range, transfer_worker_record56_range, construct_worker_record64_range, move_worker_record84_range, reallocate_worker_record32_vector, reallocate_worker_record40_vector, reallocate_worker_record56_vector, reallocate_worker_record84_vector, record12_default_initialize, record12_zero_initialize, copy_assign_record12_range, copy_construct_record12_range, copy_record12_range, select_record12_growth_capacity, reallocate_opaque_record12_vector, ensure_opaque_record12_vector_spare, assign_nested_vector12_range, and copy_nested_record12_pair (completes record12-* and nested-*)."
+    },
+    "core": {
+      "status": "integrated",
+      "sources": [
+        "Decomp/recovered/subsystems/common/types.hpp",
+        "Decomp/recovered/subsystems/core/core.hpp",
+        "Decomp/recovered/subsystems/core/core.cpp"
+      ],
+      "test_binary": "test-core",
+      "oracle_verified": true,
+      "provenance": [
+        "Decomp/recovered/batches/source-454",
+        "Decomp/recovered/batches/source-510",
+        "Decomp/recovered/batches/source-531",
+        "Decomp/recovered/batches/source-565",
+        "Decomp/recovered/batches/source-566",
+        "Decomp/recovered/batches/source-578",
+        "Decomp/recovered/batches/source-734",
+        "Decomp/recovered/batches/source-766",
+        "Decomp/recovered/batches/source-771",
+        "Decomp/recovered/batches/source-772",
+        "Decomp/recovered/batches/source-918",
+        "Decomp/recovered/batches/source-1302"
+      ],
+      "notes": "Consolidates 12 oracle-verified first-party byte/UTF-16 and fixed-stride record routines: byte_range_compare, byte_range_transform_callback, byte_widen_terminated, utf16_terminated_length, record40_copy_assign, record40_range_copy, copy_record520_range, construct_record520_range, copy_record513_range, copy_record36_range, record32_index_reference, and zero_initialize_block64 (completes byte-*, utf16-*, record40-*, record520-*, record513-*, record36-*, record32-*, and block64-*)."
     }
   },
   "legacy_batches_audit": {
