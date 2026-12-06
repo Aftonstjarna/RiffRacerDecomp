@@ -53,8 +53,20 @@
 //   - worker-byte-vector-reallocate         (VA 0x51A450, RVA 0x11A450, source-1910)
 //   - worker-record40-reallocate            (VA 0x51FC10, RVA 0x11FC10, source-1951)
 //   - worker-record56-reallocate            (VA 0x51FD40, RVA 0x11FD40, source-1969)
+//   - worker-record64-reallocate            (VA 0x51FE60, RVA 0x11FE60, worker_record64_reallocate.S)
 //   - worker-record84-reallocate            (VA 0x51FF50, RVA 0x11FF50, source-1947)
 //   - worker-record32-reallocate            (VA 0x520080, RVA 0x120080, source-1916)
+//   - worker-reserve-record-vectors         (VA 0x51DB50, RVA 0x11DB50, worker_reserve_record_vectors.S)
+//   - worker-pair-copy-construct-range      (VA 0x41C7C0, RVA 0x1C7C0, worker_pair_copy_construct_range.S)
+//   - worker-pair-vector-construct          (VA 0x42BFD0, RVA 0x2BFD0, worker_pair_vector_construct.S)
+//   - worker-pointer-ensure-spare           (VA 0x429CE0, RVA 0x29CE0, worker_pointer_ensure_spare.S)
+//   - worker-pointer-vector-append          (VA 0x42C2A0, RVA 0x2C2A0, worker_pointer_vector_append.S)
+//   - worker-quad-vector-reserve            (VA 0x440CC0, RVA 0x40CC0, worker_quad_vector_reserve.S)
+//   - worker-resource-parameter-update      (VA 0x4248E0, RVA 0x248E0, worker_resource_parameter_update.S)
+//   - worker-view-initialize                (VA 0x421E50, RVA 0x21E50, worker_view_initialize.S)
+//   - application-worker-construct          (VA 0x43F310, RVA 0x3F310, application_worker_construct.S)
+//   - application-worker-initialize-singleton (VA 0x5280B0, RVA 0x1270B0, application_worker_initialize_singleton.S)
+//   - application-worker-stop               (VA 0x491F50, RVA 0x91F50, application_worker_stop.S)
 //   - worker-record40-range-transfer        (VA 0x520A60, RVA 0x120A60, source-1341)
 //   - record56-range-transfer               (VA 0x520AD0, RVA 0x120AD0, source-1332)
 //   - worker-record64-range-construct       (VA 0x520B60, RVA 0x120B60, source-1325)
@@ -99,7 +111,14 @@ inline constexpr std::uint32_t kWorkerRecord12VectorMaxCapacity = 0x15555555u;
 inline constexpr std::uint32_t kWorkerRecord32VectorMaxCapacity = 0x07ffffffu;
 inline constexpr std::uint32_t kWorkerRecord40VectorMaxCapacity = 0x06666666u;
 inline constexpr std::uint32_t kWorkerRecord56VectorMaxCapacity = 0x04924924u;
+inline constexpr std::uint32_t kWorkerRecord64VectorMaxCapacity = 0x03ffffffu;
 inline constexpr std::uint32_t kWorkerRecord84VectorMaxCapacity = 0x030c30c3u;
+inline constexpr std::uint32_t kWorkerU16VectorMaxCapacity = 0x7fffffffu;
+inline constexpr std::uint32_t kWorkerPointerVectorMaxCapacity = 0x3fffffffu;
+inline constexpr std::uint32_t kWorkerPairVectorInitialReserve = 0x10u;
+inline constexpr std::uint32_t kWorkerRecordBucketCount = 4u;
+inline constexpr std::uint32_t kApplicationWorkerSubVtable = 0x009f9b98u;
+inline constexpr std::uint32_t kWorkerStopRequestCode = 6u;
 inline constexpr const char* kWorkerVectorTooLongMessage = "vector<T> too long";
 inline constexpr std::size_t kWorkerViewSortKeyOffset = 0x188u;
 inline constexpr std::uint8_t kRecordResetByte600 = 0x80u;
@@ -124,7 +143,9 @@ inline constexpr std::uint32_t kQueueCtxFlushCountOffset = 0x0028u;
 inline constexpr std::uint32_t kQueueCtxCursor30Offset = 0x0030u;
 inline constexpr std::uint32_t kQueueCtxRetainedRecordsOffset = 0x0060u;
 inline constexpr std::uint32_t kQueueCtxQueueVectorsOffset = 0x0078u;
+inline constexpr std::uint32_t kQueueCtxThreadHandleOffset = 0x00b4u;
 inline constexpr std::uint32_t kQueueCtxEventC0Offset = 0x00c0u;
+inline constexpr std::uint32_t kQueueCtxStopRequestedOffset = 0x00d0u;
 inline constexpr std::uint32_t kQueueCtxActiveOffset = 0x00d1u;
 inline constexpr std::uint32_t kQueueCtxRecycledOffset = 0x2938u;
 inline constexpr std::uint32_t kQueueCtxSlotsOffset = 0x2944u;
@@ -346,10 +367,12 @@ struct WorkerQueueContext {
     std::uint32_t cursor34 = 0;                                        // original +0x0034
     WorkerRecordRange retained_records{};                              // original +0x0060..+0x0067
     WorkerQueueRecordVector queue_vectors[kWorkerQueueVectorCount]{};  // original +0x0078..+0x009b
+    std::uint32_t thread_handle = 0;                                   // original +0x00b4
     std::uint32_t event_c0 = 0;                                        // original +0x00c0
     std::uint32_t event_c4 = 0;                                        // original +0x00c4
     std::uint32_t event_c8 = 0;                                        // original +0x00c8
     std::uint32_t saved_cc = 0;                                        // original +0x00cc
+    std::uint8_t stop_requested = 0;                                   // original +0x00d0
     std::uint8_t active = 0;                                           // original +0x00d1 (disabled in dispatch)
     WorkerPointerVector recycled{};                                    // original +0x2938..+0x2943
     WorkerSlot slots[kWorkerSlotCount]{};                              // original +0x2944, +0x2af0
@@ -1499,5 +1522,361 @@ NestedVector12* assign_nested_vector12_range(const NestedVector12* first,
 /// source-504), returning false without writes when `owner.nested` is null.
 /// Preserves ordered 8+4 byte snapshots and reloads `owner.nested` between copies.
 bool copy_nested_record12_pair(NestedRecordPairOwner& owner, void* first, void* second);
+
+// ---------------------------------------------------------------------------
+// Record64 vector reallocation, 4-bucket record-vector bank reservation,
+// worker pair/pointer/quad vector helpers, resource parameter update,
+// worker-view owner initialization, and application worker construction,
+// singleton initialization, and stop orchestration
+// (Decomp/native/{worker,application_worker}_*.S; VAs 0x41C7C0..0x5280B0).
+// ---------------------------------------------------------------------------
+
+/// Three-pointer dynamic vector of opaque 64-byte worker records
+/// (VA 0x51FE60, Decomp/native/worker_record64_reallocate.S).
+struct WorkerRecord64Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+/// One 0x74-byte-stride bucket of eight typed worker record vectors reserved by
+/// reserve_worker_record_vectors (VA 0x51DB50, Decomp/native/worker_reserve_record_vectors.S).
+/// Original bucket offsets relative to `esi` (+0x28 + bucket*0x74):
+///   -0x14: records40_a (min 0x20), -0x08: records40_b (min 0x40),
+///   +0x04: records56_a (min 0x20), +0x10: records56_b (min 0x20),
+///   +0x1c: records64   (min 0x20), +0x28: records84_a (min 0x20),
+///   +0x34: records84_b (min 0x20), +0x40: records32   (min 0x20).
+struct WorkerRecordVectorBucket {
+    WorkerRecord40Vector records40_a{};
+    WorkerRecord40Vector records40_b{};
+    WorkerRecord56Vector records56_a{};
+    WorkerRecord56Vector records56_b{};
+    WorkerRecord64Vector records64{};
+    WorkerRecord84Vector records84_a{};
+    WorkerRecord84Vector records84_b{};
+    WorkerRecord32Vector records32{};
+};
+
+/// Four-bucket bank reserved by reserve_worker_record_vectors (VA 0x51DB50).
+struct WorkerRecordVectorBank {
+    WorkerRecordVectorBucket buckets[kWorkerRecordBucketCount]{};
+};
+
+/// Optional per-stride overrides for reserve_worker_record_vectors (VA 0x51DB50).
+/// When an override is null, the integrated reallocate_worker_record*_vector routine
+/// is invoked with `record_hooks`.
+struct WorkerRecordVectorReserveHooks {
+    bool (*reallocate_40)(WorkerRecord40Vector* vector,
+                          std::uint32_t capacity,
+                          void* user_data) = nullptr;
+    bool (*reallocate_56)(WorkerRecord56Vector* vector,
+                          std::uint32_t capacity,
+                          void* user_data) = nullptr;
+    bool (*reallocate_64)(WorkerRecord64Vector* vector,
+                          std::uint32_t capacity,
+                          void* user_data) = nullptr;
+    bool (*reallocate_84)(WorkerRecord84Vector* vector,
+                          std::uint32_t capacity,
+                          void* user_data) = nullptr;
+    bool (*reallocate_32)(WorkerRecord32Vector* vector,
+                          std::uint32_t capacity,
+                          void* user_data) = nullptr;
+    WorkerRecordVectorHooks record_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Generic dynamic vector of opaque pointers (VAs 0x429CE0, 0x42BFD0, 0x42C2A0).
+struct WorkerOpaquePointerVector {
+    void** begin = nullptr;
+    void** end = nullptr;
+    void** capacity_end = nullptr;
+};
+
+/// Adjacent pair of pointer vectors initialized and pre-reserved to 0x10 slots each
+/// by construct_worker_pair_vector (VA 0x42BFD0, Decomp/native/worker_pair_vector_construct.S).
+struct WorkerPointerVectorPair {
+    WorkerOpaquePointerVector first{};
+    WorkerOpaquePointerVector second{};
+};
+
+/// Explicit hooks for pointer-vector growth, append, and pair-vector construction
+/// (VAs 0x429CE0, 0x42BFD0, 0x42C2A0). When `reallocate` is null, a portable
+/// default allocator/copy reallocator is used.
+struct WorkerPointerVectorHooks {
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    bool (*reallocate)(WorkerOpaquePointerVector* vector,
+                       std::uint32_t capacity,
+                       void* user_data) = nullptr;
+    bool (*ensure_spare_override)(WorkerOpaquePointerVector* vector,
+                                  void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Dynamic vector of 16-bit elements (VA 0x440CC0, Decomp/native/worker_quad_vector_reserve.S).
+struct WorkerU16Vector {
+    std::uint16_t* begin = nullptr;
+    std::uint16_t* end = nullptr;
+    std::uint16_t* capacity_end = nullptr;
+};
+
+/// Four-vector container (three u16 vectors at +0x00/+0x0c/+0x18 and a WorkerPairVector
+/// at +0x24) reserved by reserve_worker_quad_vectors (VA 0x440CC0).
+struct WorkerQuadVectors {
+    WorkerU16Vector u16_0{};  // original +0x00
+    WorkerU16Vector u16_1{};  // original +0x0c (reserved third)
+    WorkerU16Vector u16_2{};  // original +0x18 (reserved second)
+    WorkerPairVector pairs{}; // original +0x24 (reserved fourth)
+};
+
+/// Explicit hooks for reserve_worker_quad_vectors (VA 0x440CC0).
+struct WorkerQuadVectorReserveHooks {
+    bool (*reallocate_u16)(WorkerU16Vector* vector,
+                           std::uint32_t capacity,
+                           void* user_data) = nullptr;
+    bool (*reallocate_pairs)(WorkerPairVector* vector,
+                             std::uint32_t capacity,
+                             void* user_data) = nullptr;
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    WorkerPairVectorHooks pair_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Portable parent object created and bound to WorkerViewBinding::resource by
+/// initialize_worker_view_owner (VA 0x421E50, Decomp/native/worker_view_initialize.S).
+/// Standard-layout with WorkerVb0Object at offset 0 so it is pointer-interconvertible
+/// with WorkerVb0Object* for reference counting and release_worker_view.
+struct WorkerViewParent {
+    WorkerVb0Object base{};
+    WorkerReleaseOwner owner{};
+    WorkerVb0Object* view = nullptr; // original +0x1ac
+    std::uint32_t mode_180 = 0;      // original +0x180 (set to 4)
+    std::uint8_t flag_1c4 = 0;       // original +0x1c4 (set from flag argument)
+};
+
+/// Explicit hooks for initialize_worker_view_owner (VA 0x421E50).
+struct WorkerViewInitializeHooks {
+    void (*release_override)(WorkerViewBinding* binding, void* user_data) = nullptr;
+    void* (*allocate_parent)(std::size_t bytes, void* user_data) = nullptr;
+    void (*construct_name_override)(WorkerResourceNameHandle* handle,
+                                    const char* name,
+                                    void* user_data) = nullptr;
+    WorkerViewParent* (*construct_parent)(void* memory,
+                                          WorkerResourceNameHandle name_handle,
+                                          std::int32_t limit,
+                                          std::uint32_t mode,
+                                          std::uint32_t arg3,
+                                          std::uint32_t arg4,
+                                          std::uint32_t arg5,
+                                          void* user_data) = nullptr;
+    void* (*allocate_view)(std::size_t bytes, void* user_data) = nullptr;
+    WorkerVb0Object* (*construct_view_override)(void* memory,
+                                                int initialize_virtual_base,
+                                                void* user_data) = nullptr;
+    void (*attach_slot)(WorkerVb0Object* parent,
+                        WorkerVb0Object* slot,
+                        void* user_data) = nullptr;
+    const char* default_name = ""; // original literal VA 0x999f28
+    WorkerViewReleaseHooks release_hooks{};
+    WorkerResourceNameHandleHooks name_handle_hooks{};
+    WorkerViewConstructHooks view_construct_hooks{};
+    void* user_data = nullptr;
+};
+
+/// 0x14-byte slot array element inside ApplicationWorkerObject (VA 0x43F310).
+struct ApplicationWorkerSlot {
+    std::uint8_t bytes[0x14]{};
+};
+static_assert(sizeof(ApplicationWorkerSlot) == 0x14u, "ApplicationWorkerSlot size mismatch");
+
+/// Portable 0x13c-byte application worker object constructed by
+/// construct_application_worker_object (VA 0x43F310, Decomp/native/application_worker_construct.S)
+/// and lazily instantiated by initialize_application_worker_singleton (VA 0x5280B0).
+struct ApplicationWorkerObject {
+    std::uint32_t field_00 = 0;         // +0x00
+    ApplicationWorkerSlot slots[4]{};   // +0x04..+0x53 (4 x 0x14)
+    std::uint32_t fields_54_6c[7]{};    // +0x54..+0x6f
+    InlineNarrowText name_70{};         // +0x70..+0x87
+    InlineNarrowText text_88{};         // +0x88..+0x9f
+    InlineNarrowText text_a0{};         // +0xa0..+0xb7
+    WorkerEmbedded embedded{};          // +0xb8..+0x127 (0x70 bytes)
+    std::uint32_t vtable_128 = 0;       // +0x128 (0x009f9b98)
+    std::uint32_t field_12c = 0;        // +0x12c
+    std::uint32_t field_130 = 0;        // +0x130
+    std::uint32_t field_134 = 0;        // +0x134
+    std::uint16_t field_138 = 0;        // +0x138
+    std::uint8_t field_13a = 0;         // +0x13a
+    std::uint8_t untouched_13b = 0;     // +0x13b (untouched)
+};
+static_assert(sizeof(ApplicationWorkerObject) == 0x13cu, "ApplicationWorkerObject size mismatch");
+static_assert(offsetof(ApplicationWorkerObject, slots) == 0x04u,
+              "ApplicationWorkerObject slots offset");
+static_assert(offsetof(ApplicationWorkerObject, fields_54_6c) == 0x54u,
+              "ApplicationWorkerObject fields_54_6c offset");
+static_assert(offsetof(ApplicationWorkerObject, name_70) == 0x70u,
+              "ApplicationWorkerObject name_70 offset");
+static_assert(offsetof(ApplicationWorkerObject, text_88) == 0x88u,
+              "ApplicationWorkerObject text_88 offset");
+static_assert(offsetof(ApplicationWorkerObject, text_a0) == 0xa0u,
+              "ApplicationWorkerObject text_a0 offset");
+static_assert(offsetof(ApplicationWorkerObject, embedded) == 0xb8u,
+              "ApplicationWorkerObject embedded offset");
+static_assert(offsetof(ApplicationWorkerObject, vtable_128) == 0x128u,
+              "ApplicationWorkerObject vtable_128 offset");
+static_assert(offsetof(ApplicationWorkerObject, field_138) == 0x138u,
+              "ApplicationWorkerObject field_138 offset");
+static_assert(offsetof(ApplicationWorkerObject, field_13a) == 0x13au,
+              "ApplicationWorkerObject field_13a offset");
+
+/// Explicit hooks for construct_application_worker_object (VA 0x43F310).
+struct ApplicationWorkerConstructHooks {
+    void (*construct_slot)(ApplicationWorkerSlot* slot, void* user_data) = nullptr; // VA 0x4223a0
+    void (*destroy_slot)(ApplicationWorkerSlot* slot, void* user_data) = nullptr;   // VA 0x41f480
+    void (*assign_name)(InlineNarrowText* target,
+                        const char* text,
+                        std::uint32_t length,
+                        void* user_data) = nullptr;                                 // VA 0x416520
+    void (*prepare_name)(InlineNarrowText* target, void* user_data) = nullptr;      // VA 0x43fd50
+    void (*initialize_resource)(ApplicationWorkerObject* object,
+                                InlineNarrowText* name,
+                                void* user_data) = nullptr;                         // VA 0x43fd90
+    void (*initialize_resources)(ApplicationWorkerObject* object,
+                                 void* user_data) = nullptr;                        // VA 0x43f480
+    WorkerEmbeddedHooks embedded_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for initialize_application_worker_singleton (VA 0x5280B0).
+struct ApplicationWorkerSingletonHooks {
+    ApplicationWorkerObject** singleton_slot = nullptr; // original 0x00bfcbb0
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    ApplicationWorkerObject* (*construct_override)(void* memory,
+                                                   const char* name,
+                                                   void* user_data) = nullptr;
+    ApplicationWorkerConstructHooks construct_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for stop_application_worker (VA 0x491F50).
+struct ApplicationWorkerStopHooks {
+    std::int32_t (*set_event)(std::uint32_t handle, void* user_data) = nullptr;
+    std::uint32_t (*wait_for_single_object)(std::uint32_t handle,
+                                            std::uint32_t timeout_ms,
+                                            void* user_data) = nullptr;
+    void (*stop_cleanup_override)(WorkerQueueContext* ctx, void* user_data) = nullptr;
+    void (*on_stopped)(WorkerQueueContext* ctx, void* user_data) = nullptr; // vtable +0x74
+    std::uint8_t (*notify_request_override)(WorkerThreadState* state,
+                                            void* payload,
+                                            void* user_data) = nullptr;
+    WorkerThreadState* thread_state = nullptr; // original global 0x00bfcc44
+    WorkerStopCleanupHooks stop_cleanup_hooks{};
+    WorkerRequestHooks request_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Reallocates a WorkerRecord64Vector to `capacity` records (original VA 0x51FE60,
+/// RVA 0x11FE60, Decomp/native/worker_record64_reallocate.S): guards capacity > 0x03ffffff,
+/// allocates `capacity * 64` bytes, constructs via linked construct_worker_record64_range,
+/// reloads old begin/end, frees old storage, and updates end/capacity_end/begin.
+bool reallocate_worker_record64_vector(WorkerRecord64Vector& vector,
+                                       std::uint32_t capacity,
+                                       const WorkerRecordVectorHooks& hooks = {});
+
+/// Ensures minimum per-stride capacities across all 4 buckets of a WorkerRecordVectorBank
+/// (original VA 0x51DB50, RVA 0x11DB50, Decomp/native/worker_reserve_record_vectors.S):
+/// reserves 0x20/0x40 for 40-byte vectors, 0x20 for both 56-byte vectors, 0x20 for the
+/// 64-byte vector, 0x20 for both 84-byte vectors, and 0x20 for the 32-byte vector.
+bool reserve_worker_record_vectors(WorkerRecordVectorBank& bank,
+                                   const WorkerRecordVectorReserveHooks& hooks = {});
+
+/// Forward copy-constructs a half-open range `[first, last)` of WorkerPair entries into
+/// `destination` (original VA 0x41C7C0, RVA 0x1C7C0, Decomp/native/worker_pair_copy_construct_range.S),
+/// constructing each name handle from `hooks.pool_base + 4 + first->name_offset`, copying
+/// `value`, rolling back `[initial_destination, built_end)` via `hooks.release_name` on
+/// exception, and returning the advanced destination pointer.
+WorkerPair* copy_construct_worker_pair_range(const WorkerPair* first,
+                                             const WorkerPair* last,
+                                             WorkerPair* destination,
+                                             const WorkerPairVectorHooks& hooks = {});
+
+/// Initializes an adjacent pair of pointer vectors to empty and pre-reserves 0x10 slots
+/// in each (original VA 0x42BFD0, RVA 0x2BFD0, Decomp/native/worker_pair_vector_construct.S),
+/// returning `&pair`.
+WorkerPointerVectorPair* construct_worker_pair_vector(WorkerPointerVectorPair& pair,
+                                                      const WorkerPointerVectorHooks& hooks = {});
+
+/// Ensures at least one spare pointer slot in a WorkerOpaquePointerVector (original
+/// VA 0x429CE0, RVA 0x29CE0, Decomp/native/worker_pointer_ensure_spare.S): checks
+/// 1 spare slot, guards `0x3fffffff - size < 1` ("vector<T> too long"), computes 1.5x
+/// geometric growth, and delegates to `hooks.reallocate` (or portable default).
+bool ensure_worker_pointer_vector_spare(WorkerOpaquePointerVector& vector,
+                                        const WorkerPointerVectorHooks& hooks = {});
+
+/// Alias-aware pointer-vector append (original VA 0x42C2A0, RVA 0x2C2A0,
+/// Decomp/native/worker_pointer_vector_append.S): if `value_ptr` lies inside
+/// `[begin, end)`, preserves its element index across growth via
+/// ensure_worker_pointer_vector_spare, writes when `end` is non-null, and advances `end`.
+bool append_worker_pointer_vector(WorkerOpaquePointerVector& vector,
+                                  void* const* value_ptr,
+                                  const WorkerPointerVectorHooks& hooks = {});
+
+/// Reserves `requested_capacity` across a WorkerQuadVectors container (original
+/// VA 0x440CC0, RVA 0x40CC0, Decomp/native/worker_quad_vector_reserve.S) in exact
+/// original order: u16_0 (+0x00), u16_2 (+0x18), u16_1 (+0x0c) with max 0x7fffffff,
+/// then pairs (+0x24) with max 0x1fffffff via linked reallocate_worker_pair_vector.
+bool reserve_worker_quad_vectors(WorkerQuadVectors& quad,
+                                 std::uint32_t requested_capacity,
+                                 const WorkerQuadVectorReserveHooks& hooks = {});
+
+/// Updates transition rates, target values, modes, and dirty flags on a WorkerState
+/// channel (original VA 0x4248E0, RVA 0x248E0, Decomp/native/worker_resource_parameter_update.S):
+/// iterates `[0, 2)` when `sub_index == 2` or `[sub_index, sub_index + 1)` otherwise,
+/// computing `rate = 1.0f / duration` (negated when `current > target_value` in ordered
+/// IEEE-754 comparison) and marking `flag_bytes[channel * 3 + i]` and `[channel * 3 + 2]`
+/// when `!(current == target_value)` or `mode != state_words[slot]`.
+void update_worker_resource_parameter(WorkerState& state,
+                                      float target_value,
+                                      float duration,
+                                      std::uint32_t mode,
+                                      std::int32_t channel,
+                                      std::int32_t sub_index);
+
+/// Reinitializes a WorkerViewBinding's parent resource and view (original VA 0x421E50,
+/// RVA 0x21E50, Decomp/native/worker_view_initialize.S): releases previous binding via
+/// release_worker_view, allocates and constructs a 0x1d4-byte parent and 0xfc-byte view
+/// with reference-counted slot assignment, sets `mode_180 = 4` and `flag_1c4 = flag`,
+/// and attaches each non-null slot in `binding.slots[0..3]`.
+void initialize_worker_view_owner(WorkerViewBinding& binding,
+                                  std::uint8_t flag,
+                                  const WorkerViewInitializeHooks& hooks = {});
+
+/// Constructs an ApplicationWorkerObject in place (original VA 0x43F310, RVA 0x3F310,
+/// Decomp/native/application_worker_construct.S): constructs 4 x 0x14-byte slots with
+/// exception-safe reverse rollback, zeroes fields +0x54..+0x6f, initializes three empty
+/// InlineNarrowText members, constructs embedded WorkerEmbedded (+0xb8) via linked
+/// construct_worker_embedded, sets sub-vtable 0x9f9b98 and scalar defaults (preserving
+/// untouched_13b), optionally assigns/prepares/initializes `name`, invokes
+/// `initialize_resources`, and returns `&object`.
+ApplicationWorkerObject* construct_application_worker_object(
+    ApplicationWorkerObject& object,
+    const char* name,
+    const ApplicationWorkerConstructHooks& hooks = {});
+
+/// Lazily allocates (0x13c bytes) and constructs the ApplicationWorkerObject singleton
+/// (original VA 0x5280B0, RVA 0x1270B0, Decomp/native/application_worker_initialize_singleton.S),
+/// storing the result (or null on allocation failure) into `*hooks.singleton_slot`.
+ApplicationWorkerObject* initialize_application_worker_singleton(
+    const char* name,
+    const ApplicationWorkerSingletonHooks& hooks);
+
+/// Stops the application worker queue context (original VA 0x491F50, RVA 0x91F50,
+/// Decomp/native/application_worker_stop.S): sets `stop_requested = 1`, signals
+/// `event_c0`, waits indefinitely on `thread_handle`, runs linked `stop_cleanup`,
+/// invokes virtual `on_stopped` (slot +0x74), and dispatches a 0x28-byte stop request
+/// (opcode 6) via linked `worker_request`.
+void stop_application_worker(WorkerQueueContext& ctx,
+                             const ApplicationWorkerStopHooks& hooks = {});
 
 } // namespace rr::recovered::worker

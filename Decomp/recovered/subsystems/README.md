@@ -188,23 +188,29 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
    `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
    `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.
-10. **`worker/`** (`integrated`): consolidates 61 oracle-verified first-party
-    worker thread lifecycle, application/embedded/state construction, resource
-    handle & async state-machine update, request handoff, slot/record/reference
-    lifecycle, queue dispatch, cleanup, worker-view lifecycle/storage/sort,
-    byte-vector growth/append/reallocation, narrow-string helpers, 12-byte
-    record initialization/destruction/range-copy/growth/reallocation, nested
-    12-byte vector/pair helpers, pooled pair-vector reallocation, and
-    fixed-stride opaque record (32/40/56/64/84-byte) range-transfer and
-    vector-reallocation routines (`worker_dispatch`, `destroy_worker_thread`,
-    `delete_worker_thread`, `start_worker_thread`, `create_application_worker`,
+10. **`worker/`** (`integrated`): consolidates 73 first-party worker thread
+    lifecycle, application/embedded/state construction, singleton setup, stop
+    orchestration, resource handle & parameter/async state-machine update,
+    request handoff, slot/record/reference lifecycle, queue dispatch, cleanup,
+    worker-view lifecycle/initialization/storage/sort, byte-vector
+    growth/append/reallocation, narrow-string helpers, 12-byte record
+    initialization/destruction/range-copy/growth/reallocation, nested 12-byte
+    vector/pair helpers, pooled pair/pointer/quad vector helpers, and
+    fixed-stride opaque record (32/40/56/64/84-byte) range-transfer,
+    vector-reallocation, and 4-bucket bank reservation routines
+    (`worker_dispatch`, `destroy_worker_thread`, `delete_worker_thread`,
+    `start_worker_thread`, `create_application_worker`,
+    `construct_application_worker_object`,
+    `initialize_application_worker_singleton`, `stop_application_worker`,
     `construct_worker_state`, `construct_worker_embedded`,
     `construct_resource_name_handle`, `set_worker_resource_handle`,
-    `update_worker_resource_states`, `worker_request`, `clear_record_range`,
-    `reset_worker_slot`, `clear_reference_range`, `reset_worker_record`,
-    `dispatch_queue_record`, `collect_slot`, `flush_slot`, `prepare_cleanup`,
-    `stop_cleanup`, `construct_worker_view`, `release_worker_view`,
-    `copy_worker_view_pointer_range`, `destroy_worker_view_pointer_range`,
+    `update_worker_resource_states`, `update_worker_resource_parameter`,
+    `worker_request`, `clear_record_range`, `reset_worker_slot`,
+    `clear_reference_range`, `reset_worker_record`, `dispatch_queue_record`,
+    `collect_slot`, `flush_slot`, `prepare_cleanup`, `stop_cleanup`,
+    `construct_worker_view`, `release_worker_view`,
+    `initialize_worker_view_owner`, `copy_worker_view_pointer_range`,
+    `destroy_worker_view_pointer_range`,
     `reallocate_worker_view_pointer_vector`,
     `release_worker_view_pointer_vector_storage`, `worker_view_pivot_order`,
     `worker_view_heap_push`, `worker_view_heap_sift`,
@@ -214,17 +220,29 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `construct_worker_empty_string`, `compose_worker_string`,
     `replace_worker_narrow_range`, `destroy_worker_record12`,
     `destroy_worker_record12_range`, `reallocate_worker_record12_vector`,
-    `reallocate_worker_pair_vector`, `copy_worker_record32_range`,
-    `transfer_worker_record40_range`, `transfer_worker_record56_range`,
-    `construct_worker_record64_range`, `move_worker_record84_range`,
-    `reallocate_worker_record32_vector`, `reallocate_worker_record40_vector`,
-    `reallocate_worker_record56_vector`, `reallocate_worker_record84_vector`,
-    `record12_default_initialize`, `record12_zero_initialize`,
-    `copy_assign_record12_range`, `copy_construct_record12_range`,
-    `copy_record12_range`, `select_record12_growth_capacity`,
-    `reallocate_opaque_record12_vector`, `ensure_opaque_record12_vector_spare`,
-    `assign_nested_vector12_range`, and `copy_nested_record12_pair`;
-    `source-237`..`source-2223`; completes `record12-*` and `nested-*`).
+    `copy_construct_worker_pair_range`, `reallocate_worker_pair_vector`,
+    `construct_worker_pair_vector`, `ensure_worker_pointer_vector_spare`,
+    `append_worker_pointer_vector`, `reserve_worker_quad_vectors`,
+    `copy_worker_record32_range`, `transfer_worker_record40_range`,
+    `transfer_worker_record56_range`, `construct_worker_record64_range`,
+    `move_worker_record84_range`, `reallocate_worker_record32_vector`,
+    `reallocate_worker_record40_vector`, `reallocate_worker_record56_vector`,
+    `reallocate_worker_record64_vector`, `reallocate_worker_record84_vector`,
+    `reserve_worker_record_vectors`, `record12_default_initialize`,
+    `record12_zero_initialize`, `copy_assign_record12_range`,
+    `copy_construct_record12_range`, `copy_record12_range`,
+    `select_record12_growth_capacity`, `reallocate_opaque_record12_vector`,
+    `ensure_opaque_record12_vector_spare`, `assign_nested_vector12_range`, and
+    `copy_nested_record12_pair`; `source-237`..`source-2223` plus
+    `Decomp/native/worker_record64_reallocate.S`,
+    `worker_reserve_record_vectors.S`, `worker_pair_copy_construct_range.S`,
+    `worker_pair_vector_construct.S`, `worker_pointer_ensure_spare.S`,
+    `worker_pointer_vector_append.S`, `worker_quad_vector_reserve.S`,
+    `worker_resource_parameter_update.S`, `worker_view_initialize.S`,
+    `application_worker_construct.S`,
+    `application_worker_initialize_singleton.S`, and
+    `application_worker_stop.S`; completes `record12-*`, `nested-*`, and all 5
+    worker record vector reallocators).
 11. **`core/`** (`integrated`): consolidates 31 first-party byte/UTF-16 buffer
     utilities, fixed-stride opaque record copy/assign/init routines, 32-bit
     vector growth and `vectorfast<T>` length-guard helpers, fixed-stride pool

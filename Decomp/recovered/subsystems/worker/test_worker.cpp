@@ -3666,6 +3666,757 @@ void test_nested_vector12_and_pair_copy() {
     }
 }
 
+// 34. worker-record64-reallocate and worker-reserve-record-vectors
+//     (VA 0x51FE60, VA 0x51DB50; Decomp/native/worker_record64_reallocate.S,
+//      Decomp/native/worker_reserve_record_vectors.S)
+void test_worker_record64_and_bank_reserve() {
+    // A. reallocate_worker_record64_vector
+    {
+        struct Env {
+            int bad_allocs = 0;
+            int frees = 0;
+            bool fail_alloc = false;
+            std::vector<std::uint32_t> alloc_sizes;
+        } env{};
+
+        WorkerRecordVectorHooks hooks{};
+        hooks.allocate = [](std::uint32_t bytes, void* ud) -> void* {
+            auto* e = static_cast<Env*>(ud);
+            e->alloc_sizes.push_back(bytes);
+            if (e->fail_alloc) {
+                return nullptr;
+            }
+            return ::operator new(bytes, std::nothrow);
+        };
+        hooks.deallocate = [](void* ptr, void* ud) {
+            ++static_cast<Env*>(ud)->frees;
+            ::operator delete(ptr);
+        };
+        hooks.on_bad_alloc = [](void* ud) { ++static_cast<Env*>(ud)->bad_allocs; };
+        hooks.user_data = &env;
+
+        WorkerRecord64Vector vec{};
+        // Overflow guard (> 0x03ffffff) does not call allocate.
+        assert(!reallocate_worker_record64_vector(vec, kWorkerRecord64VectorMaxCapacity + 1u, hooks));
+        assert(env.bad_allocs == 1 && env.alloc_sizes.empty());
+
+        // Allocation failure calls on_bad_alloc and preserves vector.
+        env.fail_alloc = true;
+        assert(!reallocate_worker_record64_vector(vec, 2u, hooks));
+        assert(env.bad_allocs == 2 && env.alloc_sizes.size() == 1u && env.alloc_sizes[0] == 128u);
+        assert(vec.begin == nullptr);
+
+        // Grow from empty -> 2 records, populate 2 records, grow -> 4 records.
+        env.fail_alloc = false;
+        assert(reallocate_worker_record64_vector(vec, 2u, hooks));
+        assert(vec.begin != nullptr && vec.end == vec.begin && vec.capacity_end == vec.begin + 128u);
+        for (std::size_t i = 0u; i < 128u; ++i) {
+            vec.begin[i] = static_cast<std::uint8_t>(0x20u + i);
+        }
+        vec.end = vec.begin + 128u;
+
+        assert(reallocate_worker_record64_vector(vec, 4u, hooks));
+        assert(env.frees == 1);
+        assert(vec.end - vec.begin == 128);
+        assert(vec.capacity_end - vec.begin == 256);
+        for (std::size_t i = 0u; i < 128u; ++i) {
+            assert(vec.begin[i] == static_cast<std::uint8_t>(0x20u + i));
+        }
+
+        // Single-element shrink to 0 skips writes at null cursor and frees old buffer.
+        vec.end = vec.begin + 64u;
+        assert(reallocate_worker_record64_vector(vec, 0u, hooks));
+        assert(env.frees == 2);
+        assert(vec.begin == nullptr && vec.end == reinterpret_cast<std::uint8_t*>(64u) &&
+               vec.capacity_end == nullptr);
+
+        // Empty-vector reallocate to 0 nulls all three pointers cleanly.
+        vec.end = nullptr;
+        assert(reallocate_worker_record64_vector(vec, 1u, hooks));
+        assert(reallocate_worker_record64_vector(vec, 0u, hooks));
+        assert(env.frees == 3);
+        assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+    }
+
+    // B. reserve_worker_record_vectors: hook call order, exact thresholds, and linked cleanup.
+    {
+        struct LogEntry {
+            int stride = 0;
+            std::uint32_t cap = 0u;
+        };
+        struct Env {
+            std::vector<LogEntry> log;
+            bool fail_on_64 = false;
+        } env{};
+
+        WorkerRecordVectorReserveHooks rhooks{};
+        rhooks.reallocate_40 = [](WorkerRecord40Vector* v, std::uint32_t c, void* ud) {
+            static_cast<Env*>(ud)->log.push_back({40, c});
+            return reallocate_worker_record40_vector(*v, c);
+        };
+        rhooks.reallocate_56 = [](WorkerRecord56Vector* v, std::uint32_t c, void* ud) {
+            static_cast<Env*>(ud)->log.push_back({56, c});
+            return reallocate_worker_record56_vector(*v, c);
+        };
+        rhooks.reallocate_64 = [](WorkerRecord64Vector* v, std::uint32_t c, void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            e->log.push_back({64, c});
+            if (e->fail_on_64) {
+                return false;
+            }
+            return reallocate_worker_record64_vector(*v, c);
+        };
+        rhooks.reallocate_84 = [](WorkerRecord84Vector* v, std::uint32_t c, void* ud) {
+            static_cast<Env*>(ud)->log.push_back({84, c});
+            return reallocate_worker_record84_vector(*v, c);
+        };
+        rhooks.reallocate_32 = [](WorkerRecord32Vector* v, std::uint32_t c, void* ud) {
+            static_cast<Env*>(ud)->log.push_back({32, c});
+            return reallocate_worker_record32_vector(*v, c);
+        };
+        rhooks.user_data = &env;
+
+        WorkerRecordVectorBank bank{};
+        assert(reserve_worker_record_vectors(bank, rhooks));
+        assert(env.log.size() == 32u); // 4 buckets x 8 vectors
+        const LogEntry expected_bucket[8] = {
+            {40, 0x20u}, {40, 0x40u}, {56, 0x20u}, {56, 0x20u},
+            {64, 0x20u}, {84, 0x20u}, {84, 0x20u}, {32, 0x20u},
+        };
+        for (std::size_t b = 0u; b < 4u; ++b) {
+            for (std::size_t k = 0u; k < 8u; ++k) {
+                assert(env.log[b * 8u + k].stride == expected_bucket[k].stride);
+                assert(env.log[b * 8u + k].cap == expected_bucket[k].cap);
+            }
+            assert(bank.buckets[b].records40_a.capacity_end - bank.buckets[b].records40_a.begin == 0x20 * 40);
+            assert(bank.buckets[b].records40_b.capacity_end - bank.buckets[b].records40_b.begin == 0x40 * 40);
+            assert(bank.buckets[b].records56_a.capacity_end - bank.buckets[b].records56_a.begin == 0x20 * 56);
+            assert(bank.buckets[b].records56_b.capacity_end - bank.buckets[b].records56_b.begin == 0x20 * 56);
+            assert(bank.buckets[b].records64.capacity_end - bank.buckets[b].records64.begin == 0x20 * 64);
+            assert(bank.buckets[b].records84_a.capacity_end - bank.buckets[b].records84_a.begin == 0x20 * 84);
+            assert(bank.buckets[b].records84_b.capacity_end - bank.buckets[b].records84_b.begin == 0x20 * 84);
+            assert(bank.buckets[b].records32.capacity_end - bank.buckets[b].records32.begin == 0x20 * 32);
+        }
+
+        // Calling again with sufficient capacities performs zero reallocations.
+        env.log.clear();
+        assert(reserve_worker_record_vectors(bank, rhooks));
+        assert(env.log.empty());
+
+        // Free all buffers and verify early failure propagation on records64.
+        for (std::size_t b = 0u; b < 4u; ++b) {
+            (void)reallocate_worker_record40_vector(bank.buckets[b].records40_a, 0u);
+            (void)reallocate_worker_record40_vector(bank.buckets[b].records40_b, 0u);
+            (void)reallocate_worker_record56_vector(bank.buckets[b].records56_a, 0u);
+            (void)reallocate_worker_record56_vector(bank.buckets[b].records56_b, 0u);
+            (void)reallocate_worker_record64_vector(bank.buckets[b].records64, 0u);
+            (void)reallocate_worker_record84_vector(bank.buckets[b].records84_a, 0u);
+            (void)reallocate_worker_record84_vector(bank.buckets[b].records84_b, 0u);
+            (void)reallocate_worker_record32_vector(bank.buckets[b].records32, 0u);
+        }
+        env.fail_on_64 = true;
+        assert(!reserve_worker_record_vectors(bank, rhooks));
+        assert(env.log.size() == 5u && env.log[4].stride == 64);
+        // Clean up the 4 vectors allocated before the simulated failure in bucket 0.
+        (void)reallocate_worker_record40_vector(bank.buckets[0].records40_a, 0u);
+        (void)reallocate_worker_record40_vector(bank.buckets[0].records40_b, 0u);
+        (void)reallocate_worker_record56_vector(bank.buckets[0].records56_a, 0u);
+        (void)reallocate_worker_record56_vector(bank.buckets[0].records56_b, 0u);
+    }
+}
+
+// 35. worker-pair-copy-construct-range, worker-pair-vector-construct,
+//     worker-pointer-ensure-spare, worker-pointer-vector-append, worker-quad-vector-reserve
+//     (VAs 0x41C7C0, 0x42BFD0, 0x429CE0, 0x42C2A0, 0x440CC0)
+void test_worker_pair_pointer_and_quad_vectors() {
+    // A. copy_construct_worker_pair_range (normal, null-dest advancement, exception rollback)
+    {
+        alignas(4) std::uint8_t pool[64]{};
+        std::memcpy(pool + 4u + 0u, "alpha", 6u);
+        std::memcpy(pool + 4u + 16u, "beta", 5u);
+        std::memcpy(pool + 4u + 32u, "boom", 5u);
+
+        struct Env {
+            std::vector<std::string> constructed;
+            std::vector<std::uint32_t> released;
+            bool throw_on_boom = false;
+        } env{};
+
+        WorkerPairVectorHooks phooks{};
+        phooks.pool_base = pool;
+        phooks.construct_name = [](std::uint32_t* slot, const char* text, void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            if (e->throw_on_boom && std::strcmp(text, "boom") == 0) {
+                throw 42;
+            }
+            e->constructed.emplace_back(text);
+            *slot = static_cast<std::uint32_t>(e->constructed.size() * 100u);
+        };
+        phooks.release_name = [](std::uint32_t* slot, void* ud) {
+            static_cast<Env*>(ud)->released.push_back(*slot);
+        };
+        phooks.user_data = &env;
+
+        const WorkerPair src[3] = {{0u, 11u}, {16u, 22u}, {32u, 33u}};
+        WorkerPair dst[3]{};
+
+        WorkerPair* end = copy_construct_worker_pair_range(src, src + 2, dst, phooks);
+        assert(end == dst + 2);
+        assert(env.constructed.size() == 2u && env.constructed[0] == "alpha" &&
+               env.constructed[1] == "beta");
+        assert(dst[0].name_offset == 100u && dst[0].value == 11u);
+        assert(dst[1].name_offset == 200u && dst[1].value == 22u);
+
+        // Null destination single-element copy skips hooks and advances by sizeof(WorkerPair).
+        WorkerPair* null_end = copy_construct_worker_pair_range(src, src + 1, nullptr, phooks);
+        assert(reinterpret_cast<std::uintptr_t>(null_end) == sizeof(WorkerPair));
+        assert(env.constructed.size() == 2u);
+
+        // Exception on element 2 rolls back elements 0 and 1 in forward order.
+        env.constructed.clear();
+        env.released.clear();
+        env.throw_on_boom = true;
+        bool caught = false;
+        try {
+            (void)copy_construct_worker_pair_range(src, src + 3, dst, phooks);
+        } catch (int code) {
+            caught = (code == 42);
+        }
+        assert(caught);
+        assert(env.released.size() == 2u && env.released[0] == 100u && env.released[1] == 200u);
+    }
+
+    // B. construct_worker_pair_vector, ensure_worker_pointer_vector_spare, append_worker_pointer_vector
+    {
+        WorkerPointerVectorPair pair{};
+        int dummy_a = 1, dummy_b = 2;
+        void* dirty[1] = {&dummy_a};
+        pair.first = {dirty, dirty + 1, dirty + 1};
+        pair.second = {dirty, dirty + 1, dirty + 1};
+
+        WorkerPointerVectorPair* ret = construct_worker_pair_vector(pair);
+        assert(ret == &pair);
+        assert(pair.first.begin != nullptr && pair.first.end == pair.first.begin);
+        assert(pair.first.capacity_end - pair.first.begin == 0x10);
+        assert(pair.second.begin != nullptr && pair.second.end == pair.second.begin);
+        assert(pair.second.capacity_end - pair.second.begin == 0x10);
+        ::operator delete(pair.first.begin);
+        ::operator delete(pair.second.begin);
+
+        // ensure_worker_pointer_vector_spare: length error + 1.5x growth + alias-aware append.
+        struct PtrEnv {
+            int length_errors = 0;
+            std::string last_error;
+            std::vector<std::uint32_t> realloc_caps;
+        } penv{};
+
+        WorkerPointerVectorHooks hooks{};
+        hooks.on_length_error = [](const char* msg, void* ud) {
+            auto* e = static_cast<PtrEnv*>(ud);
+            ++e->length_errors;
+            e->last_error = msg;
+        };
+        hooks.user_data = &penv;
+
+        // Length error when size == 0x3fffffff and spare == 0.
+        void** const fake_base = reinterpret_cast<void**>(0x1000u);
+        WorkerOpaquePointerVector max_vec{
+            fake_base,
+            fake_base + kWorkerPointerVectorMaxCapacity,
+            fake_base + kWorkerPointerVectorMaxCapacity,
+        };
+        assert(!ensure_worker_pointer_vector_spare(max_vec, hooks));
+        assert(penv.length_errors == 1 && penv.last_error == kWorkerVectorTooLongMessage);
+
+        // External and internal-alias appends across growth boundaries (cap 0 -> 1 -> 2 -> 3 -> 4 -> 6).
+        WorkerOpaquePointerVector vec{};
+        void* p0 = &dummy_a;
+        void* p1 = &dummy_b;
+        assert(append_worker_pointer_vector(vec, &p0, hooks)); // cap 1
+        assert(vec.end - vec.begin == 1 && vec.capacity_end - vec.begin == 1 && vec.begin[0] == &dummy_a);
+        assert(append_worker_pointer_vector(vec, &p1, hooks)); // cap 2
+        assert(vec.end - vec.begin == 2 && vec.capacity_end - vec.begin == 2 && vec.begin[1] == &dummy_b);
+        // Self-aliasing append from vec.begin[0] triggers growth (cap 2 -> 3) and must reload!
+        assert(append_worker_pointer_vector(vec, &vec.begin[0], hooks));
+        assert(vec.end - vec.begin == 3 && vec.capacity_end - vec.begin == 3);
+        assert(vec.begin[0] == &dummy_a && vec.begin[1] == &dummy_b && vec.begin[2] == &dummy_a);
+        // Self-aliasing append from vec.begin[1] triggers growth (cap 3 -> 4).
+        assert(append_worker_pointer_vector(vec, &vec.begin[1], hooks));
+        assert(vec.end - vec.begin == 4 && vec.capacity_end - vec.begin == 4);
+        assert(vec.begin[3] == &dummy_b);
+        // Growth from cap 4 -> 6 (1.5x).
+        assert(append_worker_pointer_vector(vec, &vec.begin[2], hooks));
+        assert(vec.end - vec.begin == 5 && vec.capacity_end - vec.begin == 6);
+        assert(vec.begin[4] == &dummy_a);
+        ::operator delete(vec.begin);
+    }
+
+    // C. reserve_worker_quad_vectors: exact order (u16_0, u16_2, u16_1, pairs) and guards.
+    {
+        struct QuadEnv {
+            WorkerQuadVectors* quad = nullptr;
+            std::vector<int> order;
+            int length_errors = 0;
+        } qenv{};
+
+        WorkerQuadVectors quad{};
+        qenv.quad = &quad;
+
+        WorkerQuadVectorReserveHooks qhooks{};
+        qhooks.reallocate_u16 = [](WorkerU16Vector* v, std::uint32_t cap, void* ud) {
+            auto* e = static_cast<QuadEnv*>(ud);
+            if (v == &e->quad->u16_0) {
+                e->order.push_back(0);
+            } else if (v == &e->quad->u16_1) {
+                e->order.push_back(1);
+            } else if (v == &e->quad->u16_2) {
+                e->order.push_back(2);
+            }
+            v->begin = static_cast<std::uint16_t*>(::operator new(cap * sizeof(std::uint16_t)));
+            v->end = v->begin;
+            v->capacity_end = v->begin + cap;
+            return true;
+        };
+        qhooks.on_length_error = [](const char*, void* ud) {
+            ++static_cast<QuadEnv*>(ud)->length_errors;
+        };
+        qhooks.user_data = &qenv;
+
+        assert(reserve_worker_quad_vectors(quad, 8u, qhooks));
+        assert(qenv.order.size() == 3u && qenv.order[0] == 0 && qenv.order[1] == 2 &&
+               qenv.order[2] == 1);
+        assert(quad.pairs.begin != nullptr && quad.pairs.capacity_end - quad.pairs.begin == 8);
+
+        // Requesting <= 8 skips all four vectors.
+        qenv.order.clear();
+        assert(reserve_worker_quad_vectors(quad, 8u, qhooks));
+        assert(qenv.order.empty());
+
+        // Exceeding 0x7fffffff triggers length error on u16_0 immediately.
+        assert(!reserve_worker_quad_vectors(quad, kWorkerU16VectorMaxCapacity + 1u, qhooks));
+        assert(qenv.length_errors == 1 && qenv.order.empty());
+
+        // Exceeding 0x1fffffff (but <= 0x7fffffff) fails on pairs when u16 vectors already large enough.
+        WorkerQuadVectors pair_guard_quad{};
+        std::uint16_t* const fake_u16 = reinterpret_cast<std::uint16_t*>(0x2000u);
+        pair_guard_quad.u16_0 = {fake_u16, fake_u16, fake_u16 + kWorkerPairVectorMaxCapacity + 2u};
+        pair_guard_quad.u16_1 = {fake_u16, fake_u16, fake_u16 + kWorkerPairVectorMaxCapacity + 2u};
+        pair_guard_quad.u16_2 = {fake_u16, fake_u16, fake_u16 + kWorkerPairVectorMaxCapacity + 2u};
+        assert(!reserve_worker_quad_vectors(
+            pair_guard_quad, kWorkerPairVectorMaxCapacity + 1u, qhooks));
+        assert(qenv.length_errors == 2);
+
+        ::operator delete(quad.u16_0.begin);
+        ::operator delete(quad.u16_1.begin);
+        ::operator delete(quad.u16_2.begin);
+        ::operator delete(quad.pairs.begin);
+    }
+}
+
+// 36. worker-resource-parameter-update (VA 0x4248E0, Decomp/native/worker_resource_parameter_update.S)
+void test_update_worker_resource_parameter() {
+    auto float_to_bits = [](float f) -> std::uint32_t {
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &f, sizeof(bits));
+        return bits;
+    };
+
+    WorkerState state{};
+    (void)construct_worker_state(state);
+
+    // Channel 3: set current values [slot 6] = 0.25f, [slot 7] = 0.75f, modes = 2.
+    state.zero_words_a[6] = float_to_bits(0.25f);
+    state.zero_words_a[7] = float_to_bits(0.75f);
+
+    // sub_index == 2 updates both sub-channels 0 and 1 with target 0.5f, duration 2.0f -> rate = 0.5f.
+    // slot 6: current 0.25 < target 0.5 -> +0.5f; slot 7: current 0.75 > target 0.5 -> -0.5f.
+    update_worker_resource_parameter(state, 0.5f, 2.0f, 5u, 3, 2);
+    assert(state.values[6] == 0.5f);
+    assert(state.values[7] == -0.5f);
+    assert(state.zero_words_b[6] == float_to_bits(0.5f));
+    assert(state.zero_words_b[7] == float_to_bits(0.5f));
+    assert(state.state_words[6] == 5u && state.state_words[7] == 5u);
+    assert(state.flag_bytes[9] == 1u && state.flag_bytes[10] == 1u && state.flag_bytes[11] == 1u);
+
+    // Unchanged path: current == target && mode == state_words -> flags stay 0, target bits & rate still written.
+    state.flag_bytes[9] = 0u;
+    state.flag_bytes[11] = 0u;
+    state.zero_words_a[6] = float_to_bits(0.0f);
+    update_worker_resource_parameter(state, -0.0f, 4.0f, 5u, 3, 0);
+    assert(state.flag_bytes[9] == 0u && state.flag_bytes[11] == 0u);
+    assert(state.zero_words_b[6] == float_to_bits(-0.0f)); // Sign bit written even when +0.0 == -0.0!
+    assert(state.values[6] == 0.25f);
+
+    // Mode change with equal value takes .Lchange and sets dirty flags.
+    update_worker_resource_parameter(state, 0.0f, 4.0f, 9u, 3, 0);
+    assert(state.state_words[6] == 9u);
+    assert(state.flag_bytes[9] == 1u && state.flag_bytes[11] == 1u);
+    assert(state.values[6] == 0.25f);
+
+    // NaN current takes .Lchange (unordered != equal) and keeps positive rate (unordered not > target).
+    state.flag_bytes[12] = 0u;
+    state.flag_bytes[14] = 0u;
+    state.zero_words_a[8] = 0x7fc00000u; // quiet NaN
+    state.state_words[8] = 2u;
+    update_worker_resource_parameter(state, 1.0f, 2.0f, 2u, 4, 0);
+    assert(state.flag_bytes[12] == 1u && state.flag_bytes[14] == 1u);
+    assert(state.values[8] == 0.5f);
+
+    // INT32_MAX sub_index exits immediately without modifying state.
+    const float prev = state.values[0];
+    update_worker_resource_parameter(state, 9.0f, 1.0f, 7u, 0, std::numeric_limits<std::int32_t>::max());
+    assert(state.values[0] == prev);
+}
+
+// 37. worker-view-initialize (VA 0x421E50, Decomp/native/worker_view_initialize.S)
+void test_initialize_worker_view_owner() {
+    struct Env {
+        std::vector<std::string> log;
+        WorkerViewParent parent{};
+        Vb0Pair view_node{};
+        std::size_t parent_alloc_bytes = 0u;
+        std::size_t view_alloc_bytes = 0u;
+        int limit_arg = 0;
+        std::uint32_t mode_arg = 0u;
+        std::uint32_t arg5 = 0u;
+        std::vector<WorkerVb0Object*> attached;
+        std::vector<WorkerVb0Object*> removed;
+        bool fail_parent = false;
+        bool fail_view = false;
+    } env{};
+
+    static const std::ptrdiff_t kParentVb[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(WorkerViewParent, owner)),
+    };
+
+    Vb0Pair old_parent{};
+    old_parent.init(1u);
+    Vb0Pair slot0{}, slot2{};
+    slot0.init(5u);
+    slot2.init(5u);
+
+    WorkerViewBinding binding{};
+    binding.resource = &old_parent.obj;
+    binding.slots[0] = &slot0.obj;
+    binding.slots[1] = nullptr;
+    binding.slots[2] = &slot2.obj;
+    binding.slots[3] = nullptr;
+
+    WorkerViewInitializeHooks hooks{};
+    hooks.default_name = "default_view";
+    hooks.release_hooks.remove_slot = [](WorkerVb0Object* res, WorkerVb0Object* slot, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        (void)res;
+        e->log.push_back("remove_slot");
+        e->removed.push_back(slot);
+    };
+    hooks.release_hooks.release_hooks.release_owner = [](WorkerReleaseOwner*, int flags, void* ud) {
+        assert(flags == 1);
+        static_cast<Env*>(ud)->log.push_back("release_owner");
+    };
+    hooks.release_hooks.release_hooks.user_data = &env;
+    hooks.release_hooks.user_data = &env;
+    hooks.allocate_parent = [](std::size_t bytes, void* ud) -> void* {
+        auto* e = static_cast<Env*>(ud);
+        e->parent_alloc_bytes = bytes;
+        e->log.push_back("alloc_parent");
+        return e->fail_parent ? nullptr : static_cast<void*>(&e->parent);
+    };
+    hooks.construct_name_override = [](WorkerResourceNameHandle* h, const char* name, void* ud) {
+        assert(std::strcmp(name, "default_view") == 0);
+        h->index = 77;
+        static_cast<Env*>(ud)->log.push_back("construct_name");
+    };
+    hooks.construct_parent = [](void* mem,
+                                WorkerResourceNameHandle h,
+                                std::int32_t limit,
+                                std::uint32_t mode,
+                                std::uint32_t a3,
+                                std::uint32_t a4,
+                                std::uint32_t a5,
+                                void* ud) -> WorkerViewParent* {
+        auto* e = static_cast<Env*>(ud);
+        assert(h.index == 77 && a3 == 0u && a4 == 0u);
+        e->limit_arg = limit;
+        e->mode_arg = mode;
+        e->arg5 = a5;
+        e->log.push_back("construct_parent");
+        auto* p = static_cast<WorkerViewParent*>(mem);
+        *p = WorkerViewParent{};
+        p->base.vbtable = kParentVb;
+        p->owner.references = 0u;
+        return p;
+    };
+    hooks.allocate_view = [](std::size_t bytes, void* ud) -> void* {
+        auto* e = static_cast<Env*>(ud);
+        e->view_alloc_bytes = bytes;
+        e->log.push_back("alloc_view");
+        return e->fail_view ? nullptr : static_cast<void*>(&e->view_node);
+    };
+    hooks.construct_view_override = [](void* mem, int init_vb, void* ud) -> WorkerVb0Object* {
+        assert(init_vb == 1);
+        static_cast<Env*>(ud)->log.push_back("construct_view");
+        auto* pair = static_cast<Vb0Pair*>(mem);
+        pair->init(0u);
+        return &pair->obj;
+    };
+    hooks.attach_slot = [](WorkerVb0Object* parent, WorkerVb0Object* slot, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        assert(parent == &e->parent.base);
+        e->attached.push_back(slot);
+        e->log.push_back("attach");
+    };
+    hooks.user_data = &env;
+
+    initialize_worker_view_owner(binding, 1u, hooks);
+
+    assert(env.parent_alloc_bytes == 0x1d4u);
+    assert(env.view_alloc_bytes == 0xfcu);
+    assert(env.limit_arg == 0x7fffffff && env.mode_arg == 4u && env.arg5 == 1u);
+    assert(old_parent.owner.references == 0u);
+    assert(binding.resource == &env.parent.base);
+    assert(env.parent.owner.references == 1u);
+    assert(env.parent.view == &env.view_node.obj);
+    assert(env.view_node.owner.references == 1u);
+    assert(env.parent.mode_180 == 4u && env.parent.flag_1c4 == 1u);
+    assert(env.removed.size() == 2u && env.removed[0] == &slot0.obj && env.removed[1] == &slot2.obj);
+    assert(env.attached.size() == 2u && env.attached[0] == &slot0.obj && env.attached[1] == &slot2.obj);
+
+    // Null-view failure still sets mode/flag and attaches slots.
+    env.attached.clear();
+    env.fail_view = true;
+    initialize_worker_view_owner(binding, 0u, hooks);
+    assert(env.parent.view == nullptr && env.parent.mode_180 == 4u && env.parent.flag_1c4 == 0u);
+    assert(env.attached.size() == 2u);
+
+    // Null-parent failure releases old resource and returns cleanly with resource == nullptr.
+    env.attached.clear();
+    env.fail_parent = true;
+    initialize_worker_view_owner(binding, 1u, hooks);
+    assert(binding.resource == nullptr && env.attached.empty());
+}
+
+// 38. application-worker-construct, application-worker-initialize-singleton, application-worker-stop
+//     (VAs 0x43F310, 0x5280B0, 0x491F50)
+void test_application_worker_lifecycle() {
+    // A. construct_application_worker_object + initialize_application_worker_singleton
+    {
+        struct Env {
+            std::vector<std::string> log;
+            std::vector<int> slot_ctors;
+            std::vector<int> slot_dtors;
+            WorkerEmbeddedManager manager{};
+            std::vector<WorkerEmbedded*> registered;
+            int throw_on_slot = -1;
+            std::string assigned_name;
+            std::uint32_t assigned_len = 0u;
+            std::size_t singleton_alloc_bytes = 0u;
+            bool fail_alloc = false;
+        } env{};
+
+        ApplicationWorkerConstructHooks chooks{};
+        chooks.construct_slot = [](ApplicationWorkerSlot* s, void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            const int idx = static_cast<int>(e->slot_ctors.size());
+            if (idx == e->throw_on_slot) {
+                throw 99;
+            }
+            e->slot_ctors.push_back(idx);
+            s->bytes[0] = static_cast<std::uint8_t>(0xa0 + idx);
+        };
+        chooks.destroy_slot = [](ApplicationWorkerSlot* s, void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            e->slot_dtors.push_back(static_cast<int>(s->bytes[0] - 0xa0));
+        };
+        chooks.assign_name = [](InlineNarrowText* target, const char* text, std::uint32_t len, void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            e->log.push_back("assign_name");
+            e->assigned_name.assign(text, len);
+            e->assigned_len = len;
+            std::memcpy(target->buffer, text, len);
+            target->buffer[len] = 0u;
+            target->length = len;
+        };
+        chooks.prepare_name = [](InlineNarrowText*, void* ud) {
+            static_cast<Env*>(ud)->log.push_back("prepare_name");
+        };
+        chooks.initialize_resource = [](ApplicationWorkerObject*, InlineNarrowText*, void* ud) {
+            static_cast<Env*>(ud)->log.push_back("init_resource");
+        };
+        chooks.initialize_resources = [](ApplicationWorkerObject*, void* ud) {
+            static_cast<Env*>(ud)->log.push_back("init_resources");
+        };
+        chooks.embedded_hooks.get_manager = [](void* ud) {
+            return &static_cast<Env*>(ud)->manager;
+        };
+        chooks.embedded_hooks.append_worker = [](WorkerEmbeddedVector*, WorkerEmbedded* w, void* ud) {
+            auto* e = static_cast<Env*>(ud);
+            e->log.push_back("append_embedded");
+            e->registered.push_back(w);
+        };
+        chooks.embedded_hooks.user_data = &env;
+        chooks.user_data = &env;
+
+        ApplicationWorkerObject obj{};
+        std::memset(reinterpret_cast<std::uint8_t*>(&obj), 0xcc, sizeof(obj));
+        obj.untouched_13b = 0x5au;
+        obj.embedded.untouched_62 = 0xbeefu;
+
+        assert(construct_application_worker_object(obj, "track", chooks) == &obj);
+        assert(obj.field_00 == 0u);
+        assert(env.slot_ctors.size() == 4u && env.slot_dtors.empty());
+        for (std::uint32_t w : obj.fields_54_6c) {
+            assert(w == 0u);
+        }
+        assert(obj.name_70.capacity == 15u && obj.name_70.length == 5u &&
+               std::strcmp(narrow_text_c_str(obj.name_70), "track") == 0);
+        assert(obj.text_88.capacity == 15u && obj.text_88.length == 0u && obj.text_88.buffer[0] == 0u);
+        assert(obj.text_88.buffer[1] == 0xccu); // Preserves trailing inline bytes.
+        assert(obj.text_a0.capacity == 15u && obj.text_a0.length == 0u && obj.text_a0.buffer[0] == 0u);
+        assert(obj.embedded.vtable == kWorkerEmbeddedVtable && obj.embedded.untouched_62 == 0xbeefu);
+        assert(obj.vtable_128 == kApplicationWorkerSubVtable);
+        assert(obj.field_12c == 0u && obj.field_130 == 0u && obj.field_134 == 0u);
+        assert(obj.field_138 == 0u && obj.field_13a == 0u && obj.untouched_13b == 0x5au);
+        assert(env.registered.size() == 1u && env.registered[0] == &obj.embedded);
+        assert(env.assigned_name == "track" && env.assigned_len == 5u);
+        assert(env.log.size() == 5u && env.log[0] == "append_embedded" &&
+               env.log[1] == "assign_name" && env.log[2] == "prepare_name" &&
+               env.log[3] == "init_resource" && env.log[4] == "init_resources");
+
+        // Null name skips assign_name/prepare_name/init_resource, still runs init_resources.
+        env.log.clear();
+        env.slot_ctors.clear();
+        assert(construct_application_worker_object(obj, nullptr, chooks) == &obj);
+        assert(env.log.size() == 2u && env.log[0] == "append_embedded" &&
+               env.log[1] == "init_resources");
+
+        // Exception during slot 2 destroys slots 1 then 0 in reverse order.
+        env.slot_ctors.clear();
+        env.slot_dtors.clear();
+        env.throw_on_slot = 2;
+        bool threw = false;
+        try {
+            (void)construct_application_worker_object(obj, nullptr, chooks);
+        } catch (int code) {
+            threw = (code == 99);
+        }
+        assert(threw);
+        assert(env.slot_dtors.size() == 2u && env.slot_dtors[0] == 1 && env.slot_dtors[1] == 0);
+
+        // initialize_application_worker_singleton: allocation failure, lazy create, idempotent reuse.
+        env.throw_on_slot = -1;
+        env.log.clear();
+        env.slot_ctors.clear();
+        ApplicationWorkerObject* singleton = nullptr;
+        ApplicationWorkerSingletonHooks shooks{};
+        shooks.singleton_slot = &singleton;
+        shooks.allocate = [](std::size_t bytes, void* ud) -> void* {
+            auto* e = static_cast<Env*>(ud);
+            e->singleton_alloc_bytes = bytes;
+            return e->fail_alloc ? nullptr : ::operator new(bytes, std::nothrow);
+        };
+        shooks.construct_hooks = chooks;
+        shooks.user_data = &env;
+
+        env.fail_alloc = true;
+        assert(initialize_application_worker_singleton("boot", shooks) == nullptr);
+        assert(singleton == nullptr && env.singleton_alloc_bytes == 0x13cu);
+
+        env.fail_alloc = false;
+        ApplicationWorkerObject* created = initialize_application_worker_singleton("boot", shooks);
+        assert(created != nullptr && created == singleton);
+        assert(std::strcmp(narrow_text_c_str(created->name_70), "boot") == 0);
+
+        env.singleton_alloc_bytes = 0u;
+        assert(initialize_application_worker_singleton("ignored", shooks) == created);
+        assert(env.singleton_alloc_bytes == 0u);
+        ::operator delete(created);
+    }
+
+    // B. stop_application_worker: linked stop_cleanup + on_stopped + worker_request(opcode 6)
+    {
+        struct StopEnv {
+            WorkerQueueContext* ctx = nullptr;
+            WorkerThreadState* ts = nullptr;
+            std::vector<std::string> log;
+            std::uint32_t seen_event = 0u;
+            std::uint32_t seen_thread = 0u;
+            std::uint32_t seen_request_opcode = 0u;
+        } senv{};
+
+        WorkerQueueContext ctx{};
+        ctx.event_c0 = 0x1111u;
+        ctx.thread_handle = 0x2222u;
+        ctx.stop_requested = 0u;
+
+        WorkerThreadState ts{};
+        ts.work_events[0] = 0x3333u;
+        ts.completion_events[0] = 0x4444u;
+        ts.completion_events[1] = 0x5555u;
+        ts.selected = 0u;
+        ts.shutting_down = 0u;
+
+        senv.ctx = &ctx;
+        senv.ts = &ts;
+
+        ApplicationWorkerStopHooks shooks{};
+        shooks.set_event = [](std::uint32_t h, void* ud) -> std::int32_t {
+            auto* e = static_cast<StopEnv*>(ud);
+            assert(e->ctx->stop_requested == 1u); // Set BEFORE SetEvent!
+            e->seen_event = h;
+            e->ctx->thread_handle = 0x2299u;      // Verify WaitForSingleObject reloads thread_handle.
+            e->log.push_back("set_event");
+            return 1;
+        };
+        shooks.wait_for_single_object = [](std::uint32_t h, std::uint32_t timeout, void* ud) -> std::uint32_t {
+            auto* e = static_cast<StopEnv*>(ud);
+            assert(timeout == kWaitInfinite);
+            e->seen_thread = h;
+            e->log.push_back("wait_thread");
+            return 0u;
+        };
+        shooks.stop_cleanup_hooks.prepare = [](WorkerQueueContext*, void* ud) {
+            static_cast<StopEnv*>(ud)->log.push_back("stop_cleanup");
+        };
+        shooks.stop_cleanup_hooks.user_data = &senv;
+        shooks.on_stopped = [](WorkerQueueContext*, void* ud) {
+            static_cast<StopEnv*>(ud)->log.push_back("on_stopped");
+        };
+        shooks.thread_state = &ts;
+        shooks.request_hooks.wait_for_multiple_objects =
+            [](std::uint32_t count, const std::uint32_t*, std::int32_t wait_all, std::uint32_t timeout, void* ud)
+                -> std::uint32_t {
+            assert(count == 2u && wait_all == 1 && timeout == kWaitInfinite);
+            static_cast<StopEnv*>(ud)->log.push_back("req_wait_multi");
+            return 0u;
+        };
+        shooks.request_hooks.set_event = [](std::uint32_t, void* ud) -> std::int32_t {
+            auto* e = static_cast<StopEnv*>(ud);
+            assert(e->ts->pending_request != nullptr);
+            e->seen_request_opcode = *static_cast<const std::uint32_t*>(e->ts->pending_request);
+            e->log.push_back("req_set_work");
+            return 1;
+        };
+        shooks.request_hooks.user_data = &senv;
+        shooks.user_data = &senv;
+
+        stop_application_worker(ctx, shooks);
+
+        assert(ctx.stop_requested == 1u);
+        assert(senv.seen_event == 0x1111u);
+        assert(senv.seen_thread == 0x2299u);
+        assert(senv.seen_request_opcode == kWorkerStopRequestCode);
+        assert(senv.log.size() == 6u);
+        assert(senv.log[0] == "set_event");
+        assert(senv.log[1] == "wait_thread");
+        assert(senv.log[2] == "stop_cleanup");
+        assert(senv.log[3] == "on_stopped");
+        assert(senv.log[4] == "req_wait_multi");
+        assert(senv.log[5] == "req_set_work");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3703,6 +4454,11 @@ int main() {
     test_record12_range_copies();
     test_record12_growth_and_vector_lifecycle();
     test_nested_vector12_and_pair_copy();
-    std::printf("test-worker: all 61 consolidated worker routines passed\n");
+    test_worker_record64_and_bank_reserve();
+    test_worker_pair_pointer_and_quad_vectors();
+    test_update_worker_resource_parameter();
+    test_initialize_worker_view_owner();
+    test_application_worker_lifecycle();
+    std::printf("test-worker: all 73 consolidated worker routines passed\n");
     return 0;
 }

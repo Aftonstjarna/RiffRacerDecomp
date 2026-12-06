@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <type_traits>
 
@@ -1271,28 +1272,9 @@ bool reallocate_worker_pair_vector(WorkerPairVector& vector,
         }
     }
 
-    std::size_t constructed = 0u;
     try {
-        WorkerPair* destination = replacement;
-        for (WorkerPair* source = vector.begin; source != vector.end; ++source, ++destination) {
-            if (destination != nullptr) {
-                if (hooks.construct_name != nullptr) {
-                    const char* const text = reinterpret_cast<const char*>(
-                        hooks.pool_base + source->name_offset + 4u);
-                    hooks.construct_name(&destination->name_offset, text, hooks.user_data);
-                } else {
-                    destination->name_offset = source->name_offset;
-                }
-                destination->value = source->value;
-                ++constructed;
-            }
-        }
+        (void)copy_construct_worker_pair_range(vector.begin, vector.end, replacement, hooks);
     } catch (...) {
-        if (hooks.release_name != nullptr) {
-            for (std::size_t i = 0u; i < constructed; ++i) {
-                hooks.release_name(&replacement[i].name_offset, hooks.user_data);
-            }
-        }
         release_storage(replacement);
         throw;
     }
@@ -1840,6 +1822,742 @@ bool copy_nested_record12_pair(NestedRecordPairOwner& owner, void* first, void* 
     copy_chunk_snapshot(out_second, source + 0x64u, 8u);
     copy_chunk_snapshot(out_second + 8u, source + 0x6cu, 4u);
     return true;
+}
+
+namespace {
+
+std::uint32_t signed_sar_32(std::uintptr_t end_addr,
+                            std::uintptr_t begin_addr,
+                            unsigned shift) {
+    const std::uint32_t diff =
+        static_cast<std::uint32_t>(end_addr) - static_cast<std::uint32_t>(begin_addr);
+    const std::uint32_t sign_mask =
+        (diff & 0x80000000u) != 0u ? (~0u << (32u - shift)) : 0u;
+    return (diff >> shift) | sign_mask;
+}
+
+bool default_reallocate_pointer_vector(WorkerOpaquePointerVector& vector,
+                                       std::uint32_t capacity,
+                                       const WorkerPointerVectorHooks& hooks) {
+    void** replacement = nullptr;
+    if (capacity != 0u) {
+        if (capacity > kWorkerPointerVectorMaxCapacity) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        const std::size_t bytes = static_cast<std::size_t>(capacity) * sizeof(void*);
+        replacement = hooks.allocate != nullptr
+                          ? static_cast<void**>(hooks.allocate(bytes, hooks.user_data))
+                          : static_cast<void**>(::operator new(bytes, std::nothrow));
+        if (replacement == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+    }
+
+    const std::ptrdiff_t count =
+        (vector.begin != nullptr && vector.end != nullptr) ? (vector.end - vector.begin) : 0;
+    if (count > 0 && replacement != nullptr) {
+        std::memcpy(replacement, vector.begin, static_cast<std::size_t>(count) * sizeof(void*));
+    }
+
+    if (vector.begin != nullptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(vector.begin, hooks.user_data);
+        } else {
+            ::operator delete(vector.begin);
+        }
+    }
+
+    vector.begin = replacement;
+    vector.capacity_end = replacement != nullptr ? (replacement + capacity) : nullptr;
+    vector.end = replacement != nullptr ? (replacement + count) : nullptr;
+    return true;
+}
+
+bool default_reallocate_u16_vector(WorkerU16Vector& vector, std::uint32_t capacity) {
+    std::uint16_t* replacement = nullptr;
+    if (capacity != 0u) {
+        if (capacity > kWorkerU16VectorMaxCapacity) {
+            return false;
+        }
+        const std::size_t bytes = static_cast<std::size_t>(capacity) * sizeof(std::uint16_t);
+        replacement = static_cast<std::uint16_t*>(::operator new(bytes, std::nothrow));
+        if (replacement == nullptr) {
+            return false;
+        }
+    }
+    const std::ptrdiff_t count =
+        (vector.begin != nullptr && vector.end != nullptr) ? (vector.end - vector.begin) : 0;
+    if (count > 0 && replacement != nullptr) {
+        std::memcpy(replacement,
+                    vector.begin,
+                    static_cast<std::size_t>(count) * sizeof(std::uint16_t));
+    }
+    if (vector.begin != nullptr) {
+        ::operator delete(vector.begin);
+    }
+    vector.begin = replacement;
+    vector.capacity_end = replacement != nullptr ? (replacement + capacity) : nullptr;
+    vector.end = replacement != nullptr ? (replacement + count) : nullptr;
+    return true;
+}
+
+struct DefaultWorkerViewNode {
+    WorkerVb0Object base{};
+    WorkerReleaseOwner owner{};
+    WorkerView view{};
+};
+static_assert(std::is_standard_layout_v<WorkerViewParent>,
+              "WorkerViewParent must be standard layout");
+static_assert(std::is_standard_layout_v<DefaultWorkerViewNode>,
+              "DefaultWorkerViewNode must be standard layout");
+
+constexpr std::ptrdiff_t kDefaultWorkerViewParentVbtable[2] = {
+    0,
+    static_cast<std::ptrdiff_t>(offsetof(WorkerViewParent, owner)),
+};
+
+constexpr std::ptrdiff_t kDefaultWorkerViewNodeVbtable[2] = {
+    0,
+    static_cast<std::ptrdiff_t>(offsetof(DefaultWorkerViewNode, owner)),
+};
+
+void default_delete_view_parent(WorkerReleaseOwner* owner, int flags, void* user_data) {
+    (void)flags;
+    (void)user_data;
+    auto* const parent = reinterpret_cast<WorkerViewParent*>(
+        reinterpret_cast<std::uint8_t*>(owner) - offsetof(WorkerViewParent, owner));
+    delete parent;
+}
+
+void default_delete_view_node(WorkerReleaseOwner* owner, int flags, void* user_data) {
+    (void)flags;
+    (void)user_data;
+    auto* const node = reinterpret_cast<DefaultWorkerViewNode*>(
+        reinterpret_cast<std::uint8_t*>(owner) - offsetof(DefaultWorkerViewNode, owner));
+    delete node;
+}
+
+void assign_vb0_slot(WorkerVb0Object*& slot,
+                     WorkerVb0Object* next,
+                     const WorkerReleaseHooks& release_hooks) {
+    if (slot == next) {
+        return;
+    }
+    if (slot != nullptr) {
+        decrement_and_release(resolve_vb0_owner(slot), release_hooks);
+    }
+    slot = next;
+    if (next != nullptr) {
+        ++resolve_vb0_owner(next)->references;
+    }
+}
+
+} // namespace
+
+// Original VA 0x51FE60, RVA 0x11FE60, Decomp/native/worker_record64_reallocate.S.
+bool reallocate_worker_record64_vector(WorkerRecord64Vector& vector,
+                                       std::uint32_t capacity,
+                                       const WorkerRecordVectorHooks& hooks) {
+    std::uint8_t* replacement = nullptr;
+    if (capacity != 0u) {
+        if (capacity <= kWorkerRecord64VectorMaxCapacity) {
+            replacement = static_cast<std::uint8_t*>(
+                allocate_record_storage(static_cast<std::uint32_t>(capacity << 6u), hooks));
+        }
+        if (replacement == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+    }
+
+    (void)construct_worker_record64_range(vector.begin, vector.end, replacement);
+
+    // Reload container pointers after copy and before delete; update fields after delete.
+    std::uint8_t* const old_begin = vector.begin;
+    const std::uintptr_t occupied =
+        (reinterpret_cast<std::uintptr_t>(vector.end) -
+         reinterpret_cast<std::uintptr_t>(old_begin)) &
+        ~std::uintptr_t(63u);
+    if (old_begin != nullptr) {
+        deallocate_record_storage(old_begin, hooks);
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(replacement);
+    vector.end = reinterpret_cast<std::uint8_t*>(base + occupied);
+    vector.capacity_end = reinterpret_cast<std::uint8_t*>(
+        base + static_cast<std::uintptr_t>(static_cast<std::uint32_t>(capacity << 6u)));
+    vector.begin = replacement;
+    return true;
+}
+
+// Original VA 0x51DB50, RVA 0x11DB50, Decomp/native/worker_reserve_record_vectors.S.
+bool reserve_worker_record_vectors(WorkerRecordVectorBank& bank,
+                                   const WorkerRecordVectorReserveHooks& hooks) {
+    auto reserve40 = [&hooks](WorkerRecord40Vector& vec, std::uint32_t min_cap) -> bool {
+        const std::uint32_t cap = static_cast<std::uint32_t>(signed_record_count_32(
+            reinterpret_cast<std::uintptr_t>(vec.capacity_end),
+            reinterpret_cast<std::uintptr_t>(vec.begin),
+            40u));
+        if (cap >= min_cap) {
+            return true;
+        }
+        if (hooks.reallocate_40 != nullptr) {
+            return hooks.reallocate_40(&vec, min_cap, hooks.user_data);
+        }
+        return reallocate_worker_record40_vector(vec, min_cap, hooks.record_hooks);
+    };
+    auto reserve56 = [&hooks](WorkerRecord56Vector& vec, std::uint32_t min_cap) -> bool {
+        const std::uint32_t cap = static_cast<std::uint32_t>(signed_record_count_32(
+            reinterpret_cast<std::uintptr_t>(vec.capacity_end),
+            reinterpret_cast<std::uintptr_t>(vec.begin),
+            56u));
+        if (cap >= min_cap) {
+            return true;
+        }
+        if (hooks.reallocate_56 != nullptr) {
+            return hooks.reallocate_56(&vec, min_cap, hooks.user_data);
+        }
+        return reallocate_worker_record56_vector(vec, min_cap, hooks.record_hooks);
+    };
+    auto reserve64 = [&hooks](WorkerRecord64Vector& vec, std::uint32_t min_cap) -> bool {
+        const std::uint32_t cap = signed_sar_32(
+            reinterpret_cast<std::uintptr_t>(vec.capacity_end),
+            reinterpret_cast<std::uintptr_t>(vec.begin),
+            6u);
+        if (cap >= min_cap) {
+            return true;
+        }
+        if (hooks.reallocate_64 != nullptr) {
+            return hooks.reallocate_64(&vec, min_cap, hooks.user_data);
+        }
+        return reallocate_worker_record64_vector(vec, min_cap, hooks.record_hooks);
+    };
+    auto reserve84 = [&hooks](WorkerRecord84Vector& vec, std::uint32_t min_cap) -> bool {
+        const std::uint32_t cap = static_cast<std::uint32_t>(signed_record_count_32(
+            reinterpret_cast<std::uintptr_t>(vec.capacity_end),
+            reinterpret_cast<std::uintptr_t>(vec.begin),
+            84u));
+        if (cap >= min_cap) {
+            return true;
+        }
+        if (hooks.reallocate_84 != nullptr) {
+            return hooks.reallocate_84(&vec, min_cap, hooks.user_data);
+        }
+        return reallocate_worker_record84_vector(vec, min_cap, hooks.record_hooks);
+    };
+    auto reserve32 = [&hooks](WorkerRecord32Vector& vec, std::uint32_t min_cap) -> bool {
+        const std::uint32_t cap = signed_sar_32(
+            reinterpret_cast<std::uintptr_t>(vec.capacity_end),
+            reinterpret_cast<std::uintptr_t>(vec.begin),
+            5u);
+        if (cap >= min_cap) {
+            return true;
+        }
+        if (hooks.reallocate_32 != nullptr) {
+            return hooks.reallocate_32(&vec, min_cap, hooks.user_data);
+        }
+        return reallocate_worker_record32_vector(vec, min_cap, hooks.record_hooks);
+    };
+
+    for (std::uint32_t i = 0u; i < kWorkerRecordBucketCount; ++i) {
+        WorkerRecordVectorBucket& bucket = bank.buckets[i];
+        if (!reserve40(bucket.records40_a, 0x20u)) {
+            return false;
+        }
+        if (!reserve40(bucket.records40_b, 0x40u)) {
+            return false;
+        }
+        if (!reserve56(bucket.records56_a, 0x20u)) {
+            return false;
+        }
+        if (!reserve56(bucket.records56_b, 0x20u)) {
+            return false;
+        }
+        if (!reserve64(bucket.records64, 0x20u)) {
+            return false;
+        }
+        if (!reserve84(bucket.records84_a, 0x20u)) {
+            return false;
+        }
+        if (!reserve84(bucket.records84_b, 0x20u)) {
+            return false;
+        }
+        if (!reserve32(bucket.records32, 0x20u)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Original VA 0x41C7C0, RVA 0x1C7C0, Decomp/native/worker_pair_copy_construct_range.S.
+WorkerPair* copy_construct_worker_pair_range(const WorkerPair* first,
+                                             const WorkerPair* last,
+                                             WorkerPair* destination,
+                                             const WorkerPairVectorHooks& hooks) {
+    const std::uintptr_t initial_dest = reinterpret_cast<std::uintptr_t>(destination);
+    std::uintptr_t cursor = initial_dest;
+    try {
+        while (first != last) {
+            if (cursor != 0u) {
+                auto* const dst = reinterpret_cast<WorkerPair*>(cursor);
+                if (hooks.construct_name != nullptr) {
+                    const char* const text = reinterpret_cast<const char*>(
+                        hooks.pool_base + first->name_offset + 4u);
+                    hooks.construct_name(&dst->name_offset, text, hooks.user_data);
+                } else {
+                    dst->name_offset = first->name_offset;
+                }
+                dst->value = first->value;
+            }
+            cursor += sizeof(WorkerPair);
+            ++first;
+        }
+    } catch (...) {
+        if (hooks.release_name != nullptr) {
+            for (std::uintptr_t destroy_cur = initial_dest;
+                 destroy_cur != cursor;
+                 destroy_cur += sizeof(WorkerPair)) {
+                if (destroy_cur != 0u) {
+                    auto* const pair = reinterpret_cast<WorkerPair*>(destroy_cur);
+                    hooks.release_name(&pair->name_offset, hooks.user_data);
+                }
+            }
+        }
+        throw;
+    }
+    return reinterpret_cast<WorkerPair*>(cursor);
+}
+
+// Original VA 0x42BFD0, RVA 0x2BFD0, Decomp/native/worker_pair_vector_construct.S.
+WorkerPointerVectorPair* construct_worker_pair_vector(WorkerPointerVectorPair& pair,
+                                                      const WorkerPointerVectorHooks& hooks) {
+    pair.first.begin = nullptr;
+    pair.first.end = nullptr;
+    pair.first.capacity_end = nullptr;
+    pair.second.begin = nullptr;
+    pair.second.end = nullptr;
+    pair.second.capacity_end = nullptr;
+
+    auto ensure_initial = [&hooks](WorkerOpaquePointerVector& vec) {
+        const std::uint32_t cap =
+            static_cast<std::uint32_t>(vec.capacity_end - vec.begin);
+        if (cap < kWorkerPairVectorInitialReserve) {
+            if (hooks.reallocate != nullptr) {
+                (void)hooks.reallocate(&vec, kWorkerPairVectorInitialReserve, hooks.user_data);
+            } else {
+                (void)default_reallocate_pointer_vector(
+                    vec, kWorkerPairVectorInitialReserve, hooks);
+            }
+        }
+    };
+
+    ensure_initial(pair.first);
+    ensure_initial(pair.second);
+    return &pair;
+}
+
+// Original VA 0x429CE0, RVA 0x29CE0, Decomp/native/worker_pointer_ensure_spare.S.
+bool ensure_worker_pointer_vector_spare(WorkerOpaquePointerVector& vector,
+                                        const WorkerPointerVectorHooks& hooks) {
+    const std::uint32_t spare =
+        static_cast<std::uint32_t>(vector.capacity_end - vector.end);
+    if (spare >= 1u) {
+        return true;
+    }
+
+    const std::uint32_t size = static_cast<std::uint32_t>(vector.end - vector.begin);
+    if (static_cast<std::uint32_t>(kWorkerPointerVectorMaxCapacity - size) < 1u) {
+        if (hooks.on_length_error != nullptr) {
+            hooks.on_length_error(kWorkerVectorTooLongMessage, hooks.user_data);
+        }
+        return false;
+    }
+
+    const std::uint32_t capacity =
+        static_cast<std::uint32_t>(vector.capacity_end - vector.begin);
+    const std::uint32_t minimum = static_cast<std::uint32_t>(size + 1u);
+    const std::uint32_t half = capacity >> 1u;
+    std::uint32_t grown = (kWorkerPointerVectorMaxCapacity - half < capacity)
+                              ? 0u
+                              : static_cast<std::uint32_t>(capacity + half);
+    if (grown < minimum) {
+        grown = minimum;
+    }
+
+    if (hooks.reallocate != nullptr) {
+        return hooks.reallocate(&vector, grown, hooks.user_data);
+    }
+    return default_reallocate_pointer_vector(vector, grown, hooks);
+}
+
+// Original VA 0x42C2A0, RVA 0x2C2A0, Decomp/native/worker_pointer_vector_append.S.
+bool append_worker_pointer_vector(WorkerOpaquePointerVector& vector,
+                                  void* const* value_ptr,
+                                  const WorkerPointerVectorHooks& hooks) {
+    const std::uintptr_t val_addr = reinterpret_cast<std::uintptr_t>(value_ptr);
+    const std::uintptr_t begin_addr = reinterpret_cast<std::uintptr_t>(vector.begin);
+    const std::uintptr_t end_addr = reinterpret_cast<std::uintptr_t>(vector.end);
+
+    auto grow = [&vector, &hooks]() -> bool {
+        if (hooks.ensure_spare_override != nullptr) {
+            return hooks.ensure_spare_override(&vector, hooks.user_data);
+        }
+        return ensure_worker_pointer_vector_spare(vector, hooks);
+    };
+
+    if (val_addr < end_addr && begin_addr <= val_addr) {
+        const std::ptrdiff_t index = value_ptr - vector.begin;
+        if (vector.end == vector.capacity_end) {
+            if (!grow()) {
+                return false;
+            }
+        }
+        void** const dest = vector.end;
+        if (dest != nullptr) {
+            *dest = vector.begin[index];
+        }
+        vector.end = reinterpret_cast<void**>(
+            reinterpret_cast<std::uintptr_t>(vector.end) + sizeof(void*));
+        return true;
+    }
+
+    if (vector.end == vector.capacity_end) {
+        if (!grow()) {
+            return false;
+        }
+    }
+    void** const dest = vector.end;
+    if (dest != nullptr) {
+        *dest = *value_ptr;
+    }
+    vector.end = reinterpret_cast<void**>(
+        reinterpret_cast<std::uintptr_t>(vector.end) + sizeof(void*));
+    return true;
+}
+
+// Original VA 0x440CC0, RVA 0x40CC0, Decomp/native/worker_quad_vector_reserve.S.
+bool reserve_worker_quad_vectors(WorkerQuadVectors& quad,
+                                 std::uint32_t requested_capacity,
+                                 const WorkerQuadVectorReserveHooks& hooks) {
+    auto reserve_u16 = [requested_capacity, &hooks](WorkerU16Vector& vec) -> bool {
+        const std::uint32_t cap = static_cast<std::uint32_t>(vec.capacity_end - vec.begin);
+        if (cap >= requested_capacity) {
+            return true;
+        }
+        if (requested_capacity > kWorkerU16VectorMaxCapacity) {
+            if (hooks.on_length_error != nullptr) {
+                hooks.on_length_error(kWorkerVectorTooLongMessage, hooks.user_data);
+            }
+            return false;
+        }
+        if (hooks.reallocate_u16 != nullptr) {
+            return hooks.reallocate_u16(&vec, requested_capacity, hooks.user_data);
+        }
+        return default_reallocate_u16_vector(vec, requested_capacity);
+    };
+
+    // Original order: u16_0 (+0x00), u16_2 (+0x18), u16_1 (+0x0c), pairs (+0x24).
+    if (!reserve_u16(quad.u16_0)) {
+        return false;
+    }
+    if (!reserve_u16(quad.u16_2)) {
+        return false;
+    }
+    if (!reserve_u16(quad.u16_1)) {
+        return false;
+    }
+
+    const std::uint32_t pair_cap =
+        static_cast<std::uint32_t>(quad.pairs.capacity_end - quad.pairs.begin);
+    if (pair_cap < requested_capacity) {
+        if (requested_capacity > kWorkerPairVectorMaxCapacity) {
+            if (hooks.on_length_error != nullptr) {
+                hooks.on_length_error(kWorkerVectorTooLongMessage, hooks.user_data);
+            }
+            return false;
+        }
+        if (hooks.reallocate_pairs != nullptr) {
+            return hooks.reallocate_pairs(&quad.pairs, requested_capacity, hooks.user_data);
+        }
+        return reallocate_worker_pair_vector(quad.pairs, requested_capacity, hooks.pair_hooks);
+    }
+    return true;
+}
+
+// Original VA 0x4248E0, RVA 0x248E0, Decomp/native/worker_resource_parameter_update.S.
+void update_worker_resource_parameter(WorkerState& state,
+                                      float target_value,
+                                      float duration,
+                                      std::uint32_t mode,
+                                      std::int32_t channel,
+                                      std::int32_t sub_index) {
+    std::int32_t start = 0;
+    std::int32_t limit = 0;
+    if (sub_index == 2) {
+        start = 0;
+        limit = 2;
+    } else {
+        if (sub_index == std::numeric_limits<std::int32_t>::max()) {
+            return;
+        }
+        start = sub_index;
+        limit = sub_index + 1;
+    }
+
+    const float base_rate = 1.0f / duration; // 0xa06558 == 1.0f
+    std::uint32_t target_bits = 0u;
+    std::memcpy(&target_bits, &target_value, sizeof(target_bits));
+
+    for (std::int32_t idx = start; idx < limit; ++idx) {
+        const std::size_t slot = static_cast<std::size_t>(channel * 2 + idx);
+        float current_value = 0.0f;
+        std::memcpy(&current_value, &state.zero_words_a[slot], sizeof(current_value));
+
+        const bool unchanged =
+            (current_value == target_value) && (mode == state.state_words[slot]);
+        if (!unchanged) {
+            state.state_words[slot] = mode;
+        }
+
+        state.zero_words_b[slot] = target_bits;
+        state.values[slot] = (current_value > target_value) ? (base_rate * -1.0f) : base_rate;
+
+        if (!unchanged) {
+            state.flag_bytes[static_cast<std::size_t>(channel * 3 + idx)] = 1u;
+            state.flag_bytes[static_cast<std::size_t>(channel * 3 + 2)] = 1u;
+        }
+    }
+}
+
+// Original VA 0x421E50, RVA 0x21E50, Decomp/native/worker_view_initialize.S.
+void initialize_worker_view_owner(WorkerViewBinding& binding,
+                                  std::uint8_t flag,
+                                  const WorkerViewInitializeHooks& hooks) {
+    if (hooks.release_override != nullptr) {
+        hooks.release_override(&binding, hooks.user_data);
+    } else {
+        release_worker_view(binding, hooks.release_hooks);
+    }
+
+    WorkerViewParent* new_parent = nullptr;
+    if (hooks.allocate_parent != nullptr || hooks.construct_parent != nullptr) {
+        void* const raw_parent =
+            hooks.allocate_parent != nullptr
+                ? hooks.allocate_parent(0x1d4u, hooks.user_data)
+                : ::operator new(sizeof(WorkerViewParent), std::nothrow);
+        if (raw_parent != nullptr) {
+            WorkerResourceNameHandle temp_handle{};
+            if (hooks.construct_name_override != nullptr) {
+                hooks.construct_name_override(&temp_handle, hooks.default_name, hooks.user_data);
+            } else {
+                (void)construct_resource_name_handle(
+                    temp_handle, hooks.default_name, hooks.name_handle_hooks);
+            }
+            if (hooks.construct_parent != nullptr) {
+                new_parent = hooks.construct_parent(
+                    raw_parent, temp_handle, 0x7fffffff, 4u, 0u, 0u, 1u, hooks.user_data);
+            } else {
+                new_parent = ::new (raw_parent) WorkerViewParent{};
+                new_parent->base.vbtable = kDefaultWorkerViewParentVbtable;
+                new_parent->owner.release = default_delete_view_parent;
+                new_parent->owner.references = 0u;
+            }
+        }
+    } else {
+        WorkerResourceNameHandle temp_handle{};
+        if (hooks.construct_name_override != nullptr) {
+            hooks.construct_name_override(&temp_handle, hooks.default_name, hooks.user_data);
+        } else {
+            (void)construct_resource_name_handle(
+                temp_handle, hooks.default_name, hooks.name_handle_hooks);
+        }
+        new_parent = new (std::nothrow) WorkerViewParent{};
+        if (new_parent != nullptr) {
+            new_parent->base.vbtable = kDefaultWorkerViewParentVbtable;
+            new_parent->owner.release = default_delete_view_parent;
+            new_parent->owner.references = 0u;
+        }
+    }
+
+    WorkerVb0Object* const parent_obj =
+        new_parent != nullptr ? &new_parent->base : nullptr;
+    assign_vb0_slot(binding.resource, parent_obj, hooks.release_hooks.release_hooks);
+
+    if (binding.resource == nullptr) {
+        return;
+    }
+
+    WorkerVb0Object* new_view = nullptr;
+    if (hooks.allocate_view != nullptr || hooks.construct_view_override != nullptr) {
+        void* const raw_view =
+            hooks.allocate_view != nullptr
+                ? hooks.allocate_view(0xfcu, hooks.user_data)
+                : ::operator new(sizeof(DefaultWorkerViewNode), std::nothrow);
+        if (raw_view != nullptr) {
+            if (hooks.construct_view_override != nullptr) {
+                new_view = hooks.construct_view_override(raw_view, 1, hooks.user_data);
+            } else {
+                auto* const node = ::new (raw_view) DefaultWorkerViewNode{};
+                node->base.vbtable = kDefaultWorkerViewNodeVbtable;
+                node->owner.release = default_delete_view_node;
+                node->owner.references = 0u;
+                (void)construct_worker_view(node->view, 1, hooks.view_construct_hooks);
+                new_view = &node->base;
+            }
+        }
+    } else {
+        auto* const node = new (std::nothrow) DefaultWorkerViewNode{};
+        if (node != nullptr) {
+            node->base.vbtable = kDefaultWorkerViewNodeVbtable;
+            node->owner.release = default_delete_view_node;
+            node->owner.references = 0u;
+            (void)construct_worker_view(node->view, 1, hooks.view_construct_hooks);
+            new_view = &node->base;
+        }
+    }
+
+    auto* const active_parent = reinterpret_cast<WorkerViewParent*>(binding.resource);
+    assign_vb0_slot(active_parent->view, new_view, hooks.release_hooks.release_hooks);
+
+    active_parent->mode_180 = 4u;
+    active_parent->flag_1c4 = flag;
+
+    for (std::size_t i = 0u; i < 4u; ++i) {
+        if (binding.slots[i] != nullptr && hooks.attach_slot != nullptr) {
+            hooks.attach_slot(binding.resource, binding.slots[i], hooks.user_data);
+        }
+    }
+}
+
+// Original VA 0x43F310, RVA 0x3F310, Decomp/native/application_worker_construct.S.
+ApplicationWorkerObject* construct_application_worker_object(
+    ApplicationWorkerObject& object,
+    const char* name,
+    const ApplicationWorkerConstructHooks& hooks) {
+    object.field_00 = 0u;
+
+    std::size_t constructed_slots = 0u;
+    try {
+        for (; constructed_slots < 4u; ++constructed_slots) {
+            if (hooks.construct_slot != nullptr) {
+                hooks.construct_slot(&object.slots[constructed_slots], hooks.user_data);
+            }
+        }
+    } catch (...) {
+        if (hooks.destroy_slot != nullptr) {
+            while (constructed_slots > 0u) {
+                --constructed_slots;
+                hooks.destroy_slot(&object.slots[constructed_slots], hooks.user_data);
+            }
+        }
+        throw;
+    }
+
+    for (std::uint32_t& word : object.fields_54_6c) {
+        word = 0u;
+    }
+    (void)construct_worker_empty_string(&object.name_70);
+    (void)construct_worker_empty_string(&object.text_88);
+    (void)construct_worker_empty_string(&object.text_a0);
+
+    (void)construct_worker_embedded(object.embedded, hooks.embedded_hooks);
+
+    object.vtable_128 = kApplicationWorkerSubVtable;
+    object.field_12c = 0u;
+    object.field_130 = 0u;
+    object.field_134 = 0u;
+    object.field_138 = 0u;
+    object.field_13a = 0u;
+
+    if (name != nullptr) {
+        const std::uint32_t length =
+            (name[0] == '\0') ? 0u : static_cast<std::uint32_t>(std::strlen(name));
+        if (hooks.assign_name != nullptr) {
+            hooks.assign_name(&object.name_70, name, length, hooks.user_data);
+        } else if (length < sizeof(object.name_70.buffer)) {
+            if (length > 0u) {
+                std::memcpy(object.name_70.buffer, name, length);
+            }
+            object.name_70.buffer[length] = 0u;
+            object.name_70.length = length;
+            object.name_70.capacity = 15u;
+        }
+        if (hooks.prepare_name != nullptr) {
+            hooks.prepare_name(&object.name_70, hooks.user_data);
+        }
+        if (hooks.initialize_resource != nullptr) {
+            hooks.initialize_resource(&object, &object.name_70, hooks.user_data);
+        }
+    }
+
+    if (hooks.initialize_resources != nullptr) {
+        hooks.initialize_resources(&object, hooks.user_data);
+    }
+
+    return &object;
+}
+
+// Original VA 0x5280B0, RVA 0x1270B0, Decomp/native/application_worker_initialize_singleton.S.
+ApplicationWorkerObject* initialize_application_worker_singleton(
+    const char* name,
+    const ApplicationWorkerSingletonHooks& hooks) {
+    if (hooks.singleton_slot == nullptr) {
+        return nullptr;
+    }
+    if (*hooks.singleton_slot != nullptr) {
+        return *hooks.singleton_slot;
+    }
+
+    void* const raw = hooks.allocate != nullptr
+                          ? hooks.allocate(sizeof(ApplicationWorkerObject), hooks.user_data)
+                          : ::operator new(sizeof(ApplicationWorkerObject), std::nothrow);
+    ApplicationWorkerObject* constructed = nullptr;
+    if (raw != nullptr) {
+        if (hooks.construct_override != nullptr) {
+            constructed = hooks.construct_override(raw, name, hooks.user_data);
+        } else {
+            auto* const object = ::new (raw) ApplicationWorkerObject{};
+            constructed = construct_application_worker_object(*object, name, hooks.construct_hooks);
+        }
+    }
+    *hooks.singleton_slot = constructed;
+    return constructed;
+}
+
+// Original VA 0x491F50, RVA 0x91F50, Decomp/native/application_worker_stop.S.
+void stop_application_worker(WorkerQueueContext& ctx,
+                             const ApplicationWorkerStopHooks& hooks) {
+    const std::uint32_t event_handle = ctx.event_c0;
+    ctx.stop_requested = 1u;
+    if (hooks.set_event != nullptr) {
+        (void)hooks.set_event(event_handle, hooks.user_data);
+    }
+    if (hooks.wait_for_single_object != nullptr) {
+        (void)hooks.wait_for_single_object(ctx.thread_handle, kWaitInfinite, hooks.user_data);
+    }
+    if (hooks.stop_cleanup_override != nullptr) {
+        hooks.stop_cleanup_override(&ctx, hooks.user_data);
+    } else {
+        stop_cleanup(ctx, hooks.stop_cleanup_hooks);
+    }
+    if (hooks.on_stopped != nullptr) {
+        hooks.on_stopped(&ctx, hooks.user_data);
+    }
+    std::uint32_t payload[10]{};
+    payload[0] = kWorkerStopRequestCode;
+    if (hooks.notify_request_override != nullptr) {
+        (void)hooks.notify_request_override(hooks.thread_state, payload, hooks.user_data);
+    } else if (hooks.thread_state != nullptr) {
+        (void)worker_request(*hooks.thread_state, payload, hooks.request_hooks);
+    }
 }
 
 } // namespace rr::recovered::worker
