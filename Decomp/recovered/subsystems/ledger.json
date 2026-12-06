@@ -111,12 +111,23 @@
       "test_binary": "test-resource",
       "oracle_verified": true,
       "provenance": [
+        "Decomp/recovered/batches/source-42",
+        "Decomp/recovered/batches/source-417",
         "Decomp/recovered/batches/source-429",
+        "Decomp/recovered/batches/source-516",
         "Decomp/recovered/batches/source-533",
+        "Decomp/recovered/batches/source-720",
+        "Decomp/recovered/batches/source-721",
+        "Decomp/recovered/batches/source-725",
+        "Decomp/recovered/batches/source-726",
+        "Decomp/recovered/batches/source-1088",
+        "Decomp/recovered/batches/source-1731",
         "Decomp/recovered/batches/source-1734",
         "Decomp/recovered/batches/source-1875",
         "Decomp/recovered/batches/source-1895",
+        "Decomp/recovered/batches/source-1950",
         "Decomp/recovered/batches/source-1953",
+        "Decomp/recovered/batches/source-1954",
         "Decomp/recovered/batches/source-1970",
         "Decomp/recovered/batches/source-1976",
         "Decomp/recovered/batches/source-2064",
@@ -127,6 +138,7 @@
         "Decomp/recovered/batches/source-2105",
         "Decomp/recovered/batches/source-2215",
         "Decomp/recovered/batches/source-2220",
+        "Decomp/recovered/batches/source-2224",
         "Decomp/recovered/batches/source-2227",
         "Decomp/recovered/batches/source-2231",
         "Decomp/recovered/batches/source-2238",
@@ -139,7 +151,7 @@
         "Decomp/native/owner_handle5c_acquire.S",
         "Decomp/native/owner_slot58_acquire.S"
       ],
-      "notes": "Consolidates ResourceInstance/ResourceBase lifecycle, ResourceManager insertion/name-pool/index/bitmap/record helpers, PoolRecord vector disposal, 32-bit SAR-by-3 vector reserve, worker global/slot helpers, and reference acquisition/release."
+      "notes": "Consolidates ResourceInstance/ResourceBase lifecycle, ResourceManager insertion/name-pool/index/bitmap/record helpers, PoolRecord vector disposal, 32-bit SAR-by-3 vector reserve, worker global/slot helpers, reference acquisition/release, request resource cleanup & 40-byte request-resource vector reallocation/spare/copy, 20-byte record vector copy/reallocate/ensure-spare/append, owner slot 0x214 assignment, slot-chain terminal lookup, reference-slot tail removal & range assignment, and pointer-slot range copy-retain."
     },
     "decode_worker": {
       "status": "integrated",

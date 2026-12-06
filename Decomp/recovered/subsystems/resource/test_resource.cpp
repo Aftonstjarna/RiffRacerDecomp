@@ -1436,6 +1436,511 @@ void test_normalize_resource_name() {
     delete env.singleton;
 }
 
+void test_cleanup_request_resources() {
+    struct CleanupEnv {
+        RequestOwner* owner = nullptr;
+        void* replacement_43c = nullptr;
+        std::vector<void*> released;
+        std::vector<std::string> observations;
+    } env{};
+
+    int r43c = 1, r43c_alt = 2, r440 = 3, r444 = 4, r448 = 5;
+    RequestOwner owner{};
+    env.owner = &owner;
+    env.replacement_43c = &r43c_alt;
+
+    RequestCleanupHooks hooks{
+        [](void* res, void* user_data) -> std::uint32_t {
+            auto* e = static_cast<CleanupEnv*>(user_data);
+            e->released.push_back(res);
+            if (e->owner->resource_440 == res) {
+                e->observations.push_back("440_still_set");
+                // Mutating resource_43c during 440's release must be observed
+                // because resource_43c is fetched after 440's callback returns.
+                e->owner->resource_43c = e->replacement_43c;
+            } else if (e->owner->resource_43c == res) {
+                assert(e->owner->resource_440 == nullptr);
+                e->observations.push_back("43c_after_440_cleared");
+            } else if (e->owner->resource_448 == res) {
+                assert(e->owner->resource_43c == nullptr);
+                e->observations.push_back("448_after_43c_cleared");
+            } else if (e->owner->resource_444 == res) {
+                assert(e->owner->resource_448 == nullptr);
+                e->observations.push_back("444_after_448_cleared");
+            }
+            return 99u; // return value is ignored
+        },
+        &env,
+    };
+
+    // 1. All-null owner returns true without invoking release.
+    assert(cleanup_request_resources(owner, hooks));
+    assert(env.released.empty());
+
+    // 2. Populated owner releases in exact order 440 -> 43c -> 448 -> 444
+    //    and preserves fetch-next-before-clear-previous timing.
+    owner.resource_43c = &r43c;
+    owner.resource_440 = &r440;
+    owner.resource_444 = &r444;
+    owner.resource_448 = &r448;
+    assert(cleanup_request_resources(owner, hooks));
+    assert(owner.resource_43c == nullptr);
+    assert(owner.resource_440 == nullptr);
+    assert(owner.resource_444 == nullptr);
+    assert(owner.resource_448 == nullptr);
+    assert((env.released == std::vector<void*>{&r440, &r43c_alt, &r448, &r444}));
+    assert((env.observations == std::vector<std::string>{
+                                    "440_still_set",
+                                    "43c_after_440_cleared",
+                                    "448_after_43c_cleared",
+                                    "444_after_448_cleared",
+                                }));
+}
+
+void test_request_record40_copy_and_vector() {
+    // 1. copy_request_record40_range: empty, multi-record, null single, overlapping 16/16/8.
+    RequestRecord40 src[2]{};
+    RequestRecord40 dst[2]{};
+    for (std::uint32_t i = 0; i < 10u; ++i) {
+        src[0].words[i] = 0x100u + i;
+        src[1].words[i] = 0x200u + i;
+    }
+    assert(copy_request_record40_range(src, src, dst) == dst);
+    assert(copy_request_record40_range(src, src + 2, dst) == dst + 2);
+    assert(std::memcmp(src, dst, sizeof(src)) == 0);
+
+    // Single null-destination record skips copy and returns +40.
+    RequestRecord40* const null_end = copy_request_record40_range(src, src + 1, nullptr);
+    assert(reinterpret_cast<std::uintptr_t>(null_end) == kRequestRecord40Bytes);
+
+    // Overlap check: dst = buf + 8 observes group-0 write when reading group-1.
+    std::uint8_t overlap_buf[48]{};
+    for (std::uint8_t i = 0; i < 48u; ++i) {
+        overlap_buf[i] = static_cast<std::uint8_t>(i + 1u);
+    }
+    const auto* const ov_first = reinterpret_cast<const RequestRecord40*>(overlap_buf);
+    auto* const ov_dst = reinterpret_cast<RequestRecord40*>(overlap_buf + 8);
+    (void)copy_request_record40_range(ov_first, ov_first + 1, ov_dst);
+    // Group 0 copied [0..15] -> [8..23]; Group 1 read [16..31] where [16..23] now hold old [8..15]!
+    for (std::size_t i = 0; i < 16u; ++i) {
+        assert(overlap_buf[8u + i] == static_cast<std::uint8_t>(i + 1u));
+    }
+    for (std::size_t i = 0; i < 8u; ++i) {
+        assert(overlap_buf[24u + i] == static_cast<std::uint8_t>(i + 9u));
+    }
+    for (std::size_t i = 0; i < 8u; ++i) {
+        assert(overlap_buf[32u + i] == static_cast<std::uint8_t>(i + 25u));
+    }
+    // Group 2 copied [32..39] (which were just overwritten by group 1 with old [24..31]) -> [40..47].
+    for (std::size_t i = 0; i < 8u; ++i) {
+        assert(overlap_buf[40u + i] == static_cast<std::uint8_t>(i + 25u));
+    }
+
+    // 2. reallocate_request_resource_vector & ensure_request_resource_vector_spare
+    //    wired to copy_request_record40_range over a simulated 32-bit arena.
+    struct ArenaEnv {
+        std::uint8_t arena[4096]{};
+        std::uint32_t next_offset = 0x40u;
+        bool fail_next_alloc = false;
+        int bad_alloc_calls = 0;
+        int length_error_calls = 0;
+        int move_calls = 0;
+        std::vector<std::uint32_t> alloc_bytes;
+        std::vector<std::uint32_t> dealloc_addrs;
+    } env{};
+
+    RequestResourceVectorHooks hooks{};
+    hooks.allocate = [](std::uint32_t bytes, void* user_data) -> std::uint32_t {
+        auto* e = static_cast<ArenaEnv*>(user_data);
+        e->alloc_bytes.push_back(bytes);
+        if (e->fail_next_alloc) {
+            e->fail_next_alloc = false;
+            return 0u;
+        }
+        const std::uint32_t addr = e->next_offset;
+        e->next_offset += bytes;
+        return addr;
+    };
+    hooks.deallocate = [](std::uint32_t addr, void* user_data) {
+        static_cast<ArenaEnv*>(user_data)->dealloc_addrs.push_back(addr);
+    };
+    hooks.bad_alloc = [](void* user_data) {
+        ++static_cast<ArenaEnv*>(user_data)->bad_alloc_calls;
+    };
+    hooks.length_error = [](const char* msg, void* user_data) {
+        assert(std::strcmp(msg, kVectorTooLongMessage) == 0);
+        ++static_cast<ArenaEnv*>(user_data)->length_error_calls;
+    };
+    hooks.move_range = [](std::uint32_t first,
+                          std::uint32_t last,
+                          std::uint32_t destination,
+                          void* user_data) -> std::uint32_t {
+        auto* e = static_cast<ArenaEnv*>(user_data);
+        ++e->move_calls;
+        if (first == last) {
+            return destination;
+        }
+        const auto* const f = reinterpret_cast<const RequestRecord40*>(e->arena + first);
+        const auto* const l = reinterpret_cast<const RequestRecord40*>(e->arena + last);
+        auto* const d = destination != 0u
+                            ? reinterpret_cast<RequestRecord40*>(e->arena + destination)
+                            : nullptr;
+        RequestRecord40* const res = copy_request_record40_range(f, l, d);
+        if (destination == 0u) {
+            return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(res));
+        }
+        return static_cast<std::uint32_t>(reinterpret_cast<std::uint8_t*>(res) - e->arena);
+    };
+    hooks.user_data = &env;
+
+    // Grow from empty: 0 -> 1 -> 2 -> 3 -> 4 -> 6.
+    VectorHeader32 vec{0u, 0u, 0u};
+    ensure_request_resource_vector_spare(vec, 0xdeadbeefu, hooks);
+    assert(vec.begin == 0x40u && vec.end == 0x40u && vec.capacity_end == 0x40u + 40u);
+    // Write record 0 and advance end.
+    std::memcpy(env.arena + vec.end, &src[0], sizeof(RequestRecord40));
+    vec.end += 40u;
+
+    // Sufficient spare check: grow to cap=2, write record 1, spare=0 -> grow to cap=3.
+    ensure_request_resource_vector_spare(vec, 0u, hooks);
+    assert(vec.capacity_end - vec.begin == 80u);
+    assert(std::memcmp(env.arena + vec.begin, &src[0], sizeof(RequestRecord40)) == 0);
+    assert(env.dealloc_addrs.size() == 1 && env.dealloc_addrs[0] == 0x40u);
+
+    // With 1 spare slot left, ensure_spare is a no-op.
+    const std::size_t allocs_before = env.alloc_bytes.size();
+    ensure_request_resource_vector_spare(vec, 0u, hooks);
+    assert(env.alloc_bytes.size() == allocs_before);
+
+    // Fill slot 1 and grow cap=2 -> 3 (2 + 2/2 = 3).
+    std::memcpy(env.arena + vec.end, &src[1], sizeof(RequestRecord40));
+    vec.end += 40u;
+    ensure_request_resource_vector_spare(vec, 0u, hooks);
+    assert(vec.capacity_end - vec.begin == 120u);
+    assert(vec.end - vec.begin == 80u);
+    assert(std::memcmp(env.arena + vec.begin, &src[0], sizeof(RequestRecord40)) == 0);
+    assert(std::memcmp(env.arena + vec.begin + 40u, &src[1], sizeof(RequestRecord40)) == 0);
+
+    // Zero-capacity reallocate on empty range skips allocate, still calls move_range, frees old.
+    vec.end = vec.begin;
+    const int moves_before = env.move_calls;
+    const std::uint32_t prev_begin = vec.begin;
+    reallocate_request_resource_vector(vec, 0u, hooks);
+    assert(env.move_calls == moves_before + 1);
+    assert(env.dealloc_addrs.back() == prev_begin);
+    assert(vec.begin == 0u && vec.end == 0u && vec.capacity_end == 0u);
+
+    // Overflow capacity (> kMaxRequestRecord40Capacity) triggers bad_alloc without allocate.
+    const std::size_t allocs_before_bad = env.alloc_bytes.size();
+    reallocate_request_resource_vector(vec, kMaxRequestRecord40Capacity + 1u, hooks);
+    assert(env.bad_alloc_calls == 1);
+    assert(env.alloc_bytes.size() == allocs_before_bad);
+
+    // Null allocation result triggers bad_alloc.
+    vec = VectorHeader32{0u, 0u, 0u};
+    env.fail_next_alloc = true;
+    reallocate_request_resource_vector(vec, 2u, hooks);
+    assert(env.bad_alloc_calls == 2);
+
+    // Negative wrapping spare looks huge unsigned -> returns without growing.
+    VectorHeader32 wrapped{0x100u, 0x100u, 0x100u - 40u};
+    const std::size_t allocs_before_wrap = env.alloc_bytes.size();
+    ensure_request_resource_vector_spare(wrapped, 0u, hooks);
+    assert(env.alloc_bytes.size() == allocs_before_wrap);
+}
+
+void test_record20_cluster() {
+    // 1. copy_record20_range: empty, multi-record, null single, overlap 16/4.
+    Record20 s[2]{};
+    Record20 d[2]{};
+    for (std::uint8_t i = 0; i < 20u; ++i) {
+        s[0].bytes[i] = static_cast<std::uint8_t>(0x10u + i);
+        s[1].bytes[i] = static_cast<std::uint8_t>(0x40u + i);
+    }
+    assert(copy_record20_range(s, s, d) == d);
+    assert(copy_record20_range(s, s + 2, d) == d + 2);
+    assert(std::memcmp(s, d, sizeof(s)) == 0);
+    assert(reinterpret_cast<std::uintptr_t>(copy_record20_range(s, s + 1, nullptr)) ==
+           kRecord20Bytes);
+
+    // Overlap: dst = buf + 4 -> 16-byte chunk writes [4..19] from [0..15],
+    // then 4-byte tail reads [16..19] (now holding old [12..15]) -> [20..23].
+    std::uint8_t ov[24]{};
+    for (std::uint8_t i = 0; i < 24u; ++i) {
+        ov[i] = static_cast<std::uint8_t>(i + 1u);
+    }
+    (void)copy_record20_range(ov, ov + 20, ov + 4);
+    for (std::size_t i = 0; i < 16u; ++i) {
+        assert(ov[4u + i] == static_cast<std::uint8_t>(i + 1u));
+    }
+    for (std::size_t i = 0; i < 4u; ++i) {
+        assert(ov[20u + i] == static_cast<std::uint8_t>(13u + i));
+    }
+
+    // 2. Full integrated pipeline: append_record20 -> ensure_record20_spare ->
+    //    reallocate_record20_vector -> copy_record20_range, including internal rebasing.
+    struct Rec20Env {
+        int bad_alloc_calls = 0;
+        int length_error_calls = 0;
+        std::vector<std::uint32_t> alloc_bytes;
+        std::vector<void*> dealloc_ptrs;
+        std::vector<std::uint32_t> override_caps;
+    } env{};
+
+    Record20VectorHooks hooks{};
+    hooks.allocate = [](std::uint32_t bytes, void* user_data) -> void* {
+        static_cast<Rec20Env*>(user_data)->alloc_bytes.push_back(bytes);
+        return new std::uint8_t[bytes];
+    };
+    hooks.deallocate = [](void* ptr, void* user_data) {
+        static_cast<Rec20Env*>(user_data)->dealloc_ptrs.push_back(ptr);
+        delete[] static_cast<std::uint8_t*>(ptr);
+    };
+    hooks.bad_alloc = [](void* user_data) {
+        ++static_cast<Rec20Env*>(user_data)->bad_alloc_calls;
+    };
+    hooks.length_error = [](const char* msg, void* user_data) {
+        assert(std::strcmp(msg, kVectorTooLongMessage) == 0);
+        ++static_cast<Rec20Env*>(user_data)->length_error_calls;
+    };
+    hooks.user_data = &env;
+
+    Record20Vector vec{};
+    // Append external record 0 (cap 0 -> 1).
+    append_record20(vec, &s[0], hooks);
+    assert(vec.end - vec.begin == 20 && vec.capacity_end - vec.begin == 20);
+    assert(std::memcmp(vec.begin, &s[0], 20) == 0);
+
+    // Append external record 1 (cap 1 -> 2).
+    append_record20(vec, &s[1], hooks);
+    assert(vec.end - vec.begin == 40 && vec.capacity_end - vec.begin == 40);
+    assert(std::memcmp(vec.begin, &s[0], 20) == 0);
+    assert(std::memcmp(vec.begin + 20, &s[1], 20) == 0);
+
+    // Internal self-append of element 1 while full (cap 2 -> 3): must rebase across realloc!
+    const void* const internal_src = vec.begin + 20;
+    append_record20(vec, internal_src, hooks);
+    assert(vec.end - vec.begin == 60 && vec.capacity_end - vec.begin == 60);
+    assert(std::memcmp(vec.begin, &s[0], 20) == 0);
+    assert(std::memcmp(vec.begin + 20, &s[1], 20) == 0);
+    assert(std::memcmp(vec.begin + 40, &s[1], 20) == 0);
+
+    // Append with spare available does not grow (cap=3 -> 4 first, then append 4th).
+    append_record20(vec, &s[0], hooks); // cap 3 -> 4 (3 + 1 = 4)
+    assert(vec.end - vec.begin == 80 && vec.capacity_end - vec.begin == 80);
+    // Clean up via zero-capacity reallocate on empty range.
+    vec.end = vec.begin;
+    reallocate_record20_vector(vec, 0u, hooks);
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+
+    // Max-capacity bad_alloc check.
+    reallocate_record20_vector(vec, kMaxRecord20Capacity + 1u, hooks);
+    assert(env.bad_alloc_calls == 1);
+
+    // ensure_record20_spare with reallocate_override: geometric growth cap=4 -> 6.
+    Record20VectorHooks override_hooks = hooks;
+    override_hooks.reallocate_override = [](Record20Vector&,
+                                            std::uint32_t cap,
+                                            void* user_data) {
+        static_cast<Rec20Env*>(user_data)->override_caps.push_back(cap);
+    };
+    std::uint8_t fake_buf[80]{};
+    Record20Vector full4{fake_buf, fake_buf + 80, fake_buf + 80};
+    ensure_record20_spare(full4, nullptr, override_hooks);
+    assert((env.override_caps == std::vector<std::uint32_t>{6u}));
+
+    // append_record20 with null end (when ensure_spare_override leaves end null) advances to 20.
+    Record20Vector null_vec{};
+    Record20VectorHooks noop_hooks{};
+    noop_hooks.ensure_spare_override = [](Record20Vector&, const void*, void*) {};
+    append_record20(null_vec, &s[0], noop_hooks);
+    assert(reinterpret_cast<std::uintptr_t>(null_vec.end) == kRecord20Bytes);
+}
+
+void test_owner_slot214_assign() {
+    struct TestVBObject {
+        VirtualBaseRefObject front{};
+        VirtualRefBase base{};
+    };
+
+    const std::ptrdiff_t vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(TestVBObject, base) -
+                                    offsetof(TestVBObject, front.vbtable)),
+    };
+
+    TestVBObject obj_a{};
+    obj_a.front.vbtable = vbtable;
+    obj_a.base.ref_count = 1u;
+
+    TestVBObject obj_b{};
+    obj_b.front.vbtable = vbtable;
+    obj_b.base.ref_count = 3u;
+
+    TestVBObject obj_wrap{};
+    obj_wrap.front.vbtable = vbtable;
+    obj_wrap.base.ref_count = 0u;
+
+    OwnerSlot214 owner{};
+    struct AssignEnv {
+        OwnerSlot214* owner = nullptr;
+        VirtualBaseRefObject* expected_old_during_destroy = nullptr;
+        std::vector<std::pair<VirtualRefBase*, std::uint32_t>> destroyed;
+    } env{};
+    env.owner = &owner;
+
+    VirtualBaseRefHooks hooks{
+        nullptr,
+        [](VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+            auto* e = static_cast<AssignEnv*>(user_data);
+            // Callback must observe old slot_214 before incoming is stored!
+            assert(e->owner->slot_214 == e->expected_old_during_destroy);
+            e->destroyed.emplace_back(base, flags);
+        },
+        &env,
+    };
+
+    // 1. Null -> obj_a retains obj_a.
+    assign_owner_slot214(owner, &obj_a.front, hooks);
+    assert(owner.slot_214 == &obj_a.front && obj_a.base.ref_count == 2u);
+    assert(env.destroyed.empty());
+
+    // 2. Identity no-op does not touch ref counts.
+    assign_owner_slot214(owner, &obj_a.front, hooks);
+    assert(obj_a.base.ref_count == 2u);
+
+    // 3. Decrement to 1 then replace obj_a -> obj_b triggers destroy(obj_a.base, 1) before store.
+    obj_a.base.ref_count = 1u;
+    env.expected_old_during_destroy = &obj_a.front;
+    assign_owner_slot214(owner, &obj_b.front, hooks);
+    assert(owner.slot_214 == &obj_b.front);
+    assert(obj_a.base.ref_count == 0u && obj_b.base.ref_count == 4u);
+    assert(env.destroyed.size() == 1 && env.destroyed[0].first == &obj_a.base &&
+           env.destroyed[0].second == 1u);
+
+    // 4. Replace obj_b -> nullptr decrements obj_b without destroying.
+    assign_owner_slot214(owner, nullptr, hooks);
+    assert(owner.slot_214 == nullptr && obj_b.base.ref_count == 3u);
+    assert(env.destroyed.size() == 1);
+
+    // 5. Wraparound 0 -> 0xffffffff does not destroy.
+    owner.slot_214 = &obj_wrap.front;
+    assign_owner_slot214(owner, nullptr, hooks);
+    assert(owner.slot_214 == nullptr && obj_wrap.base.ref_count == 0xffffffffu);
+    assert(env.destroyed.size() == 1);
+}
+
+void test_node_chain_and_reference_slot_ops() {
+    // 1. find_terminal_slot_vector (0x457f70).
+    SlotChainNode n0{}, n1{}, n2{};
+    assert(find_terminal_slot_vector(n0) == &n0.slots);
+    n0.next = &n1;
+    n1.next = &n2;
+    assert(find_terminal_slot_vector(n0) == &n2.slots);
+
+    struct TestSlotObj {
+        SlotRefObject slot{};
+        VirtualRefBase base{};
+    };
+    const std::ptrdiff_t vbtable[2] = {
+        0,
+        static_cast<std::ptrdiff_t>(offsetof(TestSlotObj, base) - offsetof(TestSlotObj, slot)),
+    };
+
+    TestSlotObj o0{}, o1{}, o2{}, o3{};
+    o0.slot.vbtable = vbtable;
+    o1.slot.vbtable = vbtable;
+    o2.slot.vbtable = vbtable;
+    o3.slot.vbtable = vbtable;
+    o0.base.ref_count = 1u;
+    o1.base.ref_count = 2u;
+    o2.base.ref_count = 0u; // will wrap to 0xffffffff
+    o3.base.ref_count = 5u;
+
+    // 2. remove_reference_slot_tail (0x4580a0): forward release, 30-bit mask,
+    //    captured new_end even if callback mutates vec.end, removed slots preserved.
+    SlotRefObject* backing[4] = {&o0.slot, nullptr, &o1.slot, &o2.slot};
+    SlotRefVector vec{backing, backing + 4, backing + 4};
+    struct TailEnv {
+        SlotRefVector* vec = nullptr;
+        std::vector<VirtualRefBase*> destroyed;
+    } tail_env{&vec, {}};
+    SlotRefHooks tail_hooks{
+        nullptr,
+        [](VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+            assert(flags == 1u);
+            auto* e = static_cast<TailEnv*>(user_data);
+            e->destroyed.push_back(base);
+            e->vec->end = nullptr; // must be overwritten by captured new_end
+        },
+        &tail_env,
+    };
+
+    // Remove 3 slots using top-2-bits set (0x80000003u -> slot_distance = 3).
+    o1.base.ref_count = 1u;
+    remove_reference_slot_tail(vec, 0x80000003u, tail_hooks);
+    assert(vec.end == backing + 1);
+    assert(o0.base.ref_count == 1u); // untouched
+    assert(o1.base.ref_count == 0u);
+    assert(o2.base.ref_count == 0xffffffffu); // wrapped, no destroy
+    assert(tail_env.destroyed.size() == 1 && tail_env.destroyed[0] == &o1.base);
+    assert(backing[2] == &o1.slot && backing[3] == &o2.slot); // not cleared
+
+    // 3. assign_reference_slot_range (0x43efd0): skip equal, reload *first after destroy.
+    o0.base.ref_count = 1u;
+    o1.base.ref_count = 2u;
+    o2.base.ref_count = 3u;
+    o3.base.ref_count = 4u;
+    SlotRefObject* src_slots[3] = {&o1.slot, &o2.slot, nullptr};
+    SlotRefObject* dst_slots[3] = {&o0.slot, &o2.slot, &o1.slot};
+
+    struct RangeEnv {
+        SlotRefObject** src_to_mutate = nullptr;
+        SlotRefObject* replacement = nullptr;
+        std::vector<VirtualRefBase*> destroyed;
+    } range_env{&src_slots[0], &o3.slot, {}};
+    SlotRefHooks range_hooks{
+        nullptr,
+        [](VirtualRefBase* base, std::uint32_t flags, void* user_data) {
+            assert(flags == 1u);
+            auto* e = static_cast<RangeEnv*>(user_data);
+            e->destroyed.push_back(base);
+            // Mutate *first during release of old *output[0]: must be reloaded!
+            *e->src_to_mutate = e->replacement;
+        },
+        &range_env,
+    };
+
+    assert(assign_reference_slot_range(src_slots, src_slots, dst_slots, range_hooks) == dst_slots);
+    SlotRefObject** const end_out =
+        assign_reference_slot_range(src_slots, src_slots + 3, dst_slots, range_hooks);
+    assert(end_out == dst_slots + 3);
+    assert(range_env.destroyed.size() == 1 && range_env.destroyed[0] == &o0.base);
+    assert(dst_slots[0] == &o3.slot && o3.base.ref_count == 5u);
+    assert(dst_slots[1] == &o2.slot && o2.base.ref_count == 3u); // equal -> skipped
+    assert(dst_slots[2] == nullptr && o1.base.ref_count == 1u);
+
+    // 4. copy_retain_pointer_slot_range (0x44be60).
+    RefCountedResource r0{0x10u, 1u};
+    RefCountedResource r1{0x20u, 0xffffffffu};
+    RefCountedResource old_dst{0x30u, 7u};
+    RefCountedResource* psrc[3] = {&r0, nullptr, &r1};
+    RefCountedResource* pdst[3] = {&old_dst, &old_dst, &old_dst};
+
+    copy_retain_pointer_slot_range(psrc, psrc, pdst);
+    assert(pdst[0] == &old_dst && r0.ref_count == 1u);
+
+    copy_retain_pointer_slot_range(psrc, psrc + 3, pdst);
+    assert(pdst[0] == &r0 && r0.ref_count == 2u);
+    assert(pdst[1] == nullptr);
+    assert(pdst[2] == &r1 && r1.ref_count == 0u); // wrapped
+    assert(old_dst.ref_count == 7u);              // never released
+
+    // Single-element null destination skips read and retain.
+    copy_retain_pointer_slot_range(psrc, psrc + 1, nullptr);
+    assert(r0.ref_count == 2u);
+}
+
 } // namespace
 
 int main() {
@@ -1459,6 +1964,11 @@ int main() {
     test_find_and_lookup_resource_name();
     test_assign_resource_index();
     test_normalize_resource_name();
+    test_cleanup_request_resources();
+    test_request_record40_copy_and_vector();
+    test_record20_cluster();
+    test_owner_slot214_assign();
+    test_node_chain_and_reference_slot_ops();
     std::printf("PASS: test-resource\n");
     return 0;
 }

@@ -3,7 +3,9 @@
 // destruction, pool/reference vector lifecycle, reference acquisition/release,
 // slot removal, worker global record construction, resource manager/pool
 // insertion & name lookup/normalization, resource base construction, flag
-// bitmap updates, indexed acquisition, and 24-byte record construction.
+// bitmap updates, indexed acquisition, 24-byte record construction, request
+// cleanup & 40-byte request-resource vectors, 20-byte record vectors, and
+// reference/pointer-slot range & owner-slot helpers.
 //
 // Tier-3 classification: high_level_unmatched (0 matching-byte credit).
 #include "../common/types.hpp"
@@ -19,6 +21,10 @@ inline constexpr std::uint32_t kSecondaryBaseVtable = 0x00ba20bcu;
 inline constexpr std::uint32_t kResourceBaseVirtualVtable = 0x009fa570u;
 inline constexpr std::uint32_t kMaxPoolRecords = 0x1fffffffu;
 inline constexpr std::uint32_t kMaxSlotRefs = 0x3fffffffu;
+inline constexpr std::uint32_t kRequestRecord40Bytes = 40u;
+inline constexpr std::uint32_t kMaxRequestRecord40Capacity = 0x06666666u;
+inline constexpr std::uint32_t kRecord20Bytes = 20u;
+inline constexpr std::uint32_t kMaxRecord20Capacity = 0x0cccccccu;
 inline constexpr const char* kVectorTooLongMessage = "vector<T> too long";
 inline constexpr std::uint32_t kWorkerGlobalRecordFormatVa = 0x00999914u;
 inline constexpr std::uint32_t kWorkerGlobalRecordArgVa = 0x00999fb4u;
@@ -557,5 +563,171 @@ std::int32_t find_animation_resource_name(const char* name,
 /// (original VA 0x419ec0).
 std::int32_t lookup_resource_name(const char* name,
                                   const ResourceNameFindHooks& hooks);
+
+struct RequestOwner {
+    std::uint8_t unknown_000[0x43c]{}; // +0x000..+0x43b (32-bit original prefix)
+    void* resource_43c = nullptr;      // +0x43c in 32-bit layout
+    void* resource_440 = nullptr;      // +0x440 in 32-bit layout
+    void* resource_444 = nullptr;      // +0x444 in 32-bit layout
+    void* resource_448 = nullptr;      // +0x448 in 32-bit layout
+};
+
+using ReleaseRequestResourceFn = std::uint32_t (*)(void* resource, void* user_data);
+
+struct RequestCleanupHooks {
+    ReleaseRequestResourceFn release = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Releases optional request resource interfaces in exact order
+/// (+0x440, +0x43c, +0x448, +0x444), preserving fetch-next-before-clear-previous
+/// timing and returning true (original VA 0x4a1bc0, RVA 0xa1bc0).
+bool cleanup_request_resources(RequestOwner& owner, const RequestCleanupHooks& hooks);
+
+struct RequestRecord40 {
+    std::uint32_t words[10]{};
+};
+static_assert(sizeof(RequestRecord40) == 40, "RequestRecord40 size mismatch");
+
+/// Forward copies 40-byte request-resource records in ordered 16/16/8-byte
+/// chunks with per-iteration null destination guards, returning the advanced
+/// destination pointer (original VA 0x52c9b0).
+RequestRecord40* copy_request_record40_range(const RequestRecord40* first,
+                                             const RequestRecord40* last,
+                                             RequestRecord40* destination);
+
+using AllocateBlock32Fn = std::uint32_t (*)(std::uint32_t byte_count, void* user_data);
+using DeallocateBlock32Fn = void (*)(std::uint32_t address, void* user_data);
+using BadAllocFn = void (*)(void* user_data);
+using MoveRange32Fn = std::uint32_t (*)(std::uint32_t first,
+                                        std::uint32_t last,
+                                        std::uint32_t destination,
+                                        void* user_data);
+
+struct RequestResourceVectorHooks {
+    AllocateBlock32Fn allocate = nullptr;
+    DeallocateBlock32Fn deallocate = nullptr;
+    BadAllocFn bad_alloc = nullptr;
+    LengthErrorFn length_error = nullptr;
+    MoveRange32Fn move_range = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Reallocates a 32-bit 40-byte request-resource vector header to capacity
+/// elements, preserving zero-capacity null behavior, max-capacity bad_alloc,
+/// unconditional move_range call, post-move reload, and begin/capacity_end/end
+/// store ordering (original VA 0x52c880).
+void reallocate_request_resource_vector(VectorHeader32& header,
+                                        std::uint32_t capacity,
+                                        const RequestResourceVectorHooks& hooks);
+
+/// Ensures at least one spare 40-byte slot in a 32-bit request-resource vector
+/// header using 1.5x geometric growth and signed divide-by-40 wrapping math
+/// (original VA 0x52c910).
+void ensure_request_resource_vector_spare(VectorHeader32& header,
+                                          std::uint32_t unused_end_argument,
+                                          const RequestResourceVectorHooks& hooks);
+
+struct Record20 {
+    std::uint8_t bytes[20]{};
+};
+static_assert(sizeof(Record20) == 20, "Record20 size mismatch");
+
+struct Record20Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+using AllocateBytesFn = void* (*)(std::uint32_t byte_count, void* user_data);
+using ReallocateRecord20Fn = void (*)(Record20Vector& vec,
+                                      std::uint32_t capacity,
+                                      void* user_data);
+using EnsureRecord20SpareFn = void (*)(Record20Vector& vec,
+                                       const void* position,
+                                       void* user_data);
+
+struct Record20VectorHooks {
+    AllocateBytesFn allocate = nullptr;
+    DeleteStorageFn deallocate = nullptr;
+    BadAllocFn bad_alloc = nullptr;
+    LengthErrorFn length_error = nullptr;
+    ReallocateRecord20Fn reallocate_override = nullptr;
+    EnsureRecord20SpareFn ensure_spare_override = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Forward copies opaque 20-byte records in ordered 16/4-byte chunks with
+/// per-iteration null destination guards, returning the advanced destination
+/// (original VA 0x4b3e80).
+void* copy_record20_range(const void* begin, const void* end, void* destination);
+
+/// Reallocates a 20-byte record vector to capacity slots, copying via
+/// copy_record20_range (0x4b3e80) and computing live count with signed 32-bit
+/// divide-by-20 arithmetic (original VA 0x52c750).
+void reallocate_record20_vector(Record20Vector& vec,
+                                std::uint32_t capacity,
+                                const Record20VectorHooks& hooks);
+
+/// Ensures at least one spare 20-byte record slot using signed divide-by-20
+/// distance and 1.5x geometric growth, invoking reallocate_record20_vector
+/// unless hooks.reallocate_override is set (original VA 0x52c7e0).
+void ensure_record20_spare(Record20Vector& vec,
+                           const void* unused_position,
+                           const Record20VectorHooks& hooks);
+
+/// Appends one 20-byte record to vec with internal-source rebasing across
+/// growth, ordered 16/4-byte copying, and unconditional end advance
+/// (original VA 0x52c610).
+void append_record20(Record20Vector& vec,
+                     const void* source,
+                     const Record20VectorHooks& hooks);
+
+struct OwnerSlot214 {
+    std::uint8_t unknown_000[0x214]{}; // +0x000..+0x213 (32-bit original prefix)
+    VirtualBaseRefObject* slot_214 = nullptr; // +0x214 in 32-bit layout
+};
+
+/// Assigns incoming into owner.slot_214 (+0x214) with identity no-op,
+/// release-before-store ordering (vbtable[1] adjustment from &vbtable),
+/// virtual deleting-destructor flag 1 on zero, and post-store retain
+/// (original VA 0x490eb0).
+void assign_owner_slot214(OwnerSlot214& owner,
+                          VirtualBaseRefObject* incoming,
+                          const VirtualBaseRefHooks& hooks = {});
+
+struct SlotChainNode {
+    std::uint8_t unknown_000[0x1b0]{}; // +0x000..+0x1af
+    SlotRefVector slots{};             // +0x1b0
+    SlotChainNode* next = nullptr;     // +0x1c0 in 32-bit layout
+};
+static_assert(offsetof(SlotChainNode, slots) == 0x1b0,
+              "SlotChainNode slots offset mismatch");
+
+/// Follows node.next links until null and returns the terminal node's
+/// SlotRefVector address at +0x1b0 without mutating memory (original VA 0x457f70).
+SlotRefVector* find_terminal_slot_vector(SlotChainNode& head);
+
+/// Releases the trailing count slots of vec (masking count to 30 bits to match
+/// original 32-bit shift-by-2 scaling) and commits the captured new_end without
+/// clearing or freeing removed slots (original VA 0x4580a0).
+void remove_reference_slot_tail(SlotRefVector& vec,
+                                std::uint32_t count,
+                                const SlotRefHooks& hooks = {});
+
+/// Forward assigns [first, last) onto output, skipping equal slots, releasing
+/// old non-null targets before reloading *first, storing, and retaining
+/// non-null incoming objects (original VA 0x43efd0).
+SlotRefObject** assign_reference_slot_range(SlotRefObject* const* first,
+                                            SlotRefObject* const* last,
+                                            SlotRefObject** output,
+                                            const SlotRefHooks& hooks = {});
+
+/// Forward copies [begin, end) into uninitialized destination slots with
+/// per-iteration null destination guard and wrapping ref_count increment on
+/// non-null pointees (original VA 0x44be60).
+void copy_retain_pointer_slot_range(RefCountedResource* const* begin,
+                                    RefCountedResource* const* end,
+                                    RefCountedResource** destination);
 
 } // namespace rr::recovered::resource

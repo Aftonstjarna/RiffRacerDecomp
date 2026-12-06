@@ -23,6 +23,37 @@ std::uint32_t ptr_byte_diff32(const void* end_ptr, const void* begin_ptr) {
         reinterpret_cast<std::uintptr_t>(begin_ptr));
 }
 
+std::int32_t signed_div32(std::uint32_t difference, std::uint32_t divisor) {
+    if (difference <= 0x7fffffffu) {
+        return static_cast<std::int32_t>(difference / divisor);
+    }
+    return -static_cast<std::int32_t>((0u - difference) / divisor);
+}
+
+void copy_group_ordered(const std::uint8_t* source,
+                        std::uint8_t* destination,
+                        std::size_t count) {
+    volatile std::uint8_t staged[16];
+    for (std::size_t i = 0; i != count; ++i) {
+        staged[i] = source[i];
+    }
+    for (std::size_t i = 0; i != count; ++i) {
+        destination[i] = staged[i];
+    }
+}
+
+VirtualRefBase* resolve_virtual_base(VirtualBaseRefObject* obj,
+                                     const VirtualBaseRefHooks& hooks) {
+    if (hooks.resolve_base != nullptr) {
+        return hooks.resolve_base(obj, hooks.user_data);
+    }
+    if (obj->vbtable == nullptr) {
+        return nullptr;
+    }
+    auto* const addr = reinterpret_cast<std::uint8_t*>(&obj->vbtable) + obj->vbtable[1];
+    return reinterpret_cast<VirtualRefBase*>(addr);
+}
+
 std::int32_t record_vector_count(const PoolRecordVector& vec) {
     return static_cast<std::int32_t>(
         arithmetic_shift_right_3(ptr_byte_diff32(vec.end, vec.begin)));
@@ -237,17 +268,6 @@ std::uint32_t slot_vector_size(const SlotRefVector& vec) {
     return static_cast<std::uint32_t>(vec.end - vec.begin);
 }
 
-void remove_tail_slots(SlotRefVector& vec,
-                       std::uint32_t count,
-                       const SlotRefVectorHooks& hooks) {
-    SlotRefObject** const old_end = vec.end;
-    SlotRefObject** const new_end = old_end - count;
-    for (SlotRefObject** slot = new_end; slot != old_end; ++slot) {
-        release_slot_ref(*slot, hooks);
-    }
-    vec.end = new_end;
-}
-
 void ensure_spare_slots(SlotRefVector& vec,
                         std::uint32_t count,
                         const SlotRefVectorHooks& hooks) {
@@ -415,13 +435,7 @@ void release_virtual_base_reference_slot(VirtualBaseRefObject* const* slot,
         return;
     }
     VirtualBaseRefObject* const obj = *slot;
-    VirtualRefBase* base = nullptr;
-    if (hooks.resolve_base != nullptr) {
-        base = hooks.resolve_base(obj, hooks.user_data);
-    } else if (obj->vbtable != nullptr) {
-        auto* const addr = reinterpret_cast<std::uint8_t*>(&obj->vbtable) + obj->vbtable[1];
-        base = reinterpret_cast<VirtualRefBase*>(addr);
-    }
+    VirtualRefBase* const base = resolve_virtual_base(obj, hooks);
     if (base == nullptr) {
         return;
     }
@@ -436,7 +450,10 @@ void resize_reference_vector(SlotRefVector& vec,
                              const SlotRefVectorHooks& hooks) {
     const std::uint32_t current_size = slot_vector_size(vec);
     if (current_size > new_size) {
-        remove_tail_slots(vec, current_size - new_size, hooks);
+        remove_reference_slot_tail(
+            vec,
+            current_size - new_size,
+            SlotRefHooks{hooks.resolve_base, hooks.destroy_base, hooks.user_data});
         return;
     }
     if (current_size == new_size) {
@@ -879,6 +896,329 @@ std::int32_t find_animation_resource_name(const char* name,
 std::int32_t lookup_resource_name(const char* name,
                                   const ResourceNameFindHooks& hooks) {
     return find_resource_name_impl(name, hooks, true);
+}
+
+bool cleanup_request_resources(RequestOwner& owner, const RequestCleanupHooks& hooks) {
+    void* current = owner.resource_440;
+    if (current != nullptr && hooks.release != nullptr) {
+        (void)hooks.release(current, hooks.user_data);
+    }
+
+    // Fetch next field before clearing previous: callbacks may mutate any field.
+    current = owner.resource_43c;
+    owner.resource_440 = nullptr;
+    if (current != nullptr && hooks.release != nullptr) {
+        (void)hooks.release(current, hooks.user_data);
+    }
+
+    current = owner.resource_448;
+    owner.resource_43c = nullptr;
+    if (current != nullptr && hooks.release != nullptr) {
+        (void)hooks.release(current, hooks.user_data);
+    }
+
+    current = owner.resource_444;
+    owner.resource_448 = nullptr;
+    if (current != nullptr && hooks.release != nullptr) {
+        (void)hooks.release(current, hooks.user_data);
+    }
+
+    owner.resource_444 = nullptr;
+    return true;
+}
+
+RequestRecord40* copy_request_record40_range(const RequestRecord40* first,
+                                             const RequestRecord40* last,
+                                             RequestRecord40* destination) {
+    std::uintptr_t source = reinterpret_cast<std::uintptr_t>(first);
+    const std::uintptr_t finish = reinterpret_cast<std::uintptr_t>(last);
+    std::uintptr_t target = reinterpret_cast<std::uintptr_t>(destination);
+
+    while (source != finish) {
+        if (target != 0u) {
+            const auto* const from = reinterpret_cast<const std::uint8_t*>(source);
+            auto* const to = reinterpret_cast<std::uint8_t*>(target);
+            copy_group_ordered(from, to, 16u);
+            copy_group_ordered(from + 16u, to + 16u, 16u);
+            copy_group_ordered(from + 32u, to + 32u, 8u);
+        }
+        source += kRequestRecord40Bytes;
+        target += kRequestRecord40Bytes;
+    }
+    return reinterpret_cast<RequestRecord40*>(target);
+}
+
+void reallocate_request_resource_vector(VectorHeader32& header,
+                                        std::uint32_t capacity,
+                                        const RequestResourceVectorHooks& hooks) {
+    std::uint32_t new_begin = 0u;
+    if (capacity != 0u) {
+        if (capacity > kMaxRequestRecord40Capacity) {
+            if (hooks.bad_alloc != nullptr) {
+                hooks.bad_alloc(hooks.user_data);
+            }
+        } else {
+            if (hooks.allocate != nullptr) {
+                new_begin = hooks.allocate(capacity * kRequestRecord40Bytes, hooks.user_data);
+            }
+            if (new_begin == 0u && hooks.bad_alloc != nullptr) {
+                hooks.bad_alloc(hooks.user_data);
+            }
+        }
+    }
+
+    if (hooks.move_range != nullptr) {
+        (void)hooks.move_range(header.begin, header.end, new_begin, hooks.user_data);
+    }
+
+    // Reload header fields after move_range, matching original VA 0x52c880.
+    const std::uint32_t old_begin = header.begin;
+    const std::uint32_t old_size =
+        static_cast<std::uint32_t>(signed_div32(header.end - header.begin, kRequestRecord40Bytes));
+
+    if (old_begin != 0u && hooks.deallocate != nullptr) {
+        hooks.deallocate(old_begin, hooks.user_data);
+    }
+
+    header.begin = new_begin;
+    header.capacity_end = new_begin + capacity * kRequestRecord40Bytes;
+    header.end = new_begin + old_size * kRequestRecord40Bytes;
+}
+
+void ensure_request_resource_vector_spare(VectorHeader32& header,
+                                          std::uint32_t unused_end_argument,
+                                          const RequestResourceVectorHooks& hooks) {
+    (void)unused_end_argument;
+
+    const std::int32_t spare =
+        signed_div32(header.capacity_end - header.end, kRequestRecord40Bytes);
+    if (static_cast<std::uint32_t>(spare) >= 1u) {
+        return;
+    }
+
+    const std::uint32_t size =
+        static_cast<std::uint32_t>(signed_div32(header.end - header.begin, kRequestRecord40Bytes));
+    if (kMaxRequestRecord40Capacity - size < 1u && hooks.length_error != nullptr) {
+        hooks.length_error(kVectorTooLongMessage, hooks.user_data);
+    }
+
+    const std::uint32_t required = size + 1u;
+    const std::uint32_t capacity = static_cast<std::uint32_t>(
+        signed_div32(header.capacity_end - header.begin, kRequestRecord40Bytes));
+    const std::uint32_t half = capacity >> 1u;
+
+    std::uint32_t grown =
+        (kMaxRequestRecord40Capacity - half < capacity) ? 0u : (capacity + half);
+    if (grown < required) {
+        grown = required;
+    }
+
+    reallocate_request_resource_vector(header, grown, hooks);
+}
+
+void* copy_record20_range(const void* begin, const void* end, void* destination) {
+    std::uintptr_t source = reinterpret_cast<std::uintptr_t>(begin);
+    const std::uintptr_t limit = reinterpret_cast<std::uintptr_t>(end);
+    std::uintptr_t target = reinterpret_cast<std::uintptr_t>(destination);
+
+    while (source != limit) {
+        if (target != 0u) {
+            const auto* const from = reinterpret_cast<const std::uint8_t*>(source);
+            auto* const to = reinterpret_cast<std::uint8_t*>(target);
+            copy_group_ordered(from, to, 16u);
+            copy_group_ordered(from + 16u, to + 16u, 4u);
+        }
+        source += kRecord20Bytes;
+        target += kRecord20Bytes;
+    }
+    return reinterpret_cast<void*>(target);
+}
+
+void reallocate_record20_vector(Record20Vector& vec,
+                                std::uint32_t capacity,
+                                const Record20VectorHooks& hooks) {
+    std::uint8_t* replacement = nullptr;
+    if (capacity != 0u) {
+        if (capacity <= kMaxRecord20Capacity && hooks.allocate != nullptr) {
+            replacement = static_cast<std::uint8_t*>(
+                hooks.allocate(capacity * kRecord20Bytes, hooks.user_data));
+        }
+        if (replacement == nullptr && hooks.bad_alloc != nullptr) {
+            hooks.bad_alloc(hooks.user_data);
+        }
+    }
+
+    (void)copy_record20_range(vec.begin, vec.end, replacement);
+
+    const std::int32_t count =
+        signed_div32(ptr_byte_diff32(vec.end, vec.begin), kRecord20Bytes);
+    if (vec.begin != nullptr && hooks.deallocate != nullptr) {
+        hooks.deallocate(vec.begin, hooks.user_data);
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(replacement);
+    vec.begin = replacement;
+    vec.capacity_end = reinterpret_cast<std::uint8_t*>(
+        base + static_cast<std::uintptr_t>(capacity * kRecord20Bytes));
+    const std::intptr_t used_bytes =
+        static_cast<std::intptr_t>(count) * static_cast<std::intptr_t>(kRecord20Bytes);
+    vec.end = reinterpret_cast<std::uint8_t*>(base + static_cast<std::uintptr_t>(used_bytes));
+}
+
+void ensure_record20_spare(Record20Vector& vec,
+                           const void* unused_position,
+                           const Record20VectorHooks& hooks) {
+    (void)unused_position;
+
+    const std::int32_t spare =
+        signed_div32(ptr_byte_diff32(vec.capacity_end, vec.end), kRecord20Bytes);
+    if (static_cast<std::uint32_t>(spare) >= 1u) {
+        return;
+    }
+
+    const std::uint32_t size =
+        static_cast<std::uint32_t>(signed_div32(ptr_byte_diff32(vec.end, vec.begin), kRecord20Bytes));
+    if (kMaxRecord20Capacity - size < 1u && hooks.length_error != nullptr) {
+        hooks.length_error(kVectorTooLongMessage, hooks.user_data);
+    }
+
+    const std::uint32_t capacity = static_cast<std::uint32_t>(
+        signed_div32(ptr_byte_diff32(vec.capacity_end, vec.begin), kRecord20Bytes));
+    const std::uint32_t required = size + 1u;
+    const std::uint32_t half = capacity >> 1u;
+    std::uint32_t grown = (kMaxRecord20Capacity - half < capacity) ? 0u : (capacity + half);
+    if (grown < required) {
+        grown = required;
+    }
+
+    if (hooks.reallocate_override != nullptr) {
+        hooks.reallocate_override(vec, grown, hooks.user_data);
+    } else {
+        reallocate_record20_vector(vec, grown, hooks);
+    }
+}
+
+void append_record20(Record20Vector& vec,
+                     const void* source,
+                     const Record20VectorHooks& hooks) {
+    const std::uintptr_t src_initial = reinterpret_cast<std::uintptr_t>(source);
+    const std::uintptr_t first = reinterpret_cast<std::uintptr_t>(vec.begin);
+    const std::uintptr_t last = reinterpret_cast<std::uintptr_t>(vec.end);
+    const bool internal = (src_initial >= first && src_initial < last);
+    std::int32_t index = 0;
+    if (internal) {
+        index = signed_div32(ptr_byte_diff32(source, vec.begin), kRecord20Bytes);
+    }
+
+    if (vec.end == vec.capacity_end) {
+        if (hooks.ensure_spare_override != nullptr) {
+            hooks.ensure_spare_override(vec, vec.end, hooks.user_data);
+        } else {
+            ensure_record20_spare(vec, vec.end, hooks);
+        }
+    }
+
+    std::uintptr_t src = src_initial;
+    if (internal) {
+        src = reinterpret_cast<std::uintptr_t>(vec.begin) +
+              static_cast<std::uintptr_t>(static_cast<std::uint32_t>(index) * kRecord20Bytes);
+    }
+
+    const std::uintptr_t dst = reinterpret_cast<std::uintptr_t>(vec.end);
+    if (dst != 0u) {
+        const auto* const from = reinterpret_cast<const std::uint8_t*>(src);
+        auto* const to = reinterpret_cast<std::uint8_t*>(dst);
+        copy_group_ordered(from, to, 16u);
+        copy_group_ordered(from + 16u, to + 16u, 4u);
+    }
+    vec.end = reinterpret_cast<std::uint8_t*>(dst + kRecord20Bytes);
+}
+
+void assign_owner_slot214(OwnerSlot214& owner,
+                          VirtualBaseRefObject* incoming,
+                          const VirtualBaseRefHooks& hooks) {
+    VirtualBaseRefObject* const previous = owner.slot_214;
+    if (previous == incoming) {
+        return;
+    }
+    if (previous != nullptr) {
+        VirtualRefBase* const base = resolve_virtual_base(previous, hooks);
+        if (base != nullptr) {
+            --base->ref_count;
+            if (base->ref_count == 0u && hooks.destroy != nullptr) {
+                hooks.destroy(base, 1u, hooks.user_data);
+            }
+        }
+    }
+    // Preserve original ordering: release callback observes old slot_214;
+    // incoming's vbtable is read only after storing incoming.
+    owner.slot_214 = incoming;
+    if (incoming != nullptr) {
+        VirtualRefBase* const base = resolve_virtual_base(incoming, hooks);
+        if (base != nullptr) {
+            ++base->ref_count;
+        }
+    }
+}
+
+SlotRefVector* find_terminal_slot_vector(SlotChainNode& head) {
+    SlotChainNode* terminal = &head;
+    while (terminal->next != nullptr) {
+        terminal = terminal->next;
+    }
+    return &terminal->slots;
+}
+
+void remove_reference_slot_tail(SlotRefVector& vec,
+                                std::uint32_t count,
+                                const SlotRefHooks& hooks) {
+    SlotRefObject** const old_end = vec.end;
+    const std::uint32_t slot_distance = (count << 2u) >> 2u;
+    SlotRefObject** const new_end = reinterpret_cast<SlotRefObject**>(
+        reinterpret_cast<std::uintptr_t>(old_end) -
+        static_cast<std::uintptr_t>(slot_distance) * sizeof(SlotRefObject*));
+    for (SlotRefObject** slot = new_end; slot != old_end; ++slot) {
+        release_slot_ref(*slot, hooks.resolve_base, hooks.destroy_base, hooks.user_data);
+    }
+    // Commit captured new_end even if a release callback mutated vec or slots.
+    vec.end = new_end;
+}
+
+SlotRefObject** assign_reference_slot_range(SlotRefObject* const* first,
+                                            SlotRefObject* const* last,
+                                            SlotRefObject** output,
+                                            const SlotRefHooks& hooks) {
+    for (; first != last; ++first, ++output) {
+        if (*output != *first) {
+            if (*output != nullptr) {
+                release_slot_ref(*output, hooks.resolve_base, hooks.destroy_base, hooks.user_data);
+            }
+            // Reload *first after release callback in case destruction mutated the source.
+            SlotRefObject* const incoming = *first;
+            *output = incoming;
+            if (incoming != nullptr) {
+                retain_slot_ref(incoming, hooks.resolve_base, hooks.user_data);
+            }
+        }
+    }
+    return output;
+}
+
+void copy_retain_pointer_slot_range(RefCountedResource* const* begin,
+                                    RefCountedResource* const* end,
+                                    RefCountedResource** destination) {
+    std::uintptr_t output = reinterpret_cast<std::uintptr_t>(destination);
+    while (begin != end) {
+        if (output != 0u) {
+            RefCountedResource* const object = *begin;
+            *reinterpret_cast<RefCountedResource**>(output) = object;
+            if (object != nullptr) {
+                ++object->ref_count;
+            }
+        }
+        ++begin;
+        output += sizeof(RefCountedResource*);
+    }
 }
 
 } // namespace rr::recovered::resource

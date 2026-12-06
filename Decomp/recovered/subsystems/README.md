@@ -40,10 +40,17 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `dispose`, `read`, `write`).
 4. **`resource/`** (`integrated`): `ResourceInstance` & `ResourceBase`
    lifecycle, `ResourceManager` insertion/name-pool/index/bitmap/record24
-   helpers (`source-429`..`source-2238`), `construct_worker_global_record`,
+   helpers (`source-42`..`source-2238`), `construct_worker_global_record`,
    `resize_reference_vector`, `remove_worker_slot`, `acquire_table_resource`,
    `release_resource_reference`, `release_virtual_base_reference_slot`,
-   `acquire_owner_handle5c`, and `acquire_owner_slot58`.
+   `acquire_owner_handle5c`, `acquire_owner_slot58`, `cleanup_request_resources`,
+   `copy_request_record40_range`, `reallocate_request_resource_vector`,
+   `ensure_request_resource_vector_spare` (completes `request-*`),
+   `copy_record20_range`, `reallocate_record20_vector`,
+   `ensure_record20_spare`, `append_record20` (completes `record20-*`),
+   `assign_owner_slot214`, `find_terminal_slot_vector`,
+   `remove_reference_slot_tail`, `assign_reference_slot_range` (completes
+   `reference-*`), and `copy_retain_pointer_slot_range`.
 5. **`decode_worker/`** (`integrated`): `DecodeWorkerThread`
    (`construct_decode_worker`, `cleanup_decode_worker`,
    `scalar_deleting_destructor`), unified `0x6FC8`-byte `AudioDecoder`
