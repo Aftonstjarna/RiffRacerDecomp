@@ -1,6 +1,7 @@
 #include "vehicle.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace rr::recovered::vehicle {
 
@@ -1014,6 +1015,280 @@ bool apply_yaw_result(RigidBodyState& body, const YawResult& yaw) {
         set_angular_velocity(body, yaw.angular_velocity);
     }
     return yaw.apply_torque || yaw.apply_angular_velocity;
+}
+
+namespace {
+
+inline void copy_u32_word(void* dst, const void* src) {
+    std::uint8_t word[4];
+    std::memcpy(word, src, 4u);
+    std::memcpy(dst, word, 4u);
+}
+
+inline void store_zero_word(void* dst) {
+    const std::uint32_t zero = 0u;
+    std::memcpy(dst, &zero, 4u);
+}
+
+} // namespace
+
+PaddedVec3* construct_vector3_from_refs(PaddedVec3* dst,
+                                        const float& a,
+                                        const float& b,
+                                        const float& c) {
+    // VA 0x426f00: sequential representation copies without prefetching b/c,
+    // so references aliasing earlier fields observe the preceding stores.
+    auto* out = reinterpret_cast<std::uint8_t*>(dst);
+    copy_u32_word(out + 0u, &a);
+    copy_u32_word(out + 4u, &b);
+    copy_u32_word(out + 8u, &c);
+    store_zero_word(out + 12u);
+    return dst;
+}
+
+Matrix48* construct_matrix48_from_refs(Matrix48* dst,
+                                       const float& a,
+                                       const float& b,
+                                       const float& c,
+                                       const float& d,
+                                       const float& e,
+                                       const float& f,
+                                       const float& g,
+                                       const float& h,
+                                       const float& i) {
+    // VA 0x426f30: sequential 32-bit raw copies with zero padding at offsets
+    // 12, 28, and 44 interleaved in exact original order.
+    auto* out = reinterpret_cast<std::uint8_t*>(dst);
+    copy_u32_word(out + 0u, &a);
+    copy_u32_word(out + 4u, &b);
+    copy_u32_word(out + 8u, &c);
+    store_zero_word(out + 12u);
+    copy_u32_word(out + 16u, &d);
+    copy_u32_word(out + 20u, &e);
+    copy_u32_word(out + 24u, &f);
+    store_zero_word(out + 28u);
+    copy_u32_word(out + 32u, &g);
+    copy_u32_word(out + 36u, &h);
+    copy_u32_word(out + 40u, &i);
+    store_zero_word(out + 44u);
+    return dst;
+}
+
+void* extract_matrix48_column_bytes(const void* matrix48, void* output16, std::uint32_t column) {
+    // VA 0x426fa0: zero output[3] first, copy word 0, then load words 1 and 2
+    // before storing them to preserve overlapping buffer behavior.
+    const auto* src = static_cast<const std::uint8_t*>(matrix48);
+    auto* out = static_cast<std::uint8_t*>(output16);
+    const std::size_t col_offset = static_cast<std::size_t>(column) * 4u;
+    store_zero_word(out + 12u);
+    copy_u32_word(out + 0u, src + col_offset);
+    std::uint8_t y_word[4];
+    std::uint8_t z_word[4];
+    std::memcpy(y_word, src + col_offset + 16u, 4u);
+    std::memcpy(z_word, src + col_offset + 32u, 4u);
+    std::memcpy(out + 4u, y_word, 4u);
+    std::memcpy(out + 8u, z_word, 4u);
+    return output16;
+}
+
+PaddedVec3* extract_matrix48_column(const Matrix48* matrix,
+                                    PaddedVec3* output,
+                                    std::uint32_t column) {
+    extract_matrix48_column_bytes(matrix, output, column);
+    return output;
+}
+
+void* copy_matrix64_bytes(void* dst64, const void* src64) {
+    // VA 0x426fd0: four sequential 16-byte snapshots interleaved with writes
+    // (preserving unaligned and overlapping MOVDQU semantics).
+    auto* out = static_cast<std::uint8_t*>(dst64);
+    const auto* in = static_cast<const std::uint8_t*>(src64);
+    for (std::size_t block = 0u; block < 64u; block += 16u) {
+        std::uint8_t snapshot[16];
+        std::memcpy(snapshot, in + block, 16u);
+        std::memcpy(out + block, snapshot, 16u);
+    }
+    return dst64;
+}
+
+Mat4* copy_matrix64(Mat4* dst, const void* src64) {
+    copy_matrix64_bytes(dst, src64);
+    return dst;
+}
+
+void* affine48_to_matrix64_bytes(void* dst64, const void* src48) {
+    // VA 0x4271a0: copy translation (+36..+47) + zero word to dst+48..+63 first,
+    // then snapshot the transposed 3x3 basis (+0..+35) with zero fourth column
+    // and write dst+0..+47.
+    auto* out = static_cast<std::uint8_t*>(dst64);
+    const auto* in = static_cast<const std::uint8_t*>(src48);
+
+    std::uint8_t translation[16]{};
+    std::memcpy(translation, in + 36u, 12u);
+    std::memcpy(out + 48u, translation, 16u);
+
+    std::uint8_t basis_rows[48]{};
+    for (std::size_t r = 0u; r < 3u; ++r) {
+        for (std::size_t c = 0u; c < 3u; ++c) {
+            std::memcpy(basis_rows + r * 16u + c * 4u, in + c * 12u + r * 4u, 4u);
+        }
+        store_zero_word(basis_rows + r * 16u + 12u);
+    }
+    std::memcpy(out, basis_rows, 48u);
+    return dst64;
+}
+
+Mat4* affine48_to_matrix64(Mat4* dst, const Matrix3x4& src) {
+    affine48_to_matrix64_bytes(dst, src.values);
+    return dst;
+}
+
+float vector3_dot_sse(const Vec3& lhs, const Vec3& rhs) {
+    // VA 0x4383e0: preserve scalar SSE operand order and association
+    // ((rhs.y * lhs.y) + (rhs.x * lhs.x)) + (rhs.z * lhs.z).
+    const float px = rhs.x * lhs.x;
+    const float py = rhs.y * lhs.y;
+    const float xy = py + px;
+    const float pz = rhs.z * lhs.z;
+    return xy + pz;
+}
+
+void initialize_matrix48_basis(Matrix48* matrix) {
+    // VA 0x438420: three padded unit-diagonal basis rows.
+    matrix->rows[0][0] = 1.0f;
+    matrix->rows[0][1] = 0.0f;
+    matrix->rows[0][2] = 0.0f;
+    matrix->rows[0][3] = 0.0f;
+    matrix->rows[1][0] = 0.0f;
+    matrix->rows[1][1] = 1.0f;
+    matrix->rows[1][2] = 0.0f;
+    matrix->rows[1][3] = 0.0f;
+    matrix->rows[2][0] = 0.0f;
+    matrix->rows[2][1] = 0.0f;
+    matrix->rows[2][2] = 1.0f;
+    matrix->rows[2][3] = 0.0f;
+}
+
+void initialize_matrix64_basis(Mat4* matrix) {
+    // VA 0x438480: three-axis basis (entries 0, 5, 10 = 1.0f; all others
+    // including entry 15 = +0.0f).
+    for (std::size_t i = 0u; i < 16u; ++i) {
+        matrix->m[i] = (i == 0u || i == 5u || i == 10u) ? 1.0f : 0.0f;
+    }
+}
+
+void release_physics_allocation(void* block, const PhysicsAllocationHooks& hooks) {
+    // VA 0x438540 (physics_allocation_release.S): null skips both counter and callback.
+    if (block == nullptr) {
+        return;
+    }
+    if (hooks.free_count != nullptr) {
+        *hooks.free_count = static_cast<std::uint32_t>(*hooks.free_count + 1u);
+    }
+    if (hooks.free_callback != nullptr) {
+        hooks.free_callback(block, hooks.user_data);
+    }
+}
+
+BodyConstructionRecord* initialize_body_construction_record(BodyConstructionRecord* record,
+                                                            float value,
+                                                            std::uint32_t owner_token,
+                                                            std::uint32_t descriptor_token,
+                                                            const void* vector_source) {
+    // VA 0x438560: write owner/descriptor/scalar first, snapshot 16 vector bytes
+    // afterward (preserving aliasing with record), set default fields while
+    // preserving untouched_75, then initialize the embedded 64-byte basis.
+    record->owner = owner_token;
+    record->descriptor = descriptor_token;
+    record->scalar = value;
+
+    std::uint8_t snapshot[16];
+    std::memcpy(snapshot, vector_source, 16u);
+
+    record->field_5c = 0.0f;
+    record->field_60 = 0.0f;
+    std::memcpy(record->vector, snapshot, 16u);
+    record->field_64 = 0.5f;
+    record->field_68 = 0.0f;
+    record->field_6c = 0.8f;
+    record->field_70 = 1.0f;
+    record->flag_74 = 0u;
+    record->field_78 = 0.005f;
+    record->field_7c = 0.01f;
+    record->field_80 = 0.01f;
+    record->field_84 = 0.01f;
+
+    initialize_matrix64_basis(&record->basis);
+    return record;
+}
+
+void accumulate_scaled_matrix_vector(RigidBodyState& body, const Vec3& vector) {
+    // VA 0x4385f0: load input vector and compute all three scaled row products
+    // before writing angular_velocity (safe if vector aliases body fields).
+    const float x = vector.x;
+    const float y = vector.y;
+    const float z = vector.z;
+
+    const Vec3& row0 = body.inverse_inertia_world[0];
+    const Vec3& row1 = body.inverse_inertia_world[1];
+    const Vec3& row2 = body.inverse_inertia_world[2];
+
+    const float ax = row0.x * x;
+    const float ay = row0.y * y;
+    const float az = row0.z * z;
+    const float bx = row1.x * x;
+    const float by = row1.y * y;
+    const float bz = row1.z * z;
+    const float cx = row2.x * x;
+    const float cy = row2.y * y;
+    const float cz = row2.z * z;
+
+    const float axy = ay + ax;
+    const float bxy = by + bx;
+    const float cxy = cy + cx;
+
+    const float a = axy + az;
+    const float b = bxy + bz;
+    const float c = cxy + cz;
+
+    const float da = body.angular_factor.x * a;
+    const float db = body.angular_factor.y * b;
+    const float dc = body.angular_factor.z * c;
+
+    body.angular_velocity.x = body.angular_velocity.x + da;
+    body.angular_velocity.y = body.angular_velocity.y + db;
+    body.angular_velocity.z = body.angular_velocity.z + dc;
+}
+
+void accumulate_body_vector_pair(RigidBodyState& body, const Vec3& vector, const Vec3& arm) {
+    // VA 0x4386f0: skip when inverse_mass == 0.0f (+0.0f or -0.0f); NaN proceeds.
+    const float f = body.inverse_mass;
+    if (f == 0.0f) {
+        return;
+    }
+
+    const float z = body.linear_factor.z * vector.z;
+    const float x = vector.x * body.linear_factor.x;
+    const float y = body.linear_factor.y * vector.y;
+    const float dx = f * x;
+    const float dz = f * z;
+    const float dy = f * y;
+
+    body.linear_velocity.x = body.linear_velocity.x + dx;
+    body.linear_velocity.y = body.linear_velocity.y + dy;
+    body.linear_velocity.z = body.linear_velocity.z + dz;
+
+    // Reload vector AFTER linear_velocity stores (vector/arm may alias body).
+    const float sy = body.linear_factor.y * vector.y;
+    const float sz = body.linear_factor.z * vector.z;
+    const float ay = arm.y;
+    const float az = arm.z;
+    const float sx = vector.x * body.linear_factor.x;
+    const float cx = ay * sz - az * sy;
+    const float cy = az * sx - arm.x * sz;
+    const float cz = arm.x * sy - ay * sx;
+
+    accumulate_scaled_matrix_vector(body, Vec3{cx, cy, cz});
 }
 
 } // namespace rr::recovered::vehicle

@@ -86,7 +86,16 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `elPhysBody` / `btRigidBody` velocity/force/torque/inertia accessors,
    `Spring`, pedals, pace, lane count, input state machine, drive, skid, yaw
    damping, suspension, combined tire forces, steered wheel frames, and
-   `apply_four_wheel_forces`.
+   `apply_four_wheel_forces`, plus consolidated rigid-body impulse,
+   construction, allocation-release, and basis/transform helpers
+   (`construct_vector3_from_refs`, `construct_matrix48_from_refs`,
+   `extract_matrix48_column`, `copy_matrix64`, `affine48_to_matrix64`,
+   `vector3_dot_sse`, `initialize_matrix48_basis`, `initialize_matrix64_basis`,
+   `release_physics_allocation`, `initialize_body_construction_record`,
+   `accumulate_scaled_matrix_vector`, and `accumulate_body_vector_pair`;
+   `Decomp/native/physics_allocation_release.S` and
+   `source-384`..`source-610`; completes `body-*`, `affine48-*`, `matrix-*`,
+   `matrix48-*`, `matrix64-*`, and `vector3-*`).
 8. **`ui/`** (`integrated`): consolidates 18 oracle-verified UI, sprite-record,
    and viewport routines (`anchor_coordinates`, `update_layout`,
    `set_sprite_frame`, `set_focus_id`, `item_set_scale`, `set_visual_colour`,

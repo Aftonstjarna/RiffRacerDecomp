@@ -979,6 +979,458 @@ void test_yaw_damping_and_body_integration() {
     assert(body.deactivation_timer == 0.0f);
 }
 
+std::uint32_t float_bits(float v) {
+    std::uint32_t bits = 0u;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return bits;
+}
+
+float bits_to_float(std::uint32_t bits) {
+    float v = 0.0f;
+    std::memcpy(&v, &bits, sizeof(v));
+    return v;
+}
+
+void test_vector3_and_matrix48_ref_constructors() {
+    // source-384: construct_vector3_from_refs (VA 0x426f00)
+    {
+        PaddedVec3 dst;
+        dst.x = 1.0f;
+        dst.y = 2.0f;
+        dst.z = 3.0f;
+        dst.pad = bits_to_float(0x80000000u); // -0.0f
+
+        const float snan = bits_to_float(0x7f800001u);
+        const float neg_zero = bits_to_float(0x80000000u);
+        const float val_c = -42.5f;
+        assert(construct_vector3_from_refs(&dst, snan, neg_zero, val_c) == &dst);
+        assert(float_bits(dst.x) == 0x7f800001u);
+        assert(float_bits(dst.y) == 0x80000000u);
+        assert(float_bits(dst.z) == float_bits(val_c));
+        assert(float_bits(dst.pad) == 0u);
+
+        // Sequential alias order: b aliases dst.x, c aliases dst.y.
+        const float fresh = 7.25f;
+        assert(construct_vector3_from_refs(&dst, fresh, dst.x, dst.y) == &dst);
+        assert(float_bits(dst.x) == float_bits(fresh));
+        assert(float_bits(dst.y) == float_bits(fresh));
+        assert(float_bits(dst.z) == float_bits(fresh));
+        assert(float_bits(dst.pad) == 0u);
+    }
+
+    // source-532: construct_matrix48_from_refs (VA 0x426f30)
+    {
+        Matrix48 m;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                m.rows[r][c] = bits_to_float(0xdeadbeefu);
+            }
+        }
+        const float v[9] = {
+            bits_to_float(0x7f800001u), // sNaN preserved verbatim
+            bits_to_float(0x80000000u), // -0.0f preserved verbatim
+            3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f,
+        };
+        assert(construct_matrix48_from_refs(
+                   &m, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]) == &m);
+        assert(float_bits(m.rows[0][0]) == 0x7f800001u);
+        assert(float_bits(m.rows[0][1]) == 0x80000000u);
+        assert(float_bits(m.rows[0][2]) == float_bits(3.0f));
+        assert(float_bits(m.rows[0][3]) == 0u);
+        assert(float_bits(m.rows[1][0]) == float_bits(4.0f));
+        assert(float_bits(m.rows[1][1]) == float_bits(5.0f));
+        assert(float_bits(m.rows[1][2]) == float_bits(6.0f));
+        assert(float_bits(m.rows[1][3]) == 0u);
+        assert(float_bits(m.rows[2][0]) == float_bits(7.0f));
+        assert(float_bits(m.rows[2][1]) == float_bits(8.0f));
+        assert(float_bits(m.rows[2][2]) == float_bits(9.0f));
+        assert(float_bits(m.rows[2][3]) == 0u);
+
+        // Alias order: d reads m.rows[0][3] AFTER it is zeroed; e reads new m.rows[0][0];
+        // g reads m.rows[1][3] AFTER it is zeroed.
+        m.rows[0][3] = 99.0f;
+        m.rows[1][3] = 88.0f;
+        const float a = 11.0f;
+        const float b = 22.0f;
+        const float c = 33.0f;
+        const float f = 44.0f;
+        const float h = 55.0f;
+        const float i = 66.0f;
+        assert(construct_matrix48_from_refs(
+                   &m, a, b, c, m.rows[0][3], m.rows[0][0], f, m.rows[1][3], h, i) == &m);
+        assert(float_bits(m.rows[1][0]) == 0u);
+        assert(float_bits(m.rows[1][1]) == float_bits(11.0f));
+        assert(float_bits(m.rows[2][0]) == 0u);
+        assert(float_bits(m.rows[2][3]) == 0u);
+    }
+}
+
+void test_matrix48_column_extract_and_matrix64_copy() {
+    // source-530: extract_matrix48_column (VA 0x426fa0)
+    {
+        Matrix48 m;
+        for (std::uint32_t r = 0u; r < 3u; ++r) {
+            for (std::uint32_t c = 0u; c < 4u; ++c) {
+                m.rows[r][c] = bits_to_float(0x3f800000u + r * 0x10u + c);
+            }
+        }
+        PaddedVec3 out;
+        out.pad = bits_to_float(0xffffffffu);
+        assert(extract_matrix48_column(&m, &out, 2u) == &out);
+        assert(float_bits(out.x) == 0x3f800002u);
+        assert(float_bits(out.y) == 0x3f800012u);
+        assert(float_bits(out.z) == 0x3f800022u);
+        assert(float_bits(out.pad) == 0u);
+
+        // Overlap check: output starts at word 1 (byte 4), so output[3] is word 4 (byte 16,
+        // which is column 0 row 1). Zeroing output[3] first zeroes y before y is loaded!
+        std::uint32_t buf[12];
+        for (std::uint32_t k = 0u; k < 12u; ++k) {
+            buf[k] = 0x100u + k;
+        }
+        assert(extract_matrix48_column_bytes(buf, buf + 1, 0u) == buf + 1);
+        assert(buf[1] == 0x100u); // output[0] = words[0]
+        assert(buf[2] == 0u);     // output[1] = words[4], already zeroed by output[3] = 0
+        assert(buf[3] == 0x108u); // output[2] = words[8]
+        assert(buf[4] == 0u);     // output[3] = 0
+    }
+
+    // source-514: copy_matrix64 (VA 0x426fd0)
+    {
+        Mat4 src;
+        for (std::uint32_t k = 0u; k < 16u; ++k) {
+            src.m[k] = bits_to_float(0x7f800001u + k);
+        }
+        Mat4 dst;
+        assert(copy_matrix64(&dst, &src) == &dst);
+        for (std::size_t k = 0u; k < 16u; ++k) {
+            assert(float_bits(dst.m[k]) == float_bits(src.m[k]));
+        }
+
+        // Overlapping forward shift by 16 bytes: block 0 propagates to blocks 1, 2, 3.
+        std::uint8_t overlap[80];
+        for (std::size_t k = 0u; k < 80u; ++k) {
+            overlap[k] = static_cast<std::uint8_t>(k + 1u);
+        }
+        assert(copy_matrix64_bytes(overlap + 16u, overlap) == overlap + 16u);
+        for (std::size_t b = 1u; b < 5u; ++b) {
+            for (std::size_t j = 0u; j < 16u; ++j) {
+                assert(overlap[b * 16u + j] == static_cast<std::uint8_t>(j + 1u));
+            }
+        }
+    }
+}
+
+void test_affine48_to_matrix64_and_basis_initializers() {
+    // source-579: affine48_to_matrix64 (VA 0x4271a0)
+    {
+        Matrix3x4 src;
+        for (std::uint32_t k = 0u; k < 12u; ++k) {
+            src.values[k] = bits_to_float(0x40000000u + k);
+        }
+        Mat4 dst;
+        for (float& v : dst.m) {
+            v = bits_to_float(0xffffffffu);
+        }
+        assert(affine48_to_matrix64(&dst, src) == &dst);
+        // Basis is transposed into rows 0..2 with 4th column = +0.0f.
+        for (std::uint32_t r = 0u; r < 3u; ++r) {
+            for (std::uint32_t c = 0u; c < 3u; ++c) {
+                assert(float_bits(dst.m[r * 4u + c]) == 0x40000000u + c * 3u + r);
+            }
+            assert(float_bits(dst.m[r * 4u + 3u]) == 0u);
+        }
+        // Translation occupies row 3 with 4th entry = +0.0f.
+        assert(float_bits(dst.m[12]) == 0x40000009u);
+        assert(float_bits(dst.m[13]) == 0x4000000au);
+        assert(float_bits(dst.m[14]) == 0x4000000bu);
+        assert(float_bits(dst.m[15]) == 0u);
+
+        // Overlap order: dst starts 48 bytes before src, so dst+48..+63 overwrites
+        // src+0..+15 (column 0 and column 1 word 0) BEFORE the basis snapshot reads them.
+        std::uint32_t arena[28]{};
+        for (std::uint32_t k = 0u; k < 12u; ++k) {
+            arena[12u + k] = 0x200u + k;
+        }
+        assert(affine48_to_matrix64_bytes(arena, arena + 12u) == arena);
+        // dst+48..+63 (arena[12..15]) received translation {0x209, 0x20a, 0x20b, 0}.
+        assert(arena[12] == 0x209u);
+        assert(arena[13] == 0x20au);
+        assert(arena[14] == 0x20bu);
+        assert(arena[15] == 0u);
+        // Basis column 0 was snapshotted from overwritten arena[12..14], and col 1 row 0 from arena[15]==0.
+        assert(arena[0] == 0x209u);
+        assert(arena[4] == 0x20au);
+        assert(arena[8] == 0x20bu);
+        assert(arena[1] == 0u);
+        assert(arena[5] == 0x204u);
+        assert(arena[9] == 0x205u);
+    }
+
+    // source-569: vector3_dot_sse (VA 0x4383e0)
+    {
+        const Vec3 a{2.0f, -3.0f, 5.0f};
+        const Vec3 b{-4.0f, 7.0f, 1.5f};
+        assert(float_bits(vector3_dot_sse(a, b)) == float_bits(-21.5f));
+
+        // Verify ((rhs.y*lhs.y) + (rhs.x*lhs.x)) + (rhs.z*lhs.z) association:
+        // with x*x = 1e20, y*y = -1e20, z*z = 1.0 -> (py + px) cancels to 0.0, + 1.0 == 1.0.
+        const Vec3 cancel_lhs{1e10f, -1e10f, 1.0f};
+        const Vec3 cancel_rhs{1e10f, 1e10f, 1.0f};
+        assert(float_bits(vector3_dot_sse(cancel_lhs, cancel_rhs)) == float_bits(1.0f));
+
+        // Whereas if px + pz were associated first, result would differ from (py + px) + pz:
+        const Vec3 order_lhs{1.0f, 1e10f, -1e10f};
+        const Vec3 order_rhs{1.0f, 1e10f, 1e10f};
+        assert(float_bits(vector3_dot_sse(order_lhs, order_rhs)) == float_bits(0.0f));
+    }
+
+    // source-577: initialize_matrix48_basis (VA 0x438420)
+    {
+        Matrix48 m;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                m.rows[r][c] = bits_to_float(0x80000000u);
+            }
+        }
+        initialize_matrix48_basis(&m);
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                const float expected = (r == c) ? 1.0f : 0.0f;
+                assert(float_bits(m.rows[r][c]) == float_bits(expected));
+            }
+        }
+    }
+
+    // source-576: initialize_matrix64_basis (VA 0x438480)
+    {
+        Mat4 m;
+        for (float& v : m.m) {
+            v = bits_to_float(0xbf800000u);
+        }
+        initialize_matrix64_basis(&m);
+        for (std::size_t i = 0u; i < 16u; ++i) {
+            const float expected = (i == 0u || i == 5u || i == 10u) ? 1.0f : 0.0f;
+            assert(float_bits(m.m[i]) == float_bits(expected));
+        }
+        assert(float_bits(m.m[15]) == 0u); // three-axis basis, NOT homogeneous identity
+    }
+}
+
+void test_physics_allocation_release_and_body_construction_record() {
+    // Decomp/native/physics_allocation_release.S (VA 0x438540)
+    {
+        struct ReleaseLog {
+            std::uint32_t* count_ptr = nullptr;
+            void* last_block = nullptr;
+            std::uint32_t observed_count_at_callback = 0u;
+            int calls = 0;
+        } log;
+
+        std::uint32_t free_count = 0xffffffffu;
+        log.count_ptr = &free_count;
+
+        PhysicsAllocationHooks hooks;
+        hooks.free_count = &free_count;
+        hooks.free_callback = [](void* block, void* user_data) {
+            auto* l = static_cast<ReleaseLog*>(user_data);
+            l->last_block = block;
+            l->observed_count_at_callback = *l->count_ptr;
+            ++l->calls;
+        };
+        hooks.user_data = &log;
+
+        // Null pointer skips both counter and callback.
+        release_physics_allocation(nullptr, hooks);
+        assert(free_count == 0xffffffffu);
+        assert(log.calls == 0);
+
+        // Non-null increments free_count (wrapping mod 2^32) BEFORE calling callback.
+        int dummy = 42;
+        release_physics_allocation(&dummy, hooks);
+        assert(free_count == 0u);
+        assert(log.calls == 1);
+        assert(log.last_block == &dummy);
+        assert(log.observed_count_at_callback == 0u);
+
+        // Subsequent non-null call increments to 1.
+        release_physics_allocation(&dummy, hooks);
+        assert(free_count == 1u);
+        assert(log.calls == 2);
+        assert(log.observed_count_at_callback == 1u);
+    }
+
+    // source-610: initialize_body_construction_record (VA 0x438560)
+    {
+        BodyConstructionRecord rec;
+        std::memset(static_cast<void*>(&rec), 0xaa, sizeof(rec));
+        rec.untouched_75[0] = 0x12u;
+        rec.untouched_75[1] = 0x34u;
+        rec.untouched_75[2] = 0x56u;
+
+        std::uint8_t inertia_src[16];
+        for (std::size_t k = 0u; k < 16u; ++k) {
+            inertia_src[k] = static_cast<std::uint8_t>(0xf0u - k);
+        }
+
+        assert(initialize_body_construction_record(
+                   &rec, 1250.0f, 0x11223344u, 0x55667788u, inertia_src) == &rec);
+        assert(float_bits(rec.scalar) == float_bits(1250.0f));
+        assert(rec.owner == 0x11223344u);
+        assert(rec.descriptor == 0x55667788u);
+        for (std::size_t k = 0u; k < 16u; ++k) {
+            assert(rec.vector[k] == inertia_src[k]);
+            const float expected_basis = (k == 0u || k == 5u || k == 10u) ? 1.0f : 0.0f;
+            assert(float_bits(rec.basis.m[k]) == float_bits(expected_basis));
+        }
+        assert(float_bits(rec.field_5c) == 0u);
+        assert(float_bits(rec.field_60) == 0u);
+        assert(float_bits(rec.field_64) == float_bits(0.5f));
+        assert(float_bits(rec.field_68) == 0u);
+        assert(float_bits(rec.field_6c) == float_bits(0.8f));
+        assert(float_bits(rec.field_70) == float_bits(1.0f));
+        assert(rec.flag_74 == 0u);
+        assert(rec.untouched_75[0] == 0x12u);
+        assert(rec.untouched_75[1] == 0x34u);
+        assert(rec.untouched_75[2] == 0x56u);
+        assert(float_bits(rec.field_78) == float_bits(0.005f));
+        assert(float_bits(rec.field_7c) == float_bits(0.01f));
+        assert(float_bits(rec.field_80) == float_bits(0.01f));
+        assert(float_bits(rec.field_84) == float_bits(0.01f));
+
+        // Aliasing test: vector_source points at &rec (bytes 0x00..0x0F).
+        // Snapshot occurs AFTER owner/descriptor/scalar stores and BEFORE basis overwrite.
+        rec.basis.m[0] = bits_to_float(0x13579bdfu);
+        rec.basis.m[1] = bits_to_float(0x2468ace0u);
+        assert(initialize_body_construction_record(
+                   &rec, 3.5f, 0xaabbccddu, 0x01020304u, &rec) == &rec);
+        std::uint32_t copied_words[4];
+        std::memcpy(copied_words, rec.vector, 16u);
+        assert(copied_words[0] == float_bits(3.5f));
+        assert(copied_words[1] == 0xaabbccddu);
+        assert(copied_words[2] == 0x13579bdfu);
+        assert(copied_words[3] == 0x2468ace0u);
+        assert(float_bits(rec.basis.m[0]) == float_bits(1.0f));
+        assert(float_bits(rec.basis.m[1]) == 0u);
+    }
+}
+
+void test_body_vector_pair_and_scaled_matrix_accumulate() {
+    // source-590: accumulate_scaled_matrix_vector (VA 0x4385f0)
+    {
+        RigidBodyState body;
+        body.activation_state = kActivationIslandSleeping;
+        body.deactivation_timer = 5.0f;
+        body.inverse_inertia_world = {{
+            Vec3{0.25f, -0.5f, 0.125f},
+            Vec3{0.5f, 0.75f, -0.25f},
+            Vec3{-0.125f, 0.25f, 1.0f},
+        }};
+        body.angular_factor = Vec3{0.5f, 1.0f, 0.25f};
+        body.angular_velocity = Vec3{1.0f, -2.0f, 3.0f};
+
+        const Vec3 v{2.0f, -4.0f, 8.0f};
+        accumulate_scaled_matrix_vector(body, v);
+
+        // Does not wake body or alter linear_velocity.
+        assert(body.activation_state == kActivationIslandSleeping);
+        assert(body.deactivation_timer == 5.0f);
+
+        const Vec3 delta = convert_torque_impulse_to_ang_accel(body, v);
+        assert(vec_bit_equal(body.angular_velocity,
+                             Vec3{1.0f + delta.x, -2.0f + delta.y, 3.0f + delta.z}));
+
+        // Aliasing: passing body.angular_velocity as vector reads all 3 components before storing.
+        const Vec3 before = body.angular_velocity;
+        const Vec3 alias_delta = convert_torque_impulse_to_ang_accel(body, before);
+        accumulate_scaled_matrix_vector(body, body.angular_velocity);
+        assert(vec_bit_equal(
+            body.angular_velocity,
+            Vec3{before.x + alias_delta.x, before.y + alias_delta.y, before.z + alias_delta.z}));
+    }
+
+    // source-591: accumulate_body_vector_pair (VA 0x4386f0)
+    {
+        RigidBodyState body;
+        body.activation_state = kActivationIslandSleeping;
+        body.deactivation_timer = 2.0f;
+        body.inverse_inertia_world = {{
+            Vec3{0.2f, 0.03f, -0.04f},
+            Vec3{0.03f, 0.3f, 0.02f},
+            Vec3{-0.04f, 0.02f, 0.4f},
+        }};
+        body.linear_velocity = Vec3{1.0f, 2.0f, 3.0f};
+        body.angular_velocity = Vec3{-1.0f, 0.5f, 0.25f};
+        body.linear_factor = Vec3{1.0f, 0.5f, 0.25f};
+        body.angular_factor = Vec3{0.8f, 0.6f, 0.4f};
+
+        // +0.0f and -0.0f inverse_mass early-return without writing either velocity.
+        body.inverse_mass = 0.0f;
+        accumulate_body_vector_pair(body, Vec3{4.0f, 5.0f, 6.0f}, Vec3{1.0f, -2.0f, 3.0f});
+        assert(vec_bit_equal(body.linear_velocity, Vec3{1.0f, 2.0f, 3.0f}));
+        assert(vec_bit_equal(body.angular_velocity, Vec3{-1.0f, 0.5f, 0.25f}));
+
+        body.inverse_mass = bits_to_float(0x80000000u); // -0.0f
+        accumulate_body_vector_pair(body, Vec3{4.0f, 5.0f, 6.0f}, Vec3{1.0f, -2.0f, 3.0f});
+        assert(vec_bit_equal(body.linear_velocity, Vec3{1.0f, 2.0f, 3.0f}));
+        assert(vec_bit_equal(body.angular_velocity, Vec3{-1.0f, 0.5f, 0.25f}));
+
+        // Ordinary non-zero inverse_mass updates linear and angular velocities without waking.
+        body.inverse_mass = 0.5f;
+        const Vec3 imp{4.0f, -6.0f, 8.0f};
+        const Vec3 arm{1.5f, -0.5f, 2.0f};
+        accumulate_body_vector_pair(body, imp, arm);
+        assert(body.activation_state == kActivationIslandSleeping);
+        assert(body.deactivation_timer == 2.0f);
+
+        const float sx = imp.x * 1.0f;
+        const float sy = 0.5f * imp.y;
+        const float sz = 0.25f * imp.z;
+        assert(vec_bit_equal(body.linear_velocity,
+                             Vec3{1.0f + 0.5f * sx, 2.0f + 0.5f * sy, 3.0f + 0.5f * sz}));
+        const Vec3 cross{arm.y * sz - arm.z * sy, arm.z * sx - arm.x * sz, arm.x * sy - arm.y * sx};
+        const Vec3 ang_delta = convert_torque_impulse_to_ang_accel(body, cross);
+        assert(vec_bit_equal(
+            body.angular_velocity,
+            Vec3{-1.0f + ang_delta.x, 0.5f + ang_delta.y, 0.25f + ang_delta.z}));
+
+        // Aliasing: vector aliases body.linear_velocity -> angular step reloads UPDATED linear_velocity!
+        RigidBodyState alias_body = body;
+        alias_body.linear_velocity = Vec3{2.0f, 4.0f, 8.0f};
+        alias_body.angular_velocity = Vec3{0.0f, 0.0f, 0.0f};
+        accumulate_body_vector_pair(alias_body, alias_body.linear_velocity, arm);
+
+        const Vec3 expected_lin{
+            2.0f + 0.5f * (2.0f * 1.0f),
+            4.0f + 0.5f * (0.5f * 4.0f),
+            8.0f + 0.5f * (0.25f * 8.0f),
+        };
+        assert(vec_bit_equal(alias_body.linear_velocity, expected_lin));
+        const float r_sx = expected_lin.x * 1.0f;
+        const float r_sy = 0.5f * expected_lin.y;
+        const float r_sz = 0.25f * expected_lin.z;
+        const Vec3 r_cross{
+            arm.y * r_sz - arm.z * r_sy,
+            arm.z * r_sx - arm.x * r_sz,
+            arm.x * r_sy - arm.y * r_sx,
+        };
+        const Vec3 expected_ang = convert_torque_impulse_to_ang_accel(alias_body, r_cross);
+        assert(vec_bit_equal(alias_body.angular_velocity, expected_ang));
+
+        // NaN inverse_mass proceeds (does NOT early-return): linear_velocity becomes NaN
+        // while angular_velocity still accumulates finite cross-product delta!
+        RigidBodyState nan_body = body;
+        nan_body.inverse_mass = bits_to_float(0x7fc00000u);
+        nan_body.linear_velocity = Vec3{1.0f, 2.0f, 3.0f};
+        nan_body.angular_velocity = Vec3{0.0f, 0.0f, 0.0f};
+        accumulate_body_vector_pair(nan_body, imp, arm);
+        assert(std::isnan(nan_body.linear_velocity.x));
+        assert(std::isnan(nan_body.linear_velocity.y));
+        assert(std::isnan(nan_body.linear_velocity.z));
+        assert(vec_bit_equal(nan_body.angular_velocity, ang_delta));
+    }
+}
+
 } // namespace
 
 int main() {
@@ -998,6 +1450,11 @@ int main() {
     test_tick_drive();
     test_skid_state_and_speedup_integration();
     test_yaw_damping_and_body_integration();
+    test_vector3_and_matrix48_ref_constructors();
+    test_matrix48_column_extract_and_matrix64_copy();
+    test_affine48_to_matrix64_and_basis_initializers();
+    test_physics_allocation_release_and_body_construction_record();
+    test_body_vector_pair_and_scaled_matrix_accumulate();
     std::cout << "PASS: test-vehicle\n";
     return 0;
 }

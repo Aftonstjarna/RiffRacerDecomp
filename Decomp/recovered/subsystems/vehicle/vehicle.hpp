@@ -5,10 +5,13 @@
 // ReRiff/NativeLinux/reference/vehicle-{body,angular,force}-access.asm,
 // ReRiff/NativeLinux/reference/vehicle-behavior-methods.json,
 // ReRiff/NativeLinux/vehicle_{suspension,tires,behavior}.hpp,
+// Decomp/native/physics_allocation_release.S,
+// Decomp/recovered/batches/source-{384,514,530,532,569,576,577,579,590,591,610},
 // gaVehiclePhys.phys_applySuspAndTyreForces_HI / elMatrix.{setToYRotMatrix,operator*=}.
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace rr::recovered::vehicle {
@@ -41,6 +44,18 @@ inline constexpr std::uint32_t kGetTotalForceRva = 0x3BA20u;
 inline constexpr std::uint32_t kApplyTorqueRva = 0x3BB50u;                // vtable slot +36
 inline constexpr std::uint32_t kSteerYRotRva = 0x58420u;                  // elMatrix::setToYRotMatrix
 inline constexpr std::uint32_t kMatrixMulAssignRva = 0x59300u;            // elMatrix::operator*=
+inline constexpr std::uint32_t kVector3ConstructRefsRva = 0x26F00u;       // source-384
+inline constexpr std::uint32_t kMatrix3ConstructRefsRva = 0x26F30u;       // source-532
+inline constexpr std::uint32_t kMatrixColumn3ExtractRva = 0x26FA0u;       // source-530
+inline constexpr std::uint32_t kMatrix64CopyRva = 0x26FD0u;               // source-514
+inline constexpr std::uint32_t kAffine48ToMatrix64Rva = 0x271A0u;         // source-579
+inline constexpr std::uint32_t kVector3DotSseRva = 0x383E0u;              // source-569
+inline constexpr std::uint32_t kMatrix48InitializeBasisRva = 0x38420u;    // source-577
+inline constexpr std::uint32_t kMatrix64InitializeBasisRva = 0x38480u;    // source-576
+inline constexpr std::uint32_t kPhysicsAllocationReleaseRva = 0x38540u;   // physics_allocation_release.S
+inline constexpr std::uint32_t kBodyConstructionRecordInitRva = 0x38560u; // source-610
+inline constexpr std::uint32_t kMatrixScaledVectorAccumRva = 0x385F0u;    // source-590
+inline constexpr std::uint32_t kBodyVectorPairAccumRva = 0x386F0u;        // source-591
 
 // Collision/body flags at +0xCC tested via `test BYTE PTR [eax+0xcc], 0x3`.
 inline constexpr std::uint32_t kCollisionFlagStatic = 0x1u;
@@ -544,5 +559,134 @@ YawResult compute_yaw_damping(YawState& state, const YawInput& input);
 bool apply_pace_result(RigidBodyState& body, const PaceResult& result);
 bool apply_skid_force(RigidBodyState& body, const SkidForce& skid);
 bool apply_yaw_result(RigidBodyState& body, const YawResult& yaw);
+
+// Padded 16-byte 3D vector storage (VA 0x426f00 / 0x426fa0).
+struct PaddedVec3 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float pad = 0.0f;
+};
+static_assert(sizeof(PaddedVec3) == 16, "PaddedVec3 size");
+
+// 48-byte 3x4 padded basis storage (VA 0x426f30 / 0x426fa0 / 0x438420).
+struct Matrix48 {
+    float rows[3][4]{};
+};
+static_assert(sizeof(Matrix48) == 48, "Matrix48 size");
+
+// Explicit hooks for physics_allocation_release.S (VA 0x438540).
+using PhysicsFreeCallbackFn = void (*)(void* block, void* user_data);
+
+struct PhysicsAllocationHooks {
+    std::uint32_t* free_count = nullptr;
+    PhysicsFreeCallbackFn free_callback = nullptr;
+    void* user_data = nullptr;
+};
+
+// 0x88-byte rigid-body construction record (source-610, VA 0x438560).
+struct BodyConstructionRecord {
+    float scalar = 0.0f;            // +0x00 (original XMM1 input)
+    std::uint32_t owner = 0u;       // +0x04
+    Mat4 basis{};                   // +0x08..+0x47 (three-axis basis; entry 15 = 0.0f)
+    std::uint32_t descriptor = 0u;  // +0x48
+    std::uint8_t vector[16]{};      // +0x4C..+0x5B (bit-preserving copy)
+    float field_5c = 0.0f;          // +0x5C
+    float field_60 = 0.0f;          // +0x60
+    float field_64 = 0.0f;          // +0x64
+    float field_68 = 0.0f;          // +0x68
+    float field_6c = 0.0f;          // +0x6C
+    float field_70 = 0.0f;          // +0x70
+    std::uint8_t flag_74 = 0u;      // +0x74
+    std::uint8_t untouched_75[3]{}; // +0x75..+0x77 (preserved verbatim)
+    float field_78 = 0.0f;          // +0x78
+    float field_7c = 0.0f;          // +0x7C
+    float field_80 = 0.0f;          // +0x80
+    float field_84 = 0.0f;          // +0x84
+};
+static_assert(sizeof(BodyConstructionRecord) == 0x88, "BodyConstructionRecord size");
+static_assert(offsetof(BodyConstructionRecord, basis) == 0x08, "basis offset");
+static_assert(offsetof(BodyConstructionRecord, descriptor) == 0x48, "descriptor offset");
+static_assert(offsetof(BodyConstructionRecord, vector) == 0x4C, "vector offset");
+static_assert(offsetof(BodyConstructionRecord, flag_74) == 0x74, "flag_74 offset");
+static_assert(offsetof(BodyConstructionRecord, field_84) == 0x84, "field_84 offset");
+
+/// Constructs a 16-byte padded vector by sequential raw 32-bit representation
+/// copies from (a, b, c) and zeroing pad, preserving alias order (source-384, VA 0x426f00).
+PaddedVec3* construct_vector3_from_refs(PaddedVec3* dst,
+                                        const float& a,
+                                        const float& b,
+                                        const float& c);
+
+/// Constructs a 48-byte Matrix48 by sequential raw 32-bit representation copies
+/// from nine references, zeroing padding words at offsets 12, 28, and 44 in order
+/// (source-532, VA 0x426f30).
+Matrix48* construct_matrix48_from_refs(Matrix48* dst,
+                                       const float& a,
+                                       const float& b,
+                                       const float& c,
+                                       const float& d,
+                                       const float& e,
+                                       const float& f,
+                                       const float& g,
+                                       const float& h,
+                                       const float& i);
+
+/// Extracts column `column` from a 48-byte matrix into 16-byte output storage,
+/// zeroing word 3 first and preserving original load/store overlap ordering
+/// (source-530, VA 0x426fa0).
+void* extract_matrix48_column_bytes(const void* matrix48, void* output16, std::uint32_t column);
+PaddedVec3* extract_matrix48_column(const Matrix48* matrix,
+                                    PaddedVec3* output,
+                                    std::uint32_t column);
+
+/// Copies 64 bytes as four sequential 16-byte snapshots, preserving unaligned
+/// and overlapping MOVDQU transfer order (source-514, VA 0x426fd0).
+void* copy_matrix64_bytes(void* dst64, const void* src64);
+Mat4* copy_matrix64(Mat4* dst, const void* src64);
+
+/// Converts a 48-byte column-major affine matrix + translation into a 64-byte
+/// matrix: writes translation row (+48..+63) first, then snapshots transposed
+/// 3x3 basis with zero fourth column and writes +0..+47 (source-579, VA 0x4271a0).
+void* affine48_to_matrix64_bytes(void* dst64, const void* src48);
+Mat4* affine48_to_matrix64(Mat4* dst, const Matrix3x4& src);
+
+/// Three-component scalar IEEE-754 dot product in exact (rhs.y*lhs.y + rhs.x*lhs.x)
+/// + rhs.z*lhs.z operand and association order (source-569, VA 0x4383e0).
+float vector3_dot_sse(const Vec3& lhs, const Vec3& rhs);
+
+/// Initializes a 48-byte Matrix48 to three padded unit-diagonal basis rows
+/// (source-577, VA 0x438420).
+void initialize_matrix48_basis(Matrix48* matrix);
+
+/// Initializes a 64-byte Mat4 to a three-axis basis with entries 0, 5, 10 set to
+/// 1.0f and all remaining entries (including entry 15) set to +0.0f
+/// (source-576, VA 0x438480).
+void initialize_matrix64_basis(Mat4* matrix);
+
+/// Releases a physics allocation when non-null: increments *hooks.free_count
+/// before invoking hooks.free_callback(block, hooks.user_data)
+/// (Decomp/native/physics_allocation_release.S, VA 0x438540).
+void release_physics_allocation(void* block, const PhysicsAllocationHooks& hooks);
+
+/// Initializes a 0x88-byte BodyConstructionRecord, snapshotting 16 vector bytes
+/// after owner/descriptor/scalar stores, leaving untouched_75 intact, and
+/// initializing basis via initialize_matrix64_basis (source-610, VA 0x438560).
+BodyConstructionRecord* initialize_body_construction_record(BodyConstructionRecord* record,
+                                                            float value,
+                                                            std::uint32_t owner_token,
+                                                            std::uint32_t descriptor_token,
+                                                            const void* vector_source);
+
+/// Accumulates inverse_inertia_world * vector scaled by angular_factor into
+/// body.angular_velocity using exact ((row.y*y + row.x*x) + row.z*z) association
+/// without waking the body (source-590, VA 0x4385f0).
+void accumulate_scaled_matrix_vector(RigidBodyState& body, const Vec3& vector);
+
+/// Accumulates linear and angular impulses into body.linear_velocity and
+/// body.angular_velocity when body.inverse_mass != 0.0f (NaN proceeds), reloading
+/// vector after linear_velocity stores and delegating angular accumulation to
+/// accumulate_scaled_matrix_vector (source-591, VA 0x4386f0).
+void accumulate_body_vector_pair(RigidBodyState& body, const Vec3& vector, const Vec3& arm);
 
 } // namespace rr::recovered::vehicle
