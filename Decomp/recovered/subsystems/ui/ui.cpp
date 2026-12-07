@@ -1068,4 +1068,272 @@ void item_set_colour(UiItem& item, const float* value) {
     }
 }
 
+namespace {
+
+inline void release_ui_item_ref(UiItem* item, const UiItemRefHooks& hooks) {
+    if (item == nullptr) {
+        return;
+    }
+    --item->word_04;
+    if (item->word_04 == 0u && hooks.destroy_item != nullptr) {
+        hooks.destroy_item(item, 1u, hooks.user_data);
+    }
+}
+
+inline void retain_pool_handle(const UiHandle& handle, const UiSpriteHandleHooks& hooks) {
+    if (handle.value < 0 || hooks.get_pool == nullptr) {
+        return;
+    }
+    UiResourcePool* const pool = hooks.get_pool(hooks.user_data);
+    if (pool == nullptr || pool->handle_to_dense == nullptr || pool->records == nullptr) {
+        return;
+    }
+    const std::int32_t dense = static_cast<std::int32_t>(pool->handle_to_dense[handle.value]);
+    ++pool->records[dense].references;
+}
+
+inline void release_pool_handle(const UiHandle& handle, const UiSpriteHandleHooks& hooks) {
+    if (handle.value < 0 || hooks.get_pool == nullptr) {
+        return;
+    }
+    UiResourcePool* const pool = hooks.get_pool(hooks.user_data);
+    if (pool == nullptr || pool->handle_to_dense == nullptr || pool->records == nullptr) {
+        return;
+    }
+    const std::int32_t dense = static_cast<std::int32_t>(pool->handle_to_dense[handle.value]);
+    --pool->records[dense].references;
+    if (pool->records[dense].references == 0u && hooks.remove_handle != nullptr) {
+        UiResourcePool* const remove_pool = hooks.get_pool(hooks.user_data);
+        if (remove_pool != nullptr) {
+            hooks.remove_handle(*remove_pool, handle.value, hooks.user_data);
+        }
+    }
+}
+
+template <typename SetterFn>
+inline void assign_menu_item_handle(UiItem& item,
+                                    const UiHandle& default_handle,
+                                    std::uint8_t enabled,
+                                    const UiMenuItemHooks& hooks,
+                                    SetterFn&& apply_handle) {
+    UiHandle temp{};
+    if (enabled != 0u) {
+        temp = default_handle;
+        retain_pool_handle(temp, hooks.handle_hooks);
+    } else if (hooks.init_empty_handle != nullptr) {
+        temp = hooks.init_empty_handle("", hooks.user_data);
+    } else {
+        temp.value = -1;
+    }
+
+    apply_handle(item, temp);
+    release_pool_handle(temp, hooks.handle_hooks);
+}
+
+} // namespace
+
+UiItem** find_focused_item(UiItem& item,
+                           UiItem** output,
+                           const UiItemRefHooks& hooks) {
+    if (output == nullptr) {
+        return nullptr;
+    }
+
+    const bool selectable = ((item.flags >> 2u) & 1u) != 0u;
+    if (item.state == kUiItemStateFocused ||
+        (item.state == kUiItemStateMenuSelectable && selectable)) {
+        *output = &item;
+        ++item.word_04;
+        return output;
+    }
+
+    UiItem* found = nullptr;
+    for (UiItem** it = item.children_begin; it != item.children_end; ++it) {
+        UiItem* child_found = nullptr;
+        if (*it != nullptr) {
+            find_focused_item(**it, &child_found, hooks);
+        }
+        if (child_found != nullptr) {
+            found = child_found;
+            ++found->word_04;
+        }
+        release_ui_item_ref(child_found, hooks);
+        if (found != nullptr) {
+            break;
+        }
+    }
+
+    *output = found;
+    if (found != nullptr) {
+        ++found->word_04;
+    }
+    release_ui_item_ref(found, hooks);
+    return output;
+}
+
+void screen_set_focus_id(UiScreen& screen,
+                         std::uint32_t target_id,
+                         const UiScreenFocusHooks& hooks) {
+    if (screen.root_item != nullptr) {
+        if (hooks.set_focus_id_override != nullptr) {
+            hooks.set_focus_id_override(*screen.root_item, target_id, hooks.user_data);
+        } else {
+            set_focus_id(*screen.root_item, target_id, hooks.focus_hooks);
+        }
+    }
+
+    UiItem* found = nullptr;
+    UiItem** found_slot = &found;
+    if (screen.root_item != nullptr) {
+        if (hooks.find_focused_override != nullptr) {
+            found_slot = hooks.find_focused_override(*screen.root_item, &found, hooks.user_data);
+        } else {
+            found_slot = find_focused_item(*screen.root_item, &found, hooks.ref_hooks);
+        }
+    }
+
+    UiItem* const next_focus = (found_slot != nullptr) ? *found_slot : nullptr;
+    if (screen.focused_item != next_focus) {
+        release_ui_item_ref(screen.focused_item, hooks.ref_hooks);
+        screen.focused_item = next_focus;
+        if (next_focus != nullptr) {
+            ++next_focus->word_04;
+        }
+    }
+
+    release_ui_item_ref(found, hooks.ref_hooks);
+}
+
+void set_sprite_definition(UiItem& item,
+                           const UiSpriteManager& manager,
+                           std::uint32_t definition_index,
+                           const UiSpriteSetDefinitionHooks& hooks) {
+    const UiSpriteDefinition* const selected =
+        (definition_index < manager.definition_count)
+            ? (manager.definitions + definition_index)
+            : manager.definitions;
+
+    UiOwnedRecord* const first_record = item.records.begin;
+    if (first_record == nullptr) {
+        return;
+    }
+
+    auto* const sprite = static_cast<UiSprite*>(first_record->object);
+    first_record->definition = selected;
+    if (sprite == nullptr) {
+        return;
+    }
+
+    if (hooks.retain_visual != nullptr) {
+        hooks.retain_visual(sprite, hooks.user_data);
+    } else {
+        retain_ref_object(sprite, nullptr, nullptr);
+    }
+
+    if (hooks.apply_definition_override != nullptr) {
+        hooks.apply_definition_override(*selected, sprite, hooks.user_data);
+    } else {
+        apply_sprite_definition(*selected, sprite, hooks.apply_hooks);
+    }
+
+    auto* const post_sprite = static_cast<UiSprite*>(first_record->object);
+    const std::uint8_t enabled = static_cast<std::uint8_t>(item.flags & 1u);
+    if (hooks.update_flag != nullptr) {
+        hooks.update_flag(post_sprite, enabled, hooks.user_data);
+    }
+}
+
+void item_set_as_menu_item(UiItem& item,
+                           const UiSpriteManager& manager,
+                           std::uint8_t enabled,
+                           const UiMenuItemHooks& hooks) {
+    const std::uint32_t low_bit = static_cast<std::uint32_t>(enabled & 1u);
+    item.flags = (item.flags & ~kUiItemFlagFocusMask) | (low_bit << 1u) | (low_bit << 2u);
+
+    assign_menu_item_handle(
+        item,
+        manager.default_handle_134,
+        enabled,
+        hooks,
+        [&](UiItem& target, const UiHandle& handle) {
+            if (hooks.set_handle_134_override != nullptr) {
+                hooks.set_handle_134_override(target, handle, hooks.user_data);
+            } else {
+                set_item_handle_134(target, handle, hooks.handle_hooks);
+            }
+        });
+
+    assign_menu_item_handle(
+        item,
+        manager.default_handle_138,
+        enabled,
+        hooks,
+        [&](UiItem& target, const UiHandle& handle) {
+            if (hooks.set_handle_138_override != nullptr) {
+                hooks.set_handle_138_override(target, handle, hooks.user_data);
+            } else {
+                set_item_handle_138(target, handle, hooks.handle_hooks);
+            }
+        });
+
+    assign_menu_item_handle(
+        item,
+        manager.default_handle_13c,
+        enabled,
+        hooks,
+        [&](UiItem& target, const UiHandle& handle) {
+            if (hooks.set_handle_13c_override != nullptr) {
+                hooks.set_handle_13c_override(target, handle, hooks.user_data);
+            } else {
+                set_item_handle_13c(target, handle, hooks.handle_hooks);
+            }
+        });
+}
+
+const char* named_record_narrow_data(const UiNamedRecord& record) {
+    return (record.name_capacity < kUiNamedRecordInlineCapacityThreshold)
+               ? record.inline_buffer
+               : record.heap_pointer;
+}
+
+void item_set_text(UiItem& item,
+                   const char* text,
+                   const UiItemTextSetterHooks& hooks) {
+    UiItemTextLayoutParams params{};
+    params.font_object = item.font_object;
+    params.text = text;
+    params.text_visual = item.text_visual;
+    params.word_1c8 = item.text_word_1c8;
+    params.position = AnchorCoordinates{item.result_x, item.result_y};
+    params.word_1d0 = item.text_word_1d0;
+    params.word_1d4 = item.text_word_1d4;
+    params.float_1d8 = item.text_float_1d8;
+    params.flag_1dc = item.text_flag_1dc;
+    params.float_1e0 = item.text_float_1e0;
+    params.flag_1de = item.text_flag_1de;
+
+    AnchorCoordinates measured{};
+    AnchorCoordinates* result = &measured;
+    if (hooks.layout_text != nullptr) {
+        result = hooks.layout_text(params, &measured, hooks.user_data);
+    }
+    if (result != nullptr) {
+        std::memcpy(&item.width, &result->x, sizeof(item.width));
+        std::memcpy(&item.height, &result->y, sizeof(item.height));
+    }
+
+    std::size_t length = 0u;
+    if (text != nullptr && text[0] != '\0') {
+        length = std::strlen(text);
+    }
+
+    if (hooks.assign_text != nullptr) {
+        hooks.assign_text(item, text, length, hooks.user_data);
+    } else if (text != nullptr) {
+        item.text_cache.assign(text, length);
+    } else {
+        item.text_cache.clear();
+    }
+}
+
 } // namespace rr::recovered::ui

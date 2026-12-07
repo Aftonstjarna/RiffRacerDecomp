@@ -2,17 +2,19 @@
 // Consolidated Tier-3 behavioral recovery for Riff Racer UI subsystem:
 // anchor coordinates, layout update, sprite frame/handle setters (+0x134/+0x138/+0x13c),
 // item construction, sprite/button sprite creation, item property update,
-// sprite definition apply, item colour propagation (vertex-packed + visual),
-// item focus lookup, item scale propagation, visual/text colour updates,
-// handle assignment, visual handle updates, owned 20-byte record
-// append/copy/release/reserve, 20-byte record vector growth, pointer-vector
-// spare growth, and viewport content insertion.
+// sprite definition apply/select, item menu-item & text setters, item colour
+// propagation (vertex-packed + visual), item/screen focus lookup & update,
+// item scale propagation, visual/text colour updates, handle assignment,
+// visual handle updates, named-record narrow data accessor, owned 20-byte
+// record append/copy/release/reserve, 20-byte record vector growth,
+// pointer-vector spare growth, and viewport content insertion.
 //
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 namespace rr::recovered::ui {
 
@@ -41,7 +43,23 @@ inline constexpr std::uint32_t kUiItemFlagsOffset = 0x174u;
 inline constexpr std::uint32_t kUiItemChildrenOffset = 0x178u;
 inline constexpr std::uint32_t kUiItemRecordsOffset = 0x184u;
 inline constexpr std::uint32_t kUiItemAlternateEligibleOffset = 0x190u;
+inline constexpr std::uint32_t kUiItemTextCacheOffset = 0x194u;
 inline constexpr std::uint32_t kUiItemTextVisualOffset = 0x1c4u;
+inline constexpr std::uint32_t kUiItemTextWord1c8Offset = 0x1c8u;
+inline constexpr std::uint32_t kUiItemFontObjectOffset = 0x1ccu;
+inline constexpr std::uint32_t kUiItemTextWord1d0Offset = 0x1d0u;
+inline constexpr std::uint32_t kUiItemTextWord1d4Offset = 0x1d4u;
+inline constexpr std::uint32_t kUiItemTextFloat1d8Offset = 0x1d8u;
+inline constexpr std::uint32_t kUiItemTextFlag1dcOffset = 0x1dcu;
+inline constexpr std::uint32_t kUiItemTextFlag1deOffset = 0x1deu;
+inline constexpr std::uint32_t kUiItemTextFloat1e0Offset = 0x1e0u;
+
+inline constexpr std::uint32_t kUiScreenRootItemOffset = 0x0cu;
+inline constexpr std::uint32_t kUiScreenFocusedItemOffset = 0x14u;
+
+inline constexpr std::uint32_t kUiNamedRecordNarrowOffset = 0x08u;
+inline constexpr std::uint32_t kUiNamedRecordCapacityOffset = 0x1cu;
+inline constexpr std::uint32_t kUiNamedRecordInlineCapacityThreshold = 0x10u;
 
 inline constexpr std::uint32_t kUiVisualNextOffset = 0x0cu;
 inline constexpr std::uint32_t kUiVisualHandle18Offset = 0x18u;
@@ -83,10 +101,13 @@ inline constexpr std::uint32_t kUiVisualFlagLayoutUpdated = 0x2000u;
 inline constexpr std::uint32_t kUiVisualFlagFrameDirty = 0x8000u;
 
 inline constexpr std::uint32_t kUiItemFlagFocusMask = 0x06u;
+inline constexpr std::uint32_t kUiItemFlagMenuSelectableMask = 0x04u;
 inline constexpr std::uint32_t kUiItemFlagUseGrandparentTransform = 0x400u;
 inline constexpr std::uint32_t kUiItemConstructInitialFlagsLow = 0x4fu;
 inline constexpr std::uint32_t kUiItemConstructFinalFlagsLow = 0x0fu;
 inline constexpr std::uint32_t kUiItemConstructInitialRecordCapacity = 8u;
+inline constexpr std::uint32_t kUiItemStateFocused = 1u;
+inline constexpr std::uint32_t kUiItemStateMenuSelectable = 2u;
 inline constexpr std::uint32_t kUiItemStateSkipFocusAndTextVisual = 3u;
 
 inline constexpr std::uint32_t kUiVertex36Size = 36u;
@@ -343,7 +364,33 @@ struct UiItem {
     UiItem** children_capacity_end = nullptr; // +0x180
     UiOwnedRecords records{};                 // +0x184..+0x18f (visuals / attachments)
     std::uint8_t alternate_eligible = 0;      // +0x190
+    std::string text_cache{};                 // +0x194 (byte-oriented narrow text cache)
     UiVisual* text_visual = nullptr;          // +0x1c4
+    std::uint32_t text_word_1c8 = 0;          // +0x1c8
+    void* font_object = nullptr;              // +0x1cc (ECX to shared font layout 0x455520)
+    std::uint32_t text_word_1d0 = 0;          // +0x1d0
+    std::uint32_t text_word_1d4 = 0;          // +0x1d4
+    float text_float_1d8 = 0.0f;              // +0x1d8
+    std::uint8_t text_flag_1dc = 0;           // +0x1dc
+    std::uint8_t text_flag_1de = 0;           // +0x1de
+    float text_float_1e0 = 0.0f;              // +0x1e0
+};
+
+struct UiScreen {
+    UiItem* root_item = nullptr;              // +0x0c
+    UiItem* focused_item = nullptr;           // +0x14
+};
+
+// Portable representation of a named record carrying an MSVC SSO narrow string
+// at +0x08 (inline_buffer when name_capacity < 16, heap_pointer otherwise;
+// original VA 0x44bf30).
+struct UiNamedRecord {
+    std::uint32_t word_00 = 0;                // +0x00
+    std::uint32_t word_04 = 0;                // +0x04
+    char inline_buffer[16]{};                 // +0x08 (used when name_capacity < 16)
+    const char* heap_pointer = nullptr;       // +0x08 (used when name_capacity >= 16)
+    std::uint32_t name_length = 0;            // +0x18
+    std::uint32_t name_capacity = 15;         // +0x1c
 };
 
 using GetPoolFn = UiResourcePool* (*)(void* user_data);
@@ -553,6 +600,75 @@ struct UiSpriteDefinitionApplyHooks {
     void* user_data = nullptr;
 };
 
+struct UiItemRefHooks {
+    void (*destroy_item)(UiItem* item, std::uint32_t flags, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiScreenFocusHooks {
+    UiFocusHooks focus_hooks{};
+    UiItemRefHooks ref_hooks{};
+    bool (*set_focus_id_override)(UiItem& root,
+                                  std::uint32_t target,
+                                  void* user_data) = nullptr;
+    UiItem** (*find_focused_override)(UiItem& root,
+                                      UiItem** output,
+                                      void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiSpriteSetDefinitionHooks {
+    UiSpriteDefinitionApplyHooks apply_hooks{};
+    RetainVisualFn retain_visual = nullptr;
+    void (*apply_definition_override)(const UiSpriteDefinition& def,
+                                      UiSprite* sprite,
+                                      void* user_data) = nullptr;
+    void (*update_flag)(UiSprite* sprite,
+                        std::uint8_t enabled,
+                        void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiMenuItemHooks {
+    UiSpriteHandleHooks handle_hooks{};
+    UiHandle (*init_empty_handle)(const char* empty_text, void* user_data) = nullptr;
+    void (*set_handle_134_override)(UiItem& item,
+                                    const UiHandle& source,
+                                    void* user_data) = nullptr;
+    void (*set_handle_138_override)(UiItem& item,
+                                    const UiHandle& source,
+                                    void* user_data) = nullptr;
+    void (*set_handle_13c_override)(UiItem& item,
+                                    const UiHandle& source,
+                                    void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct UiItemTextLayoutParams {
+    void* font_object = nullptr;              // ECX (item +0x1cc)
+    const char* text = nullptr;               // [esp+0x04]
+    UiVisual* text_visual = nullptr;          // [esp+0x08] (item +0x1c4)
+    std::uint32_t word_1c8 = 0;               // [esp+0x0c] (item +0x1c8)
+    AnchorCoordinates position{};             // &[item +0x28] (item.result_x, item.result_y)
+    std::uint32_t word_1d0 = 0;               // [esp+0x14] (item +0x1d0)
+    std::uint32_t word_1d4 = 0;               // [esp+0x18] (item +0x1d4)
+    float float_1d8 = 0.0f;                   // [esp+0x1c] (item +0x1d8)
+    std::uint8_t flag_1dc = 0;                // [esp+0x20] (item +0x1dc)
+    float float_1e0 = 0.0f;                   // [esp+0x24] (item +0x1e0)
+    std::uint8_t flag_1de = 0;                // [esp+0x28] (item +0x1de)
+};
+
+struct UiItemTextSetterHooks {
+    AnchorCoordinates* (*layout_text)(const UiItemTextLayoutParams& params,
+                                      AnchorCoordinates* out_size,
+                                      void* user_data) = nullptr;
+    void (*assign_text)(UiItem& item,
+                        const char* text,
+                        std::size_t length,
+                        void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
 /// Computes normalized row-major 3x3 anchor coordinates (0, 0.5, 1) from
 /// item.anchor (+0x38); values > 8 produce (0, 0) (original VA 0x449040).
 AnchorCoordinates* anchor_coordinates(const UiItem& item, AnchorCoordinates* output);
@@ -745,5 +861,54 @@ void ensure_pointer_vector32_spare(VectorHeader32& vec,
 void viewport_add_content(UiViewport& viewport,
                           void* value,
                           const UiViewportHooks& hooks = {});
+
+/// Recursively searches a UiItem tree for the first focused item (state == 1,
+/// or state == 2 with item.flags bit 2 set), writes a strong-referenced pointer
+/// into *output (incrementing item.word_04 on match), and returns output
+/// (original VA 0x447e90, Decomp/native/screen_find_focused_item.S).
+UiItem** find_focused_item(UiItem& item,
+                           UiItem** output,
+                           const UiItemRefHooks& hooks = {});
+
+/// Updates screen focus by invoking set_focus_id on screen.root_item (+0x0c),
+/// locating the focused item via find_focused_item, and replacing
+/// screen.focused_item (+0x14) with intrusive refcount bookkeeping
+/// (original VA 0x48f580, Decomp/native/screen_set_focus_id.S).
+void screen_set_focus_id(UiScreen& screen,
+                         std::uint32_t target_id,
+                         const UiScreenFocusHooks& hooks = {});
+
+/// Selects a UiSpriteDefinition from manager (clamping out-of-range index to
+/// slot 0), stores it in item.records.begin->definition, and when the first
+/// owned visual is non-null retains it, calls apply_sprite_definition, reloads
+/// the first owned visual pointer, and calls update_flag with (item.flags & 1)
+/// (original VA 0x448830, Decomp/native/ui_sprite_set_definition.S).
+void set_sprite_definition(UiItem& item,
+                           const UiSpriteManager& manager,
+                           std::uint32_t definition_index,
+                           const UiSpriteSetDefinitionHooks& hooks = {});
+
+/// Updates elUIItem.setAsMenuItem: rewrites item.flags bits 1..2 from
+/// (enabled & 1), then assigns handles +0x134/+0x138/+0x13c from manager
+/// defaults (when enabled != 0) or empty-string handles (when enabled == 0)
+/// with temporary pool reference-count bookkeeping
+/// (original VA 0x44b530, Decomp/native/ui_item_set_as_menu_item.S).
+void item_set_as_menu_item(UiItem& item,
+                           const UiSpriteManager& manager,
+                           std::uint8_t enabled,
+                           const UiMenuItemHooks& hooks = {});
+
+/// Returns the narrow string data pointer for a named record (+0x08 inline
+/// buffer when capacity at +0x1c is < 16, else heap pointer)
+/// (original VA 0x44bf30, Decomp/native/named_record_narrow_data.S).
+const char* named_record_narrow_data(const UiNamedRecord& record);
+
+/// Forwards item text visual and layout fields (+0x28, +0x1c4..+0x1e0) to the
+/// shared font layout callback (0x455520), stores the returned 8-byte size in
+/// item.width/item.height (+0x30/+0x34), and updates the byte-oriented narrow
+/// text cache at +0x194 (original VA 0x450930, Decomp/native/ui_item_text_setter.S).
+void item_set_text(UiItem& item,
+                   const char* text,
+                   const UiItemTextSetterHooks& hooks = {});
 
 } // namespace rr::recovered::ui

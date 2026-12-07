@@ -1901,6 +1901,486 @@ void test_item_set_colour() {
     }
 }
 
+// 24. screen-find-focused-item (Decomp/native/screen_find_focused_item.S, VA 0x447e90)
+void test_find_focused_item() {
+    struct Env {
+        std::vector<UiItem*> destroyed;
+        std::vector<std::uint32_t> flags;
+    } env{};
+    UiItemRefHooks hooks{};
+    hooks.user_data = &env;
+    hooks.destroy_item = [](UiItem* item, std::uint32_t flags, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->destroyed.push_back(item);
+        e->flags.push_back(flags);
+    };
+
+    // Direct match: state == 1 matches even when flags bit 2 is clear.
+    {
+        UiItem item{};
+        item.state = kUiItemStateFocused;
+        item.flags = 0u;
+        item.word_04 = 2u;
+        UiItem* out = nullptr;
+        UiItem** ret = find_focused_item(item, &out, hooks);
+        assert(ret == &out && out == &item);
+        assert(item.word_04 == 3u);
+        assert(env.destroyed.empty());
+    }
+
+    // Direct match: state == 2 matches iff flags bit 2 (0x04) is set.
+    {
+        UiItem selectable{};
+        selectable.state = kUiItemStateMenuSelectable;
+        selectable.flags = kUiItemFlagMenuSelectableMask;
+        selectable.word_04 = 5u;
+        UiItem* out = nullptr;
+        find_focused_item(selectable, &out, hooks);
+        assert(out == &selectable && selectable.word_04 == 6u);
+
+        UiItem non_selectable{};
+        non_selectable.state = kUiItemStateMenuSelectable;
+        non_selectable.flags = 0x03u; // bit 2 clear
+        non_selectable.word_04 = 5u;
+        out = &selectable;
+        find_focused_item(non_selectable, &out, hooks);
+        assert(out == nullptr && non_selectable.word_04 == 5u);
+    }
+
+    // Recursive left-to-right DFS stops at first match; skips non-matching branch & later matches.
+    {
+        UiItem root{};
+        UiItem branch_a{};
+        UiItem leaf_a1{};
+        UiItem leaf_a2{};
+        UiItem branch_b{};
+        UiItem leaf_b1{};
+
+        root.state = 0u;
+        root.flags = kUiItemFlagMenuSelectableMask; // state 0 does not match
+        branch_a.state = kUiItemStateMenuSelectable;
+        branch_a.flags = 0u; // bit 2 clear -> descend
+        leaf_a1.state = 0u;
+        leaf_a2.state = kUiItemStateMenuSelectable;
+        leaf_a2.flags = kUiItemFlagMenuSelectableMask;
+        leaf_a2.word_04 = 10u;
+        branch_b.state = kUiItemStateFocused;
+        branch_b.word_04 = 20u;
+        leaf_b1.state = kUiItemStateFocused;
+        leaf_b1.word_04 = 30u;
+
+        UiItem* a_children[2] = {&leaf_a1, &leaf_a2};
+        branch_a.children_begin = a_children;
+        branch_a.children_end = a_children + 2;
+
+        UiItem* b_children[1] = {&leaf_b1};
+        branch_b.children_begin = b_children;
+        branch_b.children_end = b_children + 1;
+
+        UiItem* root_children[2] = {&branch_a, &branch_b};
+        root.children_begin = root_children;
+        root.children_end = root_children + 2;
+
+        UiItem* out = nullptr;
+        UiItem** ret = find_focused_item(root, &out, hooks);
+        assert(ret == &out && out == &leaf_a2);
+        assert(leaf_a2.word_04 == 11u);
+        assert(branch_b.word_04 == 20u && leaf_b1.word_04 == 30u);
+        assert(env.destroyed.empty());
+    }
+
+    // 32-bit unsigned refcount wraparound stays balanced (+1 net) across recursion.
+    {
+        UiItem root{};
+        UiItem child{};
+        child.state = kUiItemStateFocused;
+        child.word_04 = 0xfffffffeu;
+        UiItem* kids[1] = {&child};
+        root.children_begin = kids;
+        root.children_end = kids + 1;
+
+        UiItem* out = nullptr;
+        find_focused_item(root, &out, hooks);
+        assert(out == &child && child.word_04 == 0xffffffffu);
+        assert(env.destroyed.empty());
+    }
+
+    // Null output pointer guard.
+    {
+        UiItem item{};
+        assert(find_focused_item(item, nullptr, hooks) == nullptr);
+    }
+}
+
+// 25. screen-set-focus-id (Decomp/native/screen_set_focus_id.S, VA 0x48f580)
+void test_screen_set_focus_id() {
+    struct Env {
+        std::vector<UiItem*> destroyed;
+        std::vector<std::uint32_t> destroy_flags;
+        std::vector<UiItem*> focused_callbacks;
+        UiItem* item_a = nullptr;
+        UiItem* item_b = nullptr;
+    } env{};
+
+    UiItem root{};
+    UiItem item_a{};
+    UiItem item_b{};
+    item_a.id = 10u;
+    item_a.flags = kUiItemFlagFocusMask;
+    item_a.state = kUiItemStateFocused;
+    item_a.word_04 = 1u; // held solely by screen.focused_item
+    item_b.id = 20u;
+    item_b.flags = kUiItemFlagFocusMask;
+    item_b.state = 0u;
+    item_b.word_04 = 2u;
+
+    UiItem* kids[2] = {&item_a, &item_b};
+    root.flags = kUiItemFlagFocusMask;
+    root.children_begin = kids;
+    root.children_end = kids + 2;
+    env.item_a = &item_a;
+    env.item_b = &item_b;
+
+    UiScreen screen{};
+    screen.root_item = &root;
+    screen.focused_item = &item_a;
+
+    UiScreenFocusHooks hooks{};
+    hooks.focus_hooks.user_data = &env;
+    hooks.focus_hooks.set_focus = [](UiItem* target,
+                                     std::int32_t arg1,
+                                     std::int32_t arg2,
+                                     void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        assert(arg1 == 1 && arg2 == -1);
+        e->focused_callbacks.push_back(target);
+        e->item_a->state = 0u;
+        e->item_b->state = 0u;
+        target->state = kUiItemStateFocused;
+    };
+    hooks.ref_hooks.user_data = &env;
+    hooks.ref_hooks.destroy_item = [](UiItem* item, std::uint32_t flags, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->destroyed.push_back(item);
+        e->destroy_flags.push_back(flags);
+    };
+
+    // Switch focus from item_a to item_b: item_a drops 1->0 (destroyed), item_b rises 2->3.
+    screen_set_focus_id(screen, 20u, hooks);
+    assert(env.focused_callbacks.size() == 1u && env.focused_callbacks[0] == &item_b);
+    assert(screen.focused_item == &item_b);
+    assert(item_a.word_04 == 0u);
+    assert(item_b.word_04 == 3u);
+    assert(env.destroyed.size() == 1u && env.destroyed[0] == &item_a && env.destroy_flags[0] == 1u);
+
+    // Re-selecting already focused item_b leaves refcount unchanged (3) and does not destroy.
+    screen_set_focus_id(screen, 20u, hooks);
+    assert(screen.focused_item == &item_b);
+    assert(item_b.word_04 == 3u);
+    assert(env.destroyed.size() == 1u);
+
+    // Selecting absent ID when no item is focused clears screen.focused_item and releases item_b.
+    item_b.state = 0u;
+    item_b.word_04 = 1u;
+    screen_set_focus_id(screen, 999u, hooks);
+    assert(screen.focused_item == nullptr);
+    assert(item_b.word_04 == 0u);
+    assert(env.destroyed.size() == 2u && env.destroyed[1] == &item_b && env.destroy_flags[1] == 1u);
+}
+
+// 26. ui-sprite-set-definition (Decomp/native/ui_sprite_set_definition.S, VA 0x448830)
+void test_set_sprite_definition() {
+    struct SpriteObj {
+        UiSprite sprite{};
+        VirtualRefBase base{};
+    };
+    struct Env {
+        std::vector<std::string> events;
+        UiSprite* flag_sprite = nullptr;
+        std::uint8_t flag_value = 0xffu;
+        UiSprite* replacement_sprite = nullptr;
+        UiOwnedRecord* record_to_mutate = nullptr;
+    } env{};
+
+    UiSpriteDefinition defs[2]{};
+    defs[0].handle_18.value = 10;
+    defs[0].handle_1c.value = 11;
+    set_definition_static_uv(defs[0], 0.0f, 0.0f, 0.5f, 0.5f);
+    defs[1].handle_18.value = 20;
+    defs[1].handle_1c.value = 21;
+    defs[1].flag_21 = 1u;
+    set_definition_static_uv(defs[1], 0.25f, 0.5f, 0.75f, 1.0f);
+
+    UiSpriteManager mgr{};
+    mgr.definitions = defs;
+    mgr.definition_count = 2u;
+
+    SpriteObj obj{};
+    std::ptrdiff_t vb[2]{
+        0,
+        static_cast<std::ptrdiff_t>(reinterpret_cast<std::uint8_t*>(&obj.base) -
+                                    reinterpret_cast<std::uint8_t*>(&obj.sprite))};
+    obj.sprite.vbtable = vb;
+    obj.base.ref_count = 3u;
+
+    UiOwnedRecord rec{};
+    rec.object = &obj.sprite;
+
+    UiItem item{};
+    item.flags = 0x01u;
+    item.records = {&rec, &rec + 1, &rec + 1};
+
+    UiSpriteSetDefinitionHooks hooks{};
+    hooks.user_data = &env;
+    hooks.apply_hooks.user_data = &env;
+    hooks.apply_hooks.update_handle_18 = [](UiVisual& v, const UiHandle& h, void*) {
+        v.handle_18 = h;
+    };
+    hooks.apply_hooks.update_handle_1c = [](UiVisual& v, const UiHandle& h, void*) {
+        v.handle_1c = h;
+    };
+    hooks.apply_hooks.update_flag_bitmap = [](UiSprite*, std::uint8_t en, void* ud) {
+        static_cast<Env*>(ud)->events.push_back(en ? "bitmap:1" : "bitmap:0");
+    };
+    hooks.update_flag = [](UiSprite* s, std::uint8_t enabled, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->events.push_back(enabled ? "flag:1" : "flag:0");
+        e->flag_sprite = s;
+        e->flag_value = enabled;
+    };
+
+    // In-range index 1: applies defs[1], retains+releases sprite (net 0), invokes update_flag(sprite, 1).
+    set_sprite_definition(item, mgr, 1u, hooks);
+    assert(rec.definition == &defs[1]);
+    assert(obj.base.ref_count == 3u);
+    assert(obj.sprite.handle_18.value == 20 && obj.sprite.handle_1c.value == 21);
+    assert(obj.sprite.u0 == 0.25f && obj.sprite.v0 == 0.5f &&
+           obj.sprite.u1 == 0.75f && obj.sprite.v1 == 1.0f);
+    assert(obj.sprite.flag_e3 == 1u);
+    assert(env.flag_sprite == &obj.sprite && env.flag_value == 1u);
+    assert(env.events.size() == 2u && env.events[0] == "bitmap:1" && env.events[1] == "flag:1");
+
+    // Out-of-range index 99 clamps to defs[0]; item.flags bit 0 clear passes enabled == 0.
+    env.events.clear();
+    item.flags = 0xfeu;
+    set_sprite_definition(item, mgr, 99u, hooks);
+    assert(rec.definition == &defs[0]);
+    assert(obj.base.ref_count == 3u);
+    assert(obj.sprite.handle_18.value == 10 && obj.sprite.handle_1c.value == 11);
+    assert(env.flag_sprite == &obj.sprite && env.flag_value == 0u);
+    assert(env.events.size() == 2u && env.events[1] == "flag:0");
+
+    // Null sprite pointer still updates rec.definition and skips apply/update_flag.
+    env.events.clear();
+    rec.object = nullptr;
+    rec.definition = nullptr;
+    set_sprite_definition(item, mgr, 1u, hooks);
+    assert(rec.definition == &defs[1]);
+    assert(env.events.empty());
+
+    // Reloading first_record->object after apply_definition_override sees mutated pointer.
+    SpriteObj obj2{};
+    obj2.sprite.vbtable = vb;
+    obj2.base.ref_count = 1u;
+    rec.object = &obj.sprite;
+    item.flags = 0x05u; // bit 0 set
+    env.replacement_sprite = &obj2.sprite;
+    env.record_to_mutate = &rec;
+    hooks.apply_definition_override = [](const UiSpriteDefinition&, UiSprite* s, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        e->events.push_back("override");
+        e->record_to_mutate->object = e->replacement_sprite;
+        // Release the retain taken by set_sprite_definition to keep refcount balanced.
+        auto* base = reinterpret_cast<VirtualRefBase*>(
+            reinterpret_cast<std::uint8_t*>(s) + s->vbtable[1]);
+        --base->ref_count;
+    };
+    set_sprite_definition(item, mgr, 0u, hooks);
+    assert(obj.base.ref_count == 3u);
+    assert(env.flag_sprite == &obj2.sprite && env.flag_value == 1u);
+}
+
+// 27. ui-item-set-as-menu-item (Decomp/native/ui_item_set_as_menu_item.S, VA 0x44b530)
+void test_item_set_as_menu_item() {
+    struct Env {
+        UiResourcePool pool{};
+        std::int16_t h2d[6]{0, 1, 2, 3, 4, 5};
+        UiPoolRecord recs[6]{};
+        char arena[64]{};
+        std::vector<std::int32_t> removed;
+        std::vector<std::string> init_texts;
+        std::int32_t next_empty_handle = 3;
+    } env{};
+
+    std::memset(env.arena, 0, sizeof(env.arena));
+    // Names at arena + 4 + name_offset:
+    // rec 0: "matA" (offset 0 -> arena[4..8])
+    // rec 1: "matB" (offset 8 -> arena[12..16])
+    // rec 2: "matC" (offset 16 -> arena[20..24])
+    // rec 3,4,5: "" (offset 32 -> arena[36] == '\0')
+    std::memcpy(env.arena + 4, "matA", 5);
+    std::memcpy(env.arena + 12, "matB", 5);
+    std::memcpy(env.arena + 20, "matC", 5);
+    env.recs[0] = {0u, 1u};
+    env.recs[1] = {8u, 1u};
+    env.recs[2] = {16u, 1u};
+    env.recs[3] = {32u, 0u};
+    env.recs[4] = {32u, 0u};
+    env.recs[5] = {32u, 0u};
+    env.pool.handle_to_dense = env.h2d;
+    env.pool.records = env.recs;
+
+    UiSpriteManager mgr{};
+    mgr.default_handle_134.value = 0;
+    mgr.default_handle_138.value = 1;
+    mgr.default_handle_13c.value = 2;
+
+    UiMenuItemHooks hooks{};
+    hooks.user_data = &env;
+    hooks.handle_hooks.user_data = &env;
+    hooks.handle_hooks.get_pool = [](void* ud) -> UiResourcePool* {
+        return &static_cast<Env*>(ud)->pool;
+    };
+    hooks.handle_hooks.get_arena_base = [](void* ud) -> const char* {
+        return static_cast<Env*>(ud)->arena;
+    };
+    hooks.handle_hooks.remove_handle = [](UiResourcePool&, std::int32_t h, void* ud) {
+        static_cast<Env*>(ud)->removed.push_back(h);
+    };
+    hooks.init_empty_handle = [](const char* empty_text, void* ud) -> UiHandle {
+        auto* e = static_cast<Env*>(ud);
+        e->init_texts.emplace_back(empty_text);
+        const std::int32_t h = e->next_empty_handle++;
+        ++e->recs[h].references;
+        return UiHandle{h};
+    };
+
+    UiItem item{};
+    item.flags = 0x123456f9u; // bits 1..2 clear, all other bits preserved
+
+    // enabled == 1: sets bits 1..2, assigns handles 0/1/2 (+1 net ref each).
+    item_set_as_menu_item(item, mgr, 1u, hooks);
+    assert(item.flags == (0x123456f9u | kUiItemFlagFocusMask));
+    assert(item.handle_134.value == 0 && item.handle_138.value == 1 && item.handle_13c.value == 2);
+    assert(env.recs[0].references == 2u && env.recs[1].references == 2u && env.recs[2].references == 2u);
+    assert(env.removed.empty());
+
+    // enabled == 0: clears bits 1..2, invokes init_empty_handle("") 3 times, releases old handles 0/1/2
+    // (dropping 2->1) and removes temporary empty handles 3/4/5 (dropping 1->0).
+    item_set_as_menu_item(item, mgr, 0u, hooks);
+    assert(item.flags == 0x123456f9u);
+    assert(item.handle_134.value == -1 && item.handle_138.value == -1 && item.handle_13c.value == -1);
+    assert(env.recs[0].references == 1u && env.recs[1].references == 1u && env.recs[2].references == 1u);
+    assert(env.init_texts.size() == 3u && env.init_texts[0].empty() &&
+           env.init_texts[1].empty() && env.init_texts[2].empty());
+    assert(env.removed.size() == 3u && env.removed[0] == 3 &&
+           env.removed[1] == 4 && env.removed[2] == 5);
+
+    // enabled == 2 (even nonzero): clears bits 1..2 (low bit is 0), yet still assigns manager defaults!
+    item.flags = 0x000000ffu;
+    item_set_as_menu_item(item, mgr, 2u, hooks);
+    assert(item.flags == (0x000000ffu & ~kUiItemFlagFocusMask));
+    assert(item.handle_134.value == 0 && item.handle_138.value == 1 && item.handle_13c.value == 2);
+    assert(env.recs[0].references == 2u && env.recs[1].references == 2u && env.recs[2].references == 2u);
+}
+
+// 28. named-record-narrow-data (Decomp/native/named_record_narrow_data.S, VA 0x44bf30)
+void test_named_record_narrow_data() {
+    const char* heap_text = "heap_allocated_narrow_name";
+    UiNamedRecord rec{};
+    std::memcpy(rec.inline_buffer, "inline_name", 12);
+    rec.heap_pointer = heap_text;
+
+    rec.name_capacity = 0u;
+    assert(named_record_narrow_data(rec) == rec.inline_buffer);
+    rec.name_capacity = 15u;
+    assert(named_record_narrow_data(rec) == rec.inline_buffer);
+
+    rec.name_capacity = 16u;
+    assert(named_record_narrow_data(rec) == heap_text);
+    rec.name_capacity = 31u;
+    assert(named_record_narrow_data(rec) == heap_text);
+    // Unsigned threshold check: 0xffffffffu >= 0x10u -> heap pointer.
+    rec.name_capacity = 0xffffffffu;
+    assert(named_record_narrow_data(rec) == heap_text);
+}
+
+// 29. ui-item-text-setter (Decomp/native/ui_item_text_setter.S, VA 0x450930)
+void test_item_set_text() {
+    struct Env {
+        UiItemTextLayoutParams captured{};
+        unsigned layout_calls = 0;
+        unsigned assign_calls = 0;
+        std::string assigned_text;
+        std::size_t assigned_length = 999u;
+        AnchorCoordinates custom_return{};
+        bool use_custom_return = false;
+    } env{};
+
+    UiVisual text_vis{};
+    int fake_font = 42;
+
+    UiItem item{};
+    item.result_x = 12.5f;
+    item.result_y = -4.25f;
+    item.text_visual = &text_vis;
+    item.text_word_1c8 = 0x11223344u;
+    item.font_object = &fake_font;
+    item.text_word_1d0 = 0x55667788u;
+    item.text_word_1d4 = 0x99aabbcdu;
+    item.text_float_1d8 = 1.75f;
+    item.text_flag_1dc = 1u;
+    item.text_flag_1de = 3u;
+    item.text_float_1e0 = 2.5f;
+
+    UiItemTextSetterHooks hooks{};
+    hooks.user_data = &env;
+    hooks.layout_text = [](const UiItemTextLayoutParams& params,
+                           AnchorCoordinates* out_size,
+                           void* ud) -> AnchorCoordinates* {
+        auto* e = static_cast<Env*>(ud);
+        ++e->layout_calls;
+        e->captured = params;
+        if (e->use_custom_return) {
+            return &e->custom_return;
+        }
+        out_size->x = 320.5f;
+        out_size->y = 48.25f;
+        return out_size;
+    };
+
+    // Default narrow cache update (no assign_text override).
+    item_set_text(item, "Now Playing", hooks);
+    assert(env.layout_calls == 1u);
+    assert(env.captured.font_object == &fake_font);
+    assert(std::strcmp(env.captured.text, "Now Playing") == 0);
+    assert(env.captured.text_visual == &text_vis);
+    assert(env.captured.word_1c8 == 0x11223344u);
+    assert(env.captured.position.x == 12.5f && env.captured.position.y == -4.25f);
+    assert(env.captured.word_1d0 == 0x55667788u && env.captured.word_1d4 == 0x99aabbcdu);
+    assert(env.captured.float_1d8 == 1.75f && env.captured.flag_1dc == 1u);
+    assert(env.captured.float_1e0 == 2.5f && env.captured.flag_1de == 3u);
+    assert(item.width == 320.5f && item.height == 48.25f);
+    assert(item.text_cache == "Now Playing");
+
+    // Empty string + alternate returned AnchorCoordinates pointer preserving -0.0f bits.
+    env.use_custom_return = true;
+    env.custom_return.x = -0.0f;
+    env.custom_return.y = 14.0f;
+    hooks.assign_text = [](UiItem& target, const char* text, std::size_t len, void* ud) {
+        auto* e = static_cast<Env*>(ud);
+        ++e->assign_calls;
+        e->assigned_length = len;
+        e->assigned_text.assign(text, len);
+        target.text_cache.assign(text, len);
+    };
+    item_set_text(item, "", hooks);
+    assert(env.layout_calls == 2u);
+    assert(float_bits(item.width) == 0x80000000u && item.height == 14.0f);
+    assert(env.assign_calls == 1u && env.assigned_length == 0u && env.assigned_text.empty());
+    assert(item.text_cache.empty());
+}
+
 } // namespace
 
 int main() {
@@ -1927,6 +2407,12 @@ int main() {
     test_create_sprite_and_button_sprite();
     test_apply_sprite_definition();
     test_item_set_colour();
-    std::printf("PASS: test-ui (26 routines)\n");
+    test_find_focused_item();
+    test_screen_set_focus_id();
+    test_set_sprite_definition();
+    test_item_set_as_menu_item();
+    test_named_record_narrow_data();
+    test_item_set_text();
+    std::printf("PASS: test-ui (32 routines)\n");
     return 0;
 }

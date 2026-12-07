@@ -397,9 +397,15 @@
         "Decomp/native/ui_sprite_create.S",
         "Decomp/native/ui_create_button_sprite.S",
         "Decomp/native/ui_sprite_definition_apply.S",
-        "Decomp/native/ui_item_set_colour.S"
+        "Decomp/native/ui_item_set_colour.S",
+        "Decomp/native/screen_find_focused_item.S",
+        "Decomp/native/screen_set_focus_id.S",
+        "Decomp/native/ui_sprite_set_definition.S",
+        "Decomp/native/ui_item_set_as_menu_item.S",
+        "Decomp/native/named_record_narrow_data.S",
+        "Decomp/native/ui_item_text_setter.S"
       ],
-      "notes": "Consolidates 26 UI, sprite-record, and viewport routines (18 oracle-verified batches plus 8 native Decomp/native/ui_*.S routines): anchor_coordinates, update_layout, set_sprite_frame, set_focus_id, item_set_scale, set_visual_colour, forward_text_colour, assign_handle, update_visual_handle_{1c,18}, set_sprite_handle_{134,138,13c} (+ set_item_handle_{134,138,13c}), update_item_property, construct_ui_item, create_sprite, create_button_sprite, apply_sprite_definition, item_set_colour, append_owned_record, ensure_record20_spare, release_sprite_record_range, copy_sprite_record_range, reserve_sprite_records, ensure_content_vector_spare (+ ensure_pointer_vector32_spare), and viewport_add_content."
+      "notes": "Consolidates 32 UI, screen-focus, sprite-record, named-record, and viewport routines (18 oracle-verified batches plus 14 Decomp/native/{ui,screen,named}_*.S routines): anchor_coordinates, update_layout, set_sprite_frame, set_focus_id, find_focused_item, screen_set_focus_id, item_set_scale, set_visual_colour, forward_text_colour, assign_handle, update_visual_handle_{1c,18}, set_sprite_handle_{134,138,13c} (+ set_item_handle_{134,138,13c}), update_item_property, construct_ui_item, create_sprite, create_button_sprite, apply_sprite_definition, set_sprite_definition, item_set_as_menu_item, item_set_colour, item_set_text, named_record_narrow_data, append_owned_record, ensure_record20_spare, release_sprite_record_range, copy_sprite_record_range, reserve_sprite_records, ensure_content_vector_spare (+ ensure_pointer_vector32_spare), and viewport_add_content (completes all Decomp/native/ui_*.S, Decomp/native/screen_*.S, and Decomp/native/named_*.S routines)."
     },
     "input_font": {
       "status": "integrated",
