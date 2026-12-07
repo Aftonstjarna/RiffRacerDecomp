@@ -86,7 +86,7 @@ $(OUT)/test-worker: worker/test_worker.cpp $(OUT)/libsubsystems.a worker/worker.
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
 $(OUT)/test-core: core/test_core.cpp $(OUT)/libsubsystems.a core/core.hpp common/types.hpp Makefile | $(OUT)
-	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
 test: all
 	$(OUT)/test-trackgen

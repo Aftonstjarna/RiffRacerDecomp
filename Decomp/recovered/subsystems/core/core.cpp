@@ -1,5 +1,6 @@
 #include "core.hpp"
 
+#include <cmath>
 #include <cstring>
 #include <new>
 
@@ -1501,6 +1502,92 @@ float abs_float(float value) {
     bits &= 0x7fffffffffffffffULL;
     std::memcpy(&widened, &bits, sizeof(widened));
     return static_cast<float>(widened);
+}
+
+// Original VA 0x41F4A0, RVA 0x1F4A0, source-1873,
+// Decomp/native/float_cos_precise_bridge.S.
+float float_cos_precise_bridge(float angle, const FloatUnaryMathHooks& hooks) {
+    const double widened = static_cast<double>(angle);
+    const double result = hooks.invoke != nullptr
+                              ? hooks.invoke(widened, hooks.user_data)
+                              : std::cos(widened);
+    return static_cast<float>(result);
+}
+
+// Original VA 0x41F4D0, RVA 0x1F4D0, source-1874,
+// Decomp/native/float_sin_precise_bridge.S.
+float float_sin_precise_bridge(float value, const FloatUnaryMathHooks& hooks) {
+    const double widened = static_cast<double>(value);
+    const double result = hooks.invoke != nullptr
+                              ? hooks.invoke(widened, hooks.user_data)
+                              : std::sin(widened);
+    return static_cast<float>(result);
+}
+
+// Original VA 0x4F2590, RVA 0xF2590, source-1876,
+// Decomp/native/float_pow_precise_bridge.S.
+float float_pow_precise_bridge(float base,
+                               float exponent,
+                               const FloatBinaryMathHooks& hooks) {
+    const double widened_base = static_cast<double>(base);
+    const double widened_exponent = static_cast<double>(exponent);
+    const double result =
+        hooks.invoke != nullptr
+            ? hooks.invoke(widened_base, widened_exponent, hooks.user_data)
+            : std::pow(widened_base, widened_exponent);
+    return static_cast<float>(result);
+}
+
+// Original VA 0x426D60, RVA 0x26D60, Decomp/native/sqrt_float_bridge.S.
+float sqrt_float_bridge(float value, const FloatUnaryMathHooks& hooks) {
+    const double widened = static_cast<double>(value);
+    const double result = hooks.invoke != nullptr
+                              ? hooks.invoke(widened, hooks.user_data)
+                              : std::sqrt(widened);
+    return static_cast<float>(result);
+}
+
+// Original VA 0x4787B0, RVA 0x787B0, Decomp/native/random_unit_float.S.
+float random_unit_float(RiffRandom* rng) {
+    const std::uint32_t next_state = advance_random_state(rng);
+    const std::uint32_t low16 = next_state & 0xffffu;
+    // low16 is always in 0..65535 (bit 31 is 0), so the 0xA071B0 correction
+    // adds +0.0 before narrowing to binary32 and dividing by 65535.0f (0xA0684C).
+    const double as_double = static_cast<double>(static_cast<std::int32_t>(low16)) + 0.0;
+    const float fraction = static_cast<float>(as_double) / kRandomFloatDenominator;
+    return fraction + kRandomFloatOffset;
+}
+
+// Original VA 0x478890, RVA 0x78890, Decomp/native/random_range_float.S.
+float random_range_float(RiffRandom* rng, float lower, float upper) {
+    const std::uint32_t next_state = advance_random_state(rng);
+    const std::uint32_t low16 = next_state & 0xffffu;
+    const double as_double = static_cast<double>(static_cast<std::int32_t>(low16)) + 0.0;
+    const float fraction = static_cast<float>(as_double) / kRandomFloatDenominator;
+    const float span = upper - lower;
+    return fraction * span + lower;
+}
+
+// Original VA 0x413F10, RVA 0x13F10, Decomp/native/shared_noop_ret.S.
+void shared_noop_ret() {}
+
+// Original VA 0x4141C0, RVA 0x141C0, Decomp/native/shared_noop_pop4.S.
+void shared_noop_pop4(std::uint32_t unused_argument) {
+    (void)unused_argument;
+}
+
+// Original VA 0x4142F0, RVA 0x142F0, Decomp/native/shared_zero_return.S.
+std::uint32_t shared_zero_return() {
+    return 0u;
+}
+
+// Original VA 0x4167E0, RVA 0x167E0, Decomp/native/shared_return_ecx.S.
+void* shared_return_ecx(void* self) {
+    return self;
+}
+
+const void* shared_return_ecx(const void* self) {
+    return self;
 }
 
 } // namespace rr::recovered::core

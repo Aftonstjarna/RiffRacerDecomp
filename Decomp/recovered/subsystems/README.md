@@ -350,7 +350,7 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `record68_*.S` routines, `nested-*`, all 5 worker record vector
     reallocators, and the request buffer/resource/resize/cleanup/dispatch
     pipeline).
-11. **`core/`** (`integrated`): consolidates 54 first-party byte/UTF-16 buffer
+11. **`core/`** (`integrated`): consolidates 64 first-party byte/UTF-16 buffer
     and big-endian stream utilities, fixed-stride opaque record
     copy/assign/init/compare/reallocate/growth routines, 16-bit and 32-bit
     vector storage/growth/append/resize/copy-assign/cleanup lifecycle and
@@ -358,9 +358,11 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     512 MiB arena initialization & initial-block setup, 32-byte pool table
     initialization & chain bitmap marking, 128 KiB string pool
     allocation/commit/coalescing release, locked allocator statistics snapshots,
-    three-pointer record disposal, pointer-stack recycling, stateful PRNG and
-    scalar float abs helpers, and nested-descriptor/handle/pointer-range/object
-    predicates (`byte_range_compare`, `byte_range_transform_callback`,
+    three-pointer record disposal, pointer-stack recycling, stateful PRNG
+    integer/sign/unit/range helpers, scalar float abs and precise double-backed
+    `cos`/`sin`/`pow`/`sqrt` bridges, shared no-op/zero/identity leaf thunks,
+    and nested-descriptor/handle/pointer-range/object predicates
+    (`byte_range_compare`, `byte_range_transform_callback`,
     `byte_widen_terminated`, `utf16_terminated_length`, `record40_copy_assign`,
     `record40_range_copy`, `record40_vector_reallocate`,
     `copy_record520_range`, `construct_record520_range`,
@@ -371,27 +373,35 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `u32_vector_growth_capacity`, `fast_vector_ensure_one_spare`,
     `fixed_stride_pool_allocate`, `allocator_statistics_snapshot`,
     `dispose_three_pointer_record`, `recycle_record_pointer_stack`,
-    `random_range_inclusive`, `random_sign_float`, `abs_float`,
-    `object_flags_channel_enabled`, `object_field78_present`,
-    `handle_record_flag10_present`, `nested_primary_record_count`,
-    `nested_record_count`, `nested_resource44_count`,
-    `pointer_range_has_state_six_or_seven`, `stream_append_u16_be`,
-    `arena_build_initial_block`, `arena_initialize_once`,
-    `pool32_table_initialize`, `pool32_chain_set_bitmap`, `pool_block_commit`,
-    `pool_string_allocate`, `pool_slot_release`, `u16_vector_reallocate`,
-    `u16_vector_ensure_spare`, `u16_vector_append_one`, `u16_vector_resize`,
-    `u32_allocate`, `u32_vector_reallocate`, `u32_vector_initialize_capacity`,
+    `random_range_inclusive`, `random_sign_float`, `random_unit_float`,
+    `random_range_float`, `abs_float`, `float_cos_precise_bridge`,
+    `float_sin_precise_bridge`, `float_pow_precise_bridge`, `sqrt_float_bridge`,
+    `shared_noop_ret`, `shared_noop_pop4`, `shared_zero_return`,
+    `shared_return_ecx`, `object_flags_channel_enabled`,
+    `object_field78_present`, `handle_record_flag10_present`,
+    `nested_primary_record_count`, `nested_record_count`,
+    `nested_resource44_count`, `pointer_range_has_state_six_or_seven`,
+    `stream_append_u16_be`, `arena_build_initial_block`,
+    `arena_initialize_once`, `pool32_table_initialize`,
+    `pool32_chain_set_bitmap`, `pool_block_commit`, `pool_string_allocate`,
+    `pool_slot_release`, `u16_vector_reallocate`, `u16_vector_ensure_spare`,
+    `u16_vector_append_one`, `u16_vector_resize`, `u32_allocate`,
+    `u32_vector_reallocate`, `u32_vector_initialize_capacity`,
     `u32_range_memmove_end`, `u32_vector_copy_assign`,
     `u32_vector_cleanup_element`, and `u32_vector_range_cleanup`;
-    `source-419`..`source-2225` (including `source-713`, `source-764`, and
-    `source-1056`) plus `abs_float.S`, `arena_build_initial_block.S`,
-    `arena_initialize_once.S`, `handle_record_flag10_present.S`,
+    `source-419`..`source-2225` (including `source-713`, `source-764`,
+    `source-1056`, `source-1873`, `source-1874`, and `source-1876`) plus
+    `abs_float.S`, `arena_build_initial_block.S`, `arena_initialize_once.S`,
+    `float_cos_precise_bridge.S`, `float_pow_precise_bridge.S`,
+    `float_sin_precise_bridge.S`, `handle_record_flag10_present.S`,
     `nested_primary_record_count.S`, `nested_record_count.S`,
     `nested_resource44_count.S`, `object_field78_present.S`,
     `pool32_table_initialize.S`, `pool32_chain_set_bitmap.S`,
     `pool_block_commit.S`, `pool_string_allocate.S`, `pool_slot_release.S`,
-    `random_sign_float.S`, `record40_vector_reallocate.S`,
-    `record56_float44_less.S`, `record6_capacity_growth.S`,
+    `random_range_float.S`, `random_sign_float.S`, `random_unit_float.S`,
+    `record40_vector_reallocate.S`, `record56_float44_less.S`,
+    `record6_capacity_growth.S`, `shared_noop_pop4.S`, `shared_noop_ret.S`,
+    `shared_return_ecx.S`, `shared_zero_return.S`, `sqrt_float_bridge.S`,
     `u16_vector_append_one.S`, `u16_vector_ensure_spare.S`,
     `u16_vector_range_insert_41c300.S`, `u16_vector_reallocate.S`,
     `u32_allocate.S`, `u32_range_memmove_end.S`,
@@ -401,8 +411,9 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `record16-*`, `four-*`, `record32-*`, `record36-*`, `record40-*`,
     `record52-*`, `block64-*`, `record88-*`, `record513-*`, `record520-*`,
     `u32-*`, `fast-*`, `fixed-*`, `allocator-*`, `three-*`, `record-*`,
-    `random-*`, `object-*`, `pointer-*`, and `stream-*` batch clusters plus all
-    `Decomp/native/{arena,pool,pool32,u16,u32,nested,handle,object,abs}_*.S`
+    `random-*`, `float-*`, `object-*`, `pointer-*`, and `stream-*` batch
+    clusters plus all
+    `Decomp/native/{arena,pool,pool32,u16,u32,nested,handle,object,abs,float,sqrt,random,shared}_*.S`
     routines).
 12. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
     prioritize first-party `ga*` / `el*` / `ws*` code over third-party libraries

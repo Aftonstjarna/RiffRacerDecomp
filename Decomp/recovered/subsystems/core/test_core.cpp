@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -2444,6 +2445,221 @@ void test_random_sign_float_and_abs_float() {
     assert(float_bits(abs_float(from_bits(0xff812345u))) == 0x7fc12345u);
 }
 
+void test_float_math_bridges() {
+    auto float_bits = [](float f) {
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &f, sizeof(bits));
+        return bits;
+    };
+    auto float_from_bits = [](std::uint32_t bits) {
+        float f = 0.0f;
+        std::memcpy(&f, &bits, sizeof(f));
+        return f;
+    };
+    auto double_bits = [](double d) {
+        std::uint64_t bits = 0u;
+        std::memcpy(&bits, &d, sizeof(bits));
+        return bits;
+    };
+    auto double_from_bits = [](std::uint64_t bits) {
+        double d = 0.0;
+        std::memcpy(&d, &bits, sizeof(d));
+        return d;
+    };
+
+    struct UnaryTrace {
+        int calls = 0;
+        std::uint64_t seen_bits = 0u;
+        std::uint64_t response_bits = 0u;
+    };
+    auto unary_cb = [](double v, void* ud) -> double {
+        auto* t = static_cast<UnaryTrace*>(ud);
+        ++t->calls;
+        std::memcpy(&t->seen_bits, &v, sizeof(v));
+        double out = 0.0;
+        std::memcpy(&out, &t->response_bits, sizeof(out));
+        return out;
+    };
+
+    struct BinaryTrace {
+        int calls = 0;
+        std::uint64_t seen_base_bits = 0u;
+        std::uint64_t seen_exp_bits = 0u;
+        std::uint64_t response_bits = 0u;
+    };
+    auto binary_cb = [](double b, double e, void* ud) -> double {
+        auto* t = static_cast<BinaryTrace*>(ud);
+        ++t->calls;
+        std::memcpy(&t->seen_base_bits, &b, sizeof(b));
+        std::memcpy(&t->seen_exp_bits, &e, sizeof(e));
+        double out = 0.0;
+        std::memcpy(&out, &t->response_bits, sizeof(out));
+        return out;
+    };
+
+    // Verify exact float->double promotion and double->float narrowing for all
+    // three unary bridges (cos, sin, sqrt) with controlled hooks, including
+    // signed zero, subnormal, infinity, quiet NaN, and signaling NaN quietening.
+    const std::uint32_t sample_inputs[] = {
+        0x00000000u, 0x80000000u, 0x3f800000u, 0xbf800000u,
+        0x00000001u, 0x80000001u, 0x7f7fffffu, 0x7f800000u,
+        0xff800000u, 0x7fc12345u, 0x7f812345u,
+    };
+    const std::uint64_t sample_outputs[] = {
+        0x0000000000000000ull, 0x8000000000000000ull,
+        0x3ff0000000000000ull, 0xbfe0000000000000ull,
+        0x3ff0000010000000ull, 0x47f0000000000000ull,
+        0x7ff0000000000000ull, 0xfff0000000000000ull,
+        0x7ff8123456789abcull,
+    };
+
+    for (std::uint32_t in_bits : sample_inputs) {
+        const float in_val = float_from_bits(in_bits);
+        const std::uint64_t expected_widened = double_bits(static_cast<double>(in_val));
+        for (std::uint64_t out_bits : sample_outputs) {
+            const std::uint32_t expected_narrowed =
+                float_bits(static_cast<float>(double_from_bits(out_bits)));
+
+            UnaryTrace t_cos{0, 0u, out_bits};
+            const float r_cos = float_cos_precise_bridge(in_val, FloatUnaryMathHooks{unary_cb, &t_cos});
+            assert(t_cos.calls == 1);
+            assert(t_cos.seen_bits == expected_widened);
+            assert(float_bits(r_cos) == expected_narrowed);
+
+            UnaryTrace t_sin{0, 0u, out_bits};
+            const float r_sin = float_sin_precise_bridge(in_val, FloatUnaryMathHooks{unary_cb, &t_sin});
+            assert(t_sin.calls == 1);
+            assert(t_sin.seen_bits == expected_widened);
+            assert(float_bits(r_sin) == expected_narrowed);
+
+            UnaryTrace t_sqrt{0, 0u, out_bits};
+            const float r_sqrt = sqrt_float_bridge(in_val, FloatUnaryMathHooks{unary_cb, &t_sqrt});
+            assert(t_sqrt.calls == 1);
+            assert(t_sqrt.seen_bits == expected_widened);
+            assert(float_bits(r_sqrt) == expected_narrowed);
+        }
+    }
+
+    // Verify float_pow_precise_bridge argument ordering and promotion/narrowing.
+    {
+        BinaryTrace t_pow{0, 0u, 0u, 0x4020000000000000ull}; // 8.0
+        const float base = float_from_bits(0x40000000u); // 2.0f
+        const float expv = float_from_bits(0x40400000u); // 3.0f
+        const float r_pow = float_pow_precise_bridge(base, expv, FloatBinaryMathHooks{binary_cb, &t_pow});
+        assert(t_pow.calls == 1);
+        assert(t_pow.seen_base_bits == double_bits(2.0));
+        assert(t_pow.seen_exp_bits == double_bits(3.0));
+        assert(r_pow == 8.0f);
+    }
+    for (std::uint32_t b_bits : sample_inputs) {
+        const float b_val = float_from_bits(b_bits);
+        const std::uint64_t expected_b = double_bits(static_cast<double>(b_val));
+        for (std::uint64_t out_bits : sample_outputs) {
+            const float e_val = float_from_bits(0xbf800000u); // -1.0f
+            BinaryTrace t_pow{0, 0u, 0u, out_bits};
+            const float r_pow = float_pow_precise_bridge(
+                b_val, e_val, FloatBinaryMathHooks{binary_cb, &t_pow});
+            assert(t_pow.calls == 1);
+            assert(t_pow.seen_base_bits == expected_b);
+            assert(t_pow.seen_exp_bits == double_bits(-1.0));
+            assert(float_bits(r_pow) == float_bits(static_cast<float>(double_from_bits(out_bits))));
+        }
+    }
+
+    // Verify default fallback (<cmath> double precision narrowed to float).
+    assert(float_cos_precise_bridge(0.0f) == 1.0f);
+    assert(float_sin_precise_bridge(0.0f) == 0.0f);
+    assert(float_bits(float_sin_precise_bridge(-0.0f)) == 0x80000000u);
+    assert(float_pow_precise_bridge(2.0f, 3.0f) == 8.0f);
+    assert(float_pow_precise_bridge(9.0f, 0.5f) == 3.0f);
+    assert(sqrt_float_bridge(9.0f) == 3.0f);
+    assert(sqrt_float_bridge(0.0f) == 0.0f);
+    assert(float_bits(sqrt_float_bridge(-0.0f)) == 0x80000000u);
+    assert(std::isnan(sqrt_float_bridge(-1.0f)));
+}
+
+void test_random_unit_float_and_random_range_float() {
+    // 1) State transition matches random_range_inclusive / random_sign_float
+    //    bit-for-bit across many seeds.
+    RiffRandom r_unit{0x12345678u};
+    RiffRandom r_range{0x12345678u};
+    RiffRandom r_ref{0x12345678u};
+    for (int i = 0; i < 64; ++i) {
+        const float u = random_unit_float(&r_unit);
+        const float mapped = random_range_float(&r_range, -10.0f, 30.0f);
+        (void)random_range_inclusive(&r_ref, 0u, 100u);
+        assert(r_unit.state == r_ref.state);
+        assert(r_range.state == r_ref.state);
+
+        const std::uint32_t low16 = r_ref.state & 0xffffu;
+        const float expected_unit = static_cast<float>(static_cast<double>(low16)) / 65535.0f;
+        assert(u == expected_unit);
+        assert(u >= 0.0f && u <= 1.0f);
+        const float expected_mapped = expected_unit * (30.0f - (-10.0f)) + (-10.0f);
+        assert(mapped == expected_mapped);
+        assert(mapped >= -10.0f && mapped <= 30.0f);
+    }
+
+    // 2) Exact endpoint states: craft seed whose next_state has low16 == 0 and
+    //    low16 == 0xffff by inverting `rotl32(state * 39 + 0x27a39e8f, 13)`.
+    //    39^-1 mod 2^32 = 0x96f96f97u (39 * 0x96f96f97 = 1 mod 2^32).
+    auto seed_for_next_state = [](std::uint32_t target_next) -> std::uint32_t {
+        const std::uint32_t mixed = (target_next >> 13u) | (target_next << 19u);
+        return (mixed - 0x27a39e8fu) * 0x96f96f97u;
+    };
+
+    {
+        RiffRandom rng{seed_for_next_state(0xabcd0000u)};
+        const float u = random_unit_float(&rng);
+        assert(rng.state == 0xabcd0000u);
+        assert(u == 0.0f);
+    }
+    {
+        RiffRandom rng{seed_for_next_state(0x1234ffffu)};
+        const float u = random_unit_float(&rng);
+        assert(rng.state == 0x1234ffffu);
+        assert(u == 1.0f);
+    }
+    {
+        RiffRandom rng{seed_for_next_state(0x00000000u)};
+        assert(random_range_float(&rng, 5.5f, 12.25f) == 5.5f);
+    }
+    {
+        RiffRandom rng{seed_for_next_state(0x0000ffffu)};
+        assert(random_range_float(&rng, 5.5f, 12.25f) == 12.25f);
+    }
+    // Reversed bounds (lower > upper) preserve exact `(upper - lower)` sign.
+    {
+        RiffRandom rng{seed_for_next_state(0x0000ffffu)};
+        assert(random_range_float(&rng, 10.0f, 2.0f) == 2.0f);
+    }
+    // Equal bounds yield lower.
+    {
+        RiffRandom rng{0xdeadbeefu};
+        assert(random_range_float(&rng, 7.25f, 7.25f) == 7.25f);
+    }
+}
+
+void test_shared_leaf_helpers() {
+    // shared_noop_ret and shared_noop_pop4 execute cleanly without side effects.
+    shared_noop_ret();
+    shared_noop_pop4();
+    shared_noop_pop4(0xdeadbeefu);
+
+    // shared_zero_return always returns 0.
+    assert(shared_zero_return() == 0u);
+
+    // shared_return_ecx returns its pointer argument unchanged, including null
+    // and sentinel values without dereferencing them.
+    assert(shared_return_ecx(static_cast<void*>(nullptr)) == nullptr);
+    int sample = 42;
+    assert(shared_return_ecx(&sample) == &sample);
+    const int const_sample = 99;
+    assert(shared_return_ecx(&const_sample) == &const_sample);
+    auto* sentinel = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x12345678u));
+    assert(shared_return_ecx(sentinel) == sentinel);
+}
+
 } // namespace
 
 int main() {
@@ -2489,6 +2705,9 @@ int main() {
     test_record56_float44_less();
     test_nested_record_counts_and_predicates();
     test_random_sign_float_and_abs_float();
-    std::printf("test-core: all 54 consolidated core routines passed\n");
+    test_float_math_bridges();
+    test_random_unit_float_and_random_range_float();
+    test_shared_leaf_helpers();
+    std::printf("test-core: all 64 consolidated core routines passed\n");
     return 0;
 }

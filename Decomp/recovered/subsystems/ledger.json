@@ -590,6 +590,9 @@
         "Decomp/native/abs_float.S",
         "Decomp/native/arena_build_initial_block.S",
         "Decomp/native/arena_initialize_once.S",
+        "Decomp/native/float_cos_precise_bridge.S",
+        "Decomp/native/float_pow_precise_bridge.S",
+        "Decomp/native/float_sin_precise_bridge.S",
         "Decomp/native/handle_record_flag10_present.S",
         "Decomp/native/nested_primary_record_count.S",
         "Decomp/native/nested_record_count.S",
@@ -600,10 +603,17 @@
         "Decomp/native/pool_block_commit.S",
         "Decomp/native/pool_slot_release.S",
         "Decomp/native/pool_string_allocate.S",
+        "Decomp/native/random_range_float.S",
         "Decomp/native/random_sign_float.S",
+        "Decomp/native/random_unit_float.S",
         "Decomp/native/record40_vector_reallocate.S",
         "Decomp/native/record56_float44_less.S",
         "Decomp/native/record6_capacity_growth.S",
+        "Decomp/native/shared_noop_pop4.S",
+        "Decomp/native/shared_noop_ret.S",
+        "Decomp/native/shared_return_ecx.S",
+        "Decomp/native/shared_zero_return.S",
+        "Decomp/native/sqrt_float_bridge.S",
         "Decomp/native/u16_vector_append_one.S",
         "Decomp/native/u16_vector_ensure_spare.S",
         "Decomp/native/u16_vector_range_insert_41c300.S",
@@ -639,11 +649,14 @@
         "Decomp/recovered/batches/source-1056",
         "Decomp/recovered/batches/source-1302",
         "Decomp/recovered/batches/source-1685",
+        "Decomp/recovered/batches/source-1873",
+        "Decomp/recovered/batches/source-1874",
+        "Decomp/recovered/batches/source-1876",
         "Decomp/recovered/batches/source-1980",
         "Decomp/recovered/batches/source-1983",
         "Decomp/recovered/batches/source-2225"
       ],
-      "notes": "Consolidates 54 first-party core routines: byte_range_compare, byte_range_transform_callback, byte_widen_terminated, utf16_terminated_length, record40_copy_assign, record40_range_copy, record40_vector_reallocate, copy_record520_range, construct_record520_range, copy_record513_range, copy_record36_range, record32_index_reference, zero_initialize_block64, record16_range_copy, initialize_four_record20, initialize_record52, record56_float44_less, record88_copy_construct, record6_capacity_growth, u32_vector_growth_capacity, fast_vector_ensure_one_spare, fixed_stride_pool_allocate, allocator_statistics_snapshot, dispose_three_pointer_record, recycle_record_pointer_stack, random_range_inclusive, random_sign_float, abs_float, object_flags_channel_enabled, object_field78_present, handle_record_flag10_present, nested_primary_record_count, nested_record_count, nested_resource44_count, pointer_range_has_state_six_or_seven, stream_append_u16_be, arena_build_initial_block, arena_initialize_once, pool32_table_initialize, pool32_chain_set_bitmap, pool_block_commit, pool_string_allocate, pool_slot_release, u16_vector_reallocate, u16_vector_ensure_spare, u16_vector_append_one, u16_vector_resize, u32_allocate, u32_vector_reallocate, u32_vector_initialize_capacity, u32_range_memmove_end, u32_vector_copy_assign, u32_vector_cleanup_element, and u32_vector_range_cleanup (completes byte-*, utf16-*, record6-*, record16-*, four-*, record32-*, record36-*, record40-*, record52-*, block64-*, record88-*, record513-*, record520-*, u32-*, fast-*, fixed-*, allocator-*, three-*, record-*, random-*, object-*, pointer-*, and stream-* batch clusters plus all Decomp/native/{arena,pool,pool32,u16,u32,nested,handle,object,abs}_*.S routines)."
+      "notes": "Consolidates 64 first-party core routines: byte_range_compare, byte_range_transform_callback, byte_widen_terminated, utf16_terminated_length, record40_copy_assign, record40_range_copy, record40_vector_reallocate, copy_record520_range, construct_record520_range, copy_record513_range, copy_record36_range, record32_index_reference, zero_initialize_block64, record16_range_copy, initialize_four_record20, initialize_record52, record56_float44_less, record88_copy_construct, record6_capacity_growth, u32_vector_growth_capacity, fast_vector_ensure_one_spare, fixed_stride_pool_allocate, allocator_statistics_snapshot, dispose_three_pointer_record, recycle_record_pointer_stack, random_range_inclusive, random_sign_float, random_unit_float, random_range_float, abs_float, float_cos_precise_bridge, float_sin_precise_bridge, float_pow_precise_bridge, sqrt_float_bridge, shared_noop_ret, shared_noop_pop4, shared_zero_return, shared_return_ecx, object_flags_channel_enabled, object_field78_present, handle_record_flag10_present, nested_primary_record_count, nested_record_count, nested_resource44_count, pointer_range_has_state_six_or_seven, stream_append_u16_be, arena_build_initial_block, arena_initialize_once, pool32_table_initialize, pool32_chain_set_bitmap, pool_block_commit, pool_string_allocate, pool_slot_release, u16_vector_reallocate, u16_vector_ensure_spare, u16_vector_append_one, u16_vector_resize, u32_allocate, u32_vector_reallocate, u32_vector_initialize_capacity, u32_range_memmove_end, u32_vector_copy_assign, u32_vector_cleanup_element, and u32_vector_range_cleanup (completes byte-*, utf16-*, record6-*, record16-*, four-*, record32-*, record36-*, record40-*, record52-*, block64-*, record88-*, record513-*, record520-*, u32-*, fast-*, fixed-*, allocator-*, three-*, record-*, random-*, float-*, object-*, pointer-*, and stream-* batch clusters plus all Decomp/native/{arena,pool,pool32,u16,u32,nested,handle,object,abs,float,sqrt,random,shared}_*.S routines)."
     }
   },
   "legacy_batches_audit": {

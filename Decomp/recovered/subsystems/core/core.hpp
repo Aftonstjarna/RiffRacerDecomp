@@ -57,12 +57,22 @@
 //   - object-field78-present          (VA 0x438530, RVA 0x38530, object_field78_present.S)
 //   - random-sign-float               (VA 0x478810, RVA 0x78810, random_sign_float.S)
 //   - abs-float                       (VA 0x426CF0, RVA 0x26CF0, abs_float.S)
+//   - float-cos-precise-bridge        (VA 0x41F4A0, RVA 0x1F4A0, source-1873, float_cos_precise_bridge.S)
+//   - float-sin-precise-bridge        (VA 0x41F4D0, RVA 0x1F4D0, source-1874, float_sin_precise_bridge.S)
+//   - float-pow-precise-bridge        (VA 0x4F2590, RVA 0xF2590, source-1876, float_pow_precise_bridge.S)
+//   - sqrt-float-bridge               (VA 0x426D60, RVA 0x26D60, sqrt_float_bridge.S)
+//   - random-unit-float               (VA 0x4787B0, RVA 0x787B0, random_unit_float.S)
+//   - random-range-float              (VA 0x478890, RVA 0x78890, random_range_float.S)
+//   - shared-noop-ret                 (VA 0x413F10, RVA 0x13F10, shared_noop_ret.S)
+//   - shared-noop-pop4                (VA 0x4141C0, RVA 0x141C0, shared_noop_pop4.S)
+//   - shared-zero-return              (VA 0x4142F0, RVA 0x142F0, shared_zero_return.S)
+//   - shared-return-ecx               (VA 0x4167E0, RVA 0x167E0, shared_return_ecx.S)
 //
 // Completes the byte-*, utf16-*, record6-*, record16-*, four-*, record32-*,
 // record36-*, record40-*, record52-*, block64-*, record88-*, record513-*,
 // record520-*, u32-*, fast-*, fixed-*, allocator-*, three-*, record-*,
-// random-*, object-*, pointer-*, and stream-* batch clusters, plus all
-// Decomp/native/{arena,pool,pool32,u16,u32,nested,handle,object,abs}_*.S
+// random-*, float-*, object-*, pointer-*, and stream-* batch clusters, plus all
+// Decomp/native/{arena,pool,pool32,u16,u32,nested,handle,object,abs,float,sqrt,random,shared}_*.S
 // routines.
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -109,6 +119,12 @@ inline constexpr std::uint32_t kStringPoolAllocatedBit = 0x80000000u;
 inline constexpr std::uint32_t kStringPoolTerminalBit = 0x40000000u;
 inline constexpr std::uint32_t kStringPoolForwardSpanMask = 0x00007fffu;
 inline constexpr std::uint32_t kStringPoolBackwardSpanMask = 0x3fff8000u;
+/// Exact .rdata divisor at VA 0xA0684C (0x477FFF00 = 65535.0f) used by
+/// `random_unit_float` (VA 0x4787B0) and `random_range_float` (VA 0x478890).
+inline constexpr float kRandomFloatDenominator = 65535.0f;
+/// Exact .rdata offset at VA 0xA063EC (0x00000000 = +0.0f) used by
+/// `random_unit_float` (VA 0x4787B0).
+inline constexpr float kRandomFloatOffset = 0.0f;
 
 /// Explicit callback hook for byte_range_transform_callback (VA 0x5C2740,
 /// source-510). Receives each source byte sign-extended to int (-128..127)
@@ -1126,5 +1142,87 @@ float random_sign_float(RiffRandom* rng);
 /// sign bit including `-0.0f` and `-inf`, and quietening signaling NaNs)
 /// (original VA 0x426CF0, RVA 0x26CF0, `Decomp/native/abs_float.S`).
 float abs_float(float value);
+
+/// Explicit callback hook for single-argument double-precision math bridges
+/// (`float_cos_precise_bridge`, `float_sin_precise_bridge`,
+/// `sqrt_float_bridge`). When `invoke` is null, the bridge falls back to the
+/// corresponding `<cmath>` double routine (`std::cos`, `std::sin`, `std::sqrt`).
+struct FloatUnaryMathHooks {
+    double (*invoke)(double value, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Explicit callback hook for two-argument double-precision math bridges
+/// (`float_pow_precise_bridge`). When `invoke` is null, the bridge falls back
+/// to `std::pow`.
+struct FloatBinaryMathHooks {
+    double (*invoke)(double base, double exponent, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Promotes `angle` to `double`, invokes `hooks.invoke` (or `std::cos` when
+/// null, modelling `_libm_sse2_cos_precise` via thunk `0x8F8F22` / IAT
+/// `0x92D42C`), and narrows the result back to `float` (original VA 0x41F4A0,
+/// RVA 0x1F4A0, source-1873, `Decomp/native/float_cos_precise_bridge.S`).
+float float_cos_precise_bridge(float angle,
+                               const FloatUnaryMathHooks& hooks = {});
+
+/// Promotes `value` to `double`, invokes `hooks.invoke` (or `std::sin` when
+/// null, modelling `_libm_sse2_sin_precise` via thunk `0x8F8F34` / IAT
+/// `0x92D420`), and narrows the result back to `float` (original VA 0x41F4D0,
+/// RVA 0x1F4D0, source-1874, `Decomp/native/float_sin_precise_bridge.S`).
+float float_sin_precise_bridge(float value,
+                               const FloatUnaryMathHooks& hooks = {});
+
+/// Promotes `base` and `exponent` to `double`, invokes `hooks.invoke` (or
+/// `std::pow` when null, modelling `_libm_sse2_pow_precise` via thunk
+/// `0x8F8F2E` / IAT `0x92D424`), and narrows the result back to `float`
+/// (original VA 0x4F2590, RVA 0xF2590, source-1876,
+/// `Decomp/native/float_pow_precise_bridge.S`).
+float float_pow_precise_bridge(float base,
+                               float exponent,
+                               const FloatBinaryMathHooks& hooks = {});
+
+/// Promotes `value` to `double`, invokes `hooks.invoke` (or `std::sqrt` when
+/// null, modelling `_libm_sse2_sqrt_precise` via thunk `0x8F8D60`), and
+/// narrows the result back to `float` (original VA 0x426D60, RVA 0x26D60,
+/// `Decomp/native/sqrt_float_bridge.S`).
+float sqrt_float_bridge(float value,
+                        const FloatUnaryMathHooks& hooks = {});
+
+/// Advances `rng->state` via `rotl32(state * 39u + 0x27a39e8fu, 13)`, extracts
+/// the low 16 bits (`state & 0xffffu`), converts to `float` via `double`,
+/// divides by `65535.0f` (`0xA0684C`), and adds `0.0f` (`0xA063EC`) to yield a
+/// value in `[0.0f, 1.0f]` (original VA 0x4787B0, RVA 0x787B0,
+/// `Decomp/native/random_unit_float.S`).
+float random_unit_float(RiffRandom* rng);
+
+/// Advances `rng->state` via `rotl32(state * 39u + 0x27a39e8fu, 13)`, extracts
+/// the low 16 bits (`state & 0xffffu`), computes
+/// `(float(low16) / 65535.0f) * (upper - lower) + lower` in IEEE-754
+/// single-precision order (matching `0xA0684C` and `divss`/`subss`/`mulss`/
+/// `addss`) (original VA 0x478890, RVA 0x78890,
+/// `Decomp/native/random_range_float.S`).
+float random_range_float(RiffRandom* rng, float lower, float upper);
+
+/// Shared empty no-op leaf (`ret`; 100 direct call sites plus callback table
+/// `0xBAF470`) (original VA 0x413F10, RVA 0x13F10,
+/// `Decomp/native/shared_noop_ret.S`).
+void shared_noop_ret();
+
+/// Shared single-argument no-op leaf (`ret 4`) discarding one unread 32-bit
+/// stack argument without accessing memory (original VA 0x4141C0, RVA 0x141C0,
+/// `Decomp/native/shared_noop_pop4.S`).
+void shared_noop_pop4(std::uint32_t unused_argument = 0u);
+
+/// Shared zero-returning leaf (`xor eax, eax; ret`; CRT and vtable reuse)
+/// (original VA 0x4142F0, RVA 0x142F0, `Decomp/native/shared_zero_return.S`).
+std::uint32_t shared_zero_return();
+
+/// Shared thiscall identity leaf (`mov eax, ecx; ret`; 86 direct call sites)
+/// returning the incoming pointer unchanged without dereferencing it (original
+/// VA 0x4167E0, RVA 0x167E0, `Decomp/native/shared_return_ecx.S`).
+void* shared_return_ecx(void* self);
+const void* shared_return_ecx(const void* self);
 
 } // namespace rr::recovered::core
