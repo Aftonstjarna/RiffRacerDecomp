@@ -1,7 +1,7 @@
 #pragma once
-// Consolidated Tier-3 behavioral recovery for Riff Racer input state and font
-// glyph/UTF-16/CP1252 helpers (VAs 0x55b470, 0x48d240, 0x4f8180, 0x456e60,
-// 0x456450, and 0x5c2380).
+// Consolidated Tier-3 behavioral recovery for Riff Racer input state, controller/pointer
+// update, and font glyph/UTF-16/CP1252 helpers (VAs 0x55b470, 0x55b940, 0x48d240,
+// 0x4f8180, 0x4f8260, 0x456e60, 0x456450, and 0x5c2380).
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
 #include <cstddef>
@@ -109,6 +109,174 @@ const FontGlyph* lookup_font_glyph(const Font& font,
 /// (original VA 0x456450).
 float measure_utf16_advance(const Font& font, const std::uint16_t* text);
 float measure_utf16_advance(const Font& font, WideStringView text);
+
+/// Verified .rdata constants for controller_state_update (VA 0x4f8260) and
+/// input_pointer_update (VA 0x55b940), matched against Game.exe.
+inline constexpr std::uint32_t kXInputDeviceNotConnected = 0x48fu;
+inline constexpr std::uint32_t kControllerPollMaxAttempts = 4u;
+inline constexpr float kControllerLeftThumbDeadzone = 7849.0f;    // .rdata 0x00a06824
+inline constexpr float kControllerLeftThumbNegDeadzone = -7849.0f; // .rdata 0x00a06908
+inline constexpr float kControllerLeftThumbRange = 24918.0f;      // .rdata 0x00a06834
+inline constexpr float kControllerRightThumbDeadzone = 8689.0f;   // .rdata 0x00a06828
+inline constexpr float kControllerRightThumbNegDeadzone = -8689.0f; // .rdata 0x00a0690c
+inline constexpr float kControllerRightThumbRange = 24078.0f;     // .rdata 0x00a06830
+inline constexpr float kControllerTriggerScale = 129.0f;          // .rdata 0x00a067e0
+inline constexpr float kControllerTriggerDeadzone = 30.0f;        // .rdata 0x00a06794
+inline constexpr float kControllerTriggerNegDeadzone = -30.0f;    // .rdata 0x00a068fc
+inline constexpr float kControllerTriggerRange = 32737.0f;        // .rdata 0x00a0683c
+inline constexpr float kControllerAxisMax = 1.0f;                 // .rdata 0x00a06558
+inline constexpr float kControllerAxisMin = -1.0f;                // .rdata 0x00a068ac
+inline constexpr float kPointerHalfScale = 0.5f;                  // .rdata 0x00a06508
+inline constexpr float kPointerVirtualWidth = 1280.0f;            // .rdata 0x00a06814
+inline constexpr float kPointerVirtualHeight = 720.0f;            // .rdata 0x00a06804
+
+/// 16-byte XINPUT_STATE layout polled by controller_state_update (VA 0x4f8260).
+struct XInputState {
+    std::uint32_t packet_number = 0; // +0x00
+    std::uint16_t buttons = 0;       // +0x04
+    std::uint8_t left_trigger = 0;   // +0x06
+    std::uint8_t right_trigger = 0;  // +0x07
+    std::int16_t thumb_lx = 0;       // +0x08
+    std::int16_t thumb_ly = 0;       // +0x0a
+    std::int16_t thumb_rx = 0;       // +0x0c
+    std::int16_t thumb_ry = 0;       // +0x0e
+};
+
+static_assert(sizeof(XInputState) == 16u, "XInputState size mismatch");
+
+/// 4-byte XINPUT_VIBRATION layout passed to XInputSetState (VA 0x4f8260).
+struct XInputVibration {
+    std::uint16_t left_motor_speed = 0;  // +0x00
+    std::uint16_t right_motor_speed = 0; // +0x02
+};
+
+static_assert(sizeof(XInputVibration) == 4u, "XInputVibration size mismatch");
+
+/// Shared combined-input backing object written by controller_state_update
+/// (VA 0x4f8260: +0x08 buttons, +0x18..+0x2c axes) and input_pointer_update
+/// (VA 0x55b940: vtable +0x10 base mask, +0x08 buttons).
+struct InputBackingState {
+    std::uint32_t buttons = 0;       // 32-bit +0x08
+    float left_stick_x = 0.0f;       // 32-bit +0x18
+    float left_stick_y = 0.0f;       // 32-bit +0x1c
+    float right_stick_x = 0.0f;      // 32-bit +0x20
+    float right_stick_y = 0.0f;      // 32-bit +0x24
+    float left_trigger = 0.0f;       // 32-bit +0x28
+    float right_trigger = 0.0f;      // 32-bit +0x2c
+};
+
+/// Portable XInput controller state updated by controller_state_update (VA 0x4f8260).
+struct ControllerState {
+    InputBackingState* backing = nullptr; // 32-bit +0x04
+    std::uint32_t controller_index = 0;   // 32-bit +0x08
+    std::uint8_t disabled = 0;            // 32-bit +0x0d
+    std::uint8_t connected = 0;           // 32-bit +0x0e
+    std::uint8_t vibration_dirty = 0;     // 32-bit +0x10
+    std::uint32_t last_packet_number = 0; // 32-bit +0x14
+    std::uint32_t current_buttons = 0;    // 32-bit +0x18
+    std::uint32_t previous_buttons = 0;   // 32-bit +0x1c
+    std::uint32_t field_20 = 0;           // 32-bit +0x20
+    std::uint32_t prev_field_20 = 0;      // 32-bit +0x24
+    float left_stick_x = 0.0f;            // 32-bit +0x28
+    float left_stick_y = 0.0f;            // 32-bit +0x2c
+    float right_stick_x = 0.0f;           // 32-bit +0x30
+    float right_stick_y = 0.0f;           // 32-bit +0x34
+    float left_trigger = 0.0f;            // 32-bit +0x38
+    float right_trigger = 0.0f;           // 32-bit +0x3c
+    std::uint16_t left_motor_speed = 0;   // 32-bit +0x40
+    std::uint16_t right_motor_speed = 0;  // 32-bit +0x42
+    float vibration_timer = 0.0f;         // 32-bit +0x44
+};
+
+/// Explicit external API hooks for controller_state_update (VA 0x4f8260).
+struct ControllerUpdateHooks {
+    std::uint32_t (*xinput_get_state)(std::uint32_t user_index,
+                                      XInputState* out_state,
+                                      void* user_data) = nullptr; // IAT 0x92d620
+    std::uint32_t (*xinput_set_state)(std::uint32_t user_index,
+                                      const XInputVibration* vibration,
+                                      void* user_data) = nullptr; // IAT 0x92d624
+    void* user_data = nullptr;
+};
+
+/// Win32 POINT equivalent for input_pointer_update (VA 0x55b940).
+struct ScreenPoint {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+};
+
+/// Window object context read through global [0xbfcc28] in input_pointer_update (VA 0x55b940).
+struct InputWindowContext {
+    std::uintptr_t hwnd = 0;             // 32-bit +0x04
+    std::int32_t viewport_origin_x = 0;  // 32-bit +0x14
+    std::int32_t viewport_origin_y = 0;  // 32-bit +0x18
+};
+
+/// Portable keyboard/mouse pointer device state updated by input_pointer_update (VA 0x55b940).
+struct InputPointerDevice {
+    static constexpr std::size_t kKeyCount = 0x100;
+    static constexpr std::size_t kKeyBindingCount = 11;
+    static constexpr std::size_t kMouseButtonCount = 5;
+
+    InputBackingState* backing = nullptr;               // 32-bit +0x04
+    std::uint32_t device_index = 0;                     // 32-bit +0x08
+    std::uint8_t is_primary = 0;                        // 32-bit +0x0c (device_index == 0)
+    std::uint8_t current_keys[kKeyCount]{};             // 32-bit +0x0d..+0x10c
+    std::uint8_t previous_keys[kKeyCount]{};            // 32-bit +0x10d..+0x20c
+    std::uint32_t key_bindings[kKeyBindingCount]{};     // 32-bit +0x210..+0x23b
+    float pointer_x = 0.0f;                             // 32-bit +0x23c
+    float pointer_y = 0.0f;                             // 32-bit +0x240
+    std::uint8_t pointer_moved = 0;                     // 32-bit +0x244
+    std::uint8_t pointer_in_bounds = 0;                 // 32-bit +0x245
+    std::uint8_t relative_mode = 0;                     // 32-bit +0x246
+    std::uint8_t normalize_to_720p = 0;                 // 32-bit +0x247
+    std::uint32_t current_mouse_buttons[kMouseButtonCount]{};  // 32-bit +0x248..+0x25b
+    std::uint32_t previous_mouse_buttons[kMouseButtonCount]{}; // 32-bit +0x25c..+0x26f
+    std::uint32_t wheel_x = 0;                          // 32-bit +0x270
+    std::uint32_t wheel_y = 0;                          // 32-bit +0x274
+};
+
+/// Explicit external API hooks for input_pointer_update (VA 0x55b940).
+struct InputPointerUpdateHooks {
+    void (*get_cursor_pos)(ScreenPoint* out_point, void* user_data) = nullptr; // IAT 0x92d570
+    void (*screen_to_client)(std::uintptr_t hwnd,
+                             ScreenPoint* point,
+                             void* user_data) = nullptr; // IAT 0x92d528
+    void (*get_viewport_size)(float* out_width,
+                              float* out_height,
+                              std::uint32_t mode,
+                              void* user_data) = nullptr; // [0xc0d408] vtable +0x10
+    void (*client_to_screen)(std::uintptr_t hwnd,
+                             ScreenPoint* point,
+                             void* user_data) = nullptr; // IAT 0x92d534
+    void (*set_cursor_pos)(std::int32_t x,
+                           std::int32_t y,
+                           void* user_data) = nullptr; // IAT 0x92d5b0
+    std::uint32_t (*read_backing_buttons)(InputBackingState* backing,
+                                          void* user_data) = nullptr; // backing vtable +0x10
+    void* user_data = nullptr;
+};
+
+/// Updates XInput controller state (original VA 0x4f8260..0x4f8635,
+/// Decomp/native/controller_state_update.S): archives button/field history,
+/// polls index-0 XInput up to 4 times, handles connect/disconnect zeroing,
+/// manages vibration expiry/dispatch/timer decrement, decodes sticks and triggers
+/// with exact deadzones/ranges/clamping when packet changed or packet==0,
+/// and writes the 11-bit remapped buttons and 6 axes to state.backing.
+void update_controller_state(ControllerState& state,
+                             float delta_time,
+                             const ControllerUpdateHooks& hooks = {});
+
+/// Updates keyboard, mouse button, wheel, pointer position, and bound-key mask
+/// (original VA 0x55b940..0x55bc93, Decomp/native/input_pointer_update.S):
+/// snapshots previous keys/mouse buttons from InputState, drains wheel fields
+/// (+0x2c/+0x30), queries/bounds-checks/re-centers/normalizes cursor position
+/// when active (or resets to -1.0f when inactive), and ORs the 11 key bindings
+/// onto backing vtable +0x10 before storing backing->buttons.
+void update_input_pointer(InputPointerDevice& device,
+                          InputState& input_state,
+                          const InputWindowContext* window,
+                          const InputPointerUpdateHooks& hooks = {});
 
 /// Maps the 27 special Unicode code points to their CP1252 byte values and passes
 /// all other 32-bit values through unchanged (original VA 0x5c2380).

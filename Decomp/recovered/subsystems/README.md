@@ -290,8 +290,12 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `named_record_narrow_data.S`, and `ui_item_text_setter.S`; completes all
    `Decomp/native/ui_*.S`, `screen_*.S`, and `named_*.S` routines).
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
-   `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
-   `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.
+   `update_input_pointer`, `deactivate_input`, `get_controller_indexed_float`,
+   `update_controller_state`, `lookup_font_glyph`, `measure_utf16_advance`, and
+   `unicode_scalar_cp1252_map` (`source-1548`..`source-1857` plus
+   `Decomp/native/controller_indexed_float_get.S`, `controller_state_update.S`,
+   and `input_pointer_update.S`; completes all
+   `Decomp/native/{controller,input,font,unicode}_*.S` routines).
 10. **`worker/`** (`integrated`): consolidates 96 first-party worker thread
     lifecycle, secondary thread setup, wide service error action, application/
     embedded/state construction, singleton setup, main application-worker loop

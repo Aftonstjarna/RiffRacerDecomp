@@ -486,11 +486,13 @@
         "Decomp/recovered/batches/source-1548",
         "Decomp/recovered/batches/source-1857",
         "Decomp/native/controller_indexed_float_get.S",
+        "Decomp/native/controller_state_update.S",
+        "Decomp/native/input_pointer_update.S",
         "Decomp/recovered/batches/source-1563",
         "Decomp/recovered/batches/source-1570",
         "Decomp/recovered/batches/source-1595"
       ],
-      "notes": "Consolidates get_input_pointer, deactivate_input, get_controller_indexed_float, lookup_font_glyph, measure_utf16_advance, and unicode_scalar_cp1252_map."
+      "notes": "Consolidates 8 input, controller, font, and Unicode routines (5 oracle-verified batches plus 3 Decomp/native/{controller,input}_*.S routines): get_input_pointer, update_input_pointer, deactivate_input, get_controller_indexed_float, update_controller_state, lookup_font_glyph, measure_utf16_advance, and unicode_scalar_cp1252_map (completes all Decomp/native/{controller,input,font,unicode}_*.S routines)."
     },
     "worker": {
       "status": "integrated",

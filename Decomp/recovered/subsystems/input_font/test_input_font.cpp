@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -295,6 +296,435 @@ void test_unicode_scalar_cp1252_map() {
     }
 }
 
+void test_update_controller_state() {
+    struct ControllerEnv {
+        std::vector<std::uint32_t> poll_indices;
+        std::vector<std::uint32_t> poll_results;
+        std::vector<XInputState> poll_states;
+        std::size_t poll_cursor = 0;
+
+        struct VibCall {
+            std::uint32_t index;
+            std::uint16_t left;
+            std::uint16_t right;
+        };
+        std::vector<VibCall> vib_calls;
+    } env{};
+
+    ControllerUpdateHooks hooks{};
+    hooks.xinput_get_state = [](std::uint32_t index, XInputState* out, void* ud) -> std::uint32_t {
+        auto* e = static_cast<ControllerEnv*>(ud);
+        e->poll_indices.push_back(index);
+        if (e->poll_cursor < e->poll_results.size()) {
+            const std::size_t i = e->poll_cursor++;
+            *out = e->poll_states[i];
+            return e->poll_results[i];
+        }
+        return kXInputDeviceNotConnected;
+    };
+    hooks.xinput_set_state = [](std::uint32_t index,
+                                const XInputVibration* vib,
+                                void* ud) -> std::uint32_t {
+        auto* e = static_cast<ControllerEnv*>(ud);
+        e->vib_calls.push_back({index, vib->left_motor_speed, vib->right_motor_speed});
+        return 0u;
+    };
+    hooks.user_data = &env;
+
+    InputBackingState backing{};
+    ControllerState state{};
+    state.backing = &backing;
+    state.controller_index = 0u;
+    state.field_20 = 0x12345678u;
+    state.current_buttons = 0x1000u;
+
+    // 1. Retry loop: fails twice with dirty payload, succeeds on attempt 3.
+    XInputState dirty{};
+    dirty.packet_number = 99u;
+    dirty.buttons = 0xffffu;
+    XInputState good{};
+    good.packet_number = 1u;
+    good.buttons = 0x1000u | 0x4000u | 0x0010u | 0x0001u | 0x0080u | 0x0100u; // 0x0100 ignored
+    good.thumb_lx = 32767;
+    good.thumb_ly = -32768;
+    good.thumb_rx = 8689;  // exact right deadzone -> 0
+    good.thumb_ry = -8690; // (-8690 + 8689 + 1) / 24078 == 0.0f
+    good.left_trigger = 1u;
+    good.right_trigger = 255u;
+
+    env.poll_results = {kXInputDeviceNotConnected, 5u, 0u};
+    env.poll_states = {dirty, dirty, good};
+    state.vibration_timer = 1.0f;
+    state.vibration_dirty = 1u;
+    state.left_motor_speed = 0x1111u;
+    state.right_motor_speed = 0x2222u;
+
+    update_controller_state(state, 0.25f, hooks);
+    assert(env.poll_indices.size() == 3u);
+    assert(state.previous_buttons == 0x1000u);
+    assert(state.prev_field_20 == 0x12345678u);
+    assert(state.connected == 1u);
+    assert(state.last_packet_number == 1u);
+    assert(state.current_buttons == good.buttons);
+    assert(state.vibration_dirty == 0u);
+    assert(state.vibration_timer == 0.75f);
+    assert(env.vib_calls.size() == 1u);
+    assert(env.vib_calls[0].index == 0u && env.vib_calls[0].left == 0x1111u &&
+           env.vib_calls[0].right == 0x2222u);
+    assert(float_bits(state.left_stick_x) == float_bits(1.0f));
+    assert(float_bits(state.left_stick_y) == float_bits(-1.0f));
+    assert(float_bits(state.right_stick_x) == float_bits(0.0f));
+    assert(float_bits(state.right_stick_y) == float_bits(0.0f));
+    assert(float_bits(state.left_trigger) == float_bits((129.0f - 30.0f) / 32737.0f));
+    assert(float_bits(state.right_trigger) == float_bits(1.0f));
+    // Remapped buttons: A(0x1) | X(0x4) | START(0x10) | DPAD_UP(0x40) | RTHUMB(0x400)
+    assert(backing.buttons == (0x001u | 0x004u | 0x010u | 0x040u | 0x400u));
+    assert(float_bits(backing.left_stick_x) == float_bits(state.left_stick_x));
+    assert(float_bits(backing.left_stick_y) == float_bits(state.left_stick_y));
+    assert(float_bits(backing.right_stick_x) == float_bits(state.right_stick_x));
+    assert(float_bits(backing.right_stick_y) == float_bits(state.right_stick_y));
+    assert(float_bits(backing.left_trigger) == float_bits(state.left_trigger));
+    assert(float_bits(backing.right_trigger) == float_bits(state.right_trigger));
+
+    // 2. Unchanged nonzero packet skips decoding; vibration_dirty==0 skips XInputSetState.
+    XInputState same_pkt{};
+    same_pkt.packet_number = 1u;
+    same_pkt.buttons = 0x2000u;
+    same_pkt.thumb_lx = 0;
+    env.poll_indices.clear();
+    env.poll_results = {0u};
+    env.poll_states = {same_pkt};
+    env.poll_cursor = 0u;
+    env.vib_calls.clear();
+
+    update_controller_state(state, 0.25f, hooks);
+    assert(env.poll_indices.size() == 1u);
+    assert(env.vib_calls.empty());
+    assert(state.vibration_timer == 0.5f);
+    assert(state.current_buttons == good.buttons); // unchanged!
+    assert(float_bits(state.left_stick_x) == float_bits(1.0f));
+
+    // 3. Vibration expiry (timer <= 0.0f) zeroes motors, sends (0, 0), and leaves timer 0.0f.
+    state.vibration_timer = 0.0f;
+    env.poll_results = {0u};
+    env.poll_states = {same_pkt};
+    env.poll_cursor = 0u;
+    update_controller_state(state, 0.5f, hooks);
+    assert(env.vib_calls.size() == 1u);
+    assert(env.vib_calls[0].left == 0u && env.vib_calls[0].right == 0u);
+    assert(state.left_motor_speed == 0u && state.right_motor_speed == 0u);
+    assert(state.vibration_timer == 0.0f);
+    assert(state.vibration_dirty == 0u);
+
+    // 4. NaN vibration_timer neither resets motors nor decrements timer.
+    state.left_motor_speed = 0x5555u;
+    state.right_motor_speed = 0x6666u;
+    state.vibration_timer = float_from_bits(0x7fc00001u);
+    env.vib_calls.clear();
+    env.poll_results = {0u};
+    env.poll_states = {same_pkt};
+    env.poll_cursor = 0u;
+    update_controller_state(state, 0.25f, hooks);
+    assert(env.vib_calls.empty());
+    assert(state.left_motor_speed == 0x5555u && state.right_motor_speed == 0x6666u);
+    assert(float_bits(state.vibration_timer) == 0x7fc00001u);
+
+    // 5. All 4 polls fail -> connected-to-disconnected transition zeroes buttons and 6 axes.
+    state.vibration_timer = 1.0f;
+    state.vibration_dirty = 1u;
+    env.poll_indices.clear();
+    env.poll_results = {1u, 2u, 3u, 4u};
+    env.poll_states = {dirty, dirty, dirty, dirty};
+    env.poll_cursor = 0u;
+    env.vib_calls.clear();
+    update_controller_state(state, 0.25f, hooks);
+    assert(env.poll_indices.size() == 4u);
+    assert(state.connected == 0u);
+    assert(env.vib_calls.empty()); // not connected -> no XInputSetState
+    assert(state.vibration_dirty == 0u);
+    assert(state.vibration_timer == 0.75f);
+    assert(state.current_buttons == 0u);
+    assert(state.left_stick_x == 0.0f && state.left_stick_y == 0.0f);
+    assert(state.right_stick_x == 0.0f && state.right_stick_y == 0.0f);
+    assert(state.left_trigger == 0.0f && state.right_trigger == 0.0f);
+    assert(backing.buttons == 0u && backing.right_trigger == 0.0f);
+
+    // 6. Already disconnected does NOT clear pre-existing buttons/axes; nonzero index never polls.
+    state.controller_index = 1u;
+    state.connected = 0u;
+    state.current_buttons = 0x2000u; // B -> 0x2
+    state.left_stick_x = 0.5f;
+    env.poll_indices.clear();
+    update_controller_state(state, 0.0f, hooks);
+    assert(env.poll_indices.empty());
+    assert(state.connected == 0u);
+    assert(state.current_buttons == 0x2000u);
+    assert(state.left_stick_x == 0.5f);
+    assert(backing.buttons == 0x002u);
+    assert(backing.left_stick_x == 0.5f);
+
+    // 7. Disabled flag forces disconnect even when index-0 poll succeeds.
+    state.controller_index = 0u;
+    state.connected = 1u;
+    state.disabled = 1u;
+    env.poll_results = {0u};
+    env.poll_states = {good};
+    env.poll_cursor = 0u;
+    update_controller_state(state, 0.0f, hooks);
+    assert(state.connected == 0u);
+    assert(state.current_buttons == 0u);
+    assert(state.left_stick_x == 0.0f);
+
+    // 8. Packet 0 -> 0 still decodes, exhaustive 256-value trigger check, stick boundaries,
+    // and full 11-bit button mapping verification.
+    state.disabled = 0u;
+    state.last_packet_number = 0u;
+    for (std::uint32_t t = 0u; t < 256u; ++t) {
+        XInputState pkt{};
+        pkt.packet_number = 0u;
+        pkt.left_trigger = static_cast<std::uint8_t>(t);
+        pkt.right_trigger = static_cast<std::uint8_t>(255u - t);
+        env.poll_results = {0u};
+        env.poll_states = {pkt};
+        env.poll_cursor = 0u;
+        update_controller_state(state, 0.0f, hooks);
+
+        auto expected_trigger = [](std::uint32_t raw) -> float {
+            const float scaled = static_cast<float>(raw) * 129.0f;
+            if (scaled <= 30.0f) {
+                return 0.0f;
+            }
+            const float v = (scaled - 30.0f) / 32737.0f;
+            return (v >= 1.0f) ? 1.0f : v;
+        };
+        assert(float_bits(state.left_trigger) == float_bits(expected_trigger(t)));
+        assert(float_bits(state.right_trigger) == float_bits(expected_trigger(255u - t)));
+    }
+
+    // Stick deadzone +/-1 boundary checks.
+    XInputState stick_pkt{};
+    stick_pkt.packet_number = 0u;
+    stick_pkt.thumb_lx = 7850;
+    stick_pkt.thumb_ly = -7851;
+    stick_pkt.thumb_rx = 8690;
+    stick_pkt.thumb_ry = -8691;
+    env.poll_results = {0u};
+    env.poll_states = {stick_pkt};
+    env.poll_cursor = 0u;
+    update_controller_state(state, 0.0f, hooks);
+    assert(float_bits(state.left_stick_x) == float_bits(1.0f / 24918.0f));
+    assert(float_bits(state.left_stick_y) == float_bits(-1.0f / 24918.0f));
+    assert(float_bits(state.right_stick_x) == float_bits(1.0f / 24078.0f));
+    assert(float_bits(state.right_stick_y) == float_bits(-1.0f / 24078.0f));
+
+    // All 11 individual button mappings.
+    const std::pair<std::uint16_t, std::uint32_t> kButtonMap[] = {
+        {0x1000u, 0x001u}, {0x2000u, 0x002u}, {0x4000u, 0x004u}, {0x8000u, 0x008u},
+        {0x0010u, 0x010u}, {0x0020u, 0x020u}, {0x0001u, 0x040u}, {0x0002u, 0x080u},
+        {0x0004u, 0x100u}, {0x0008u, 0x200u}, {0x0080u, 0x400u},
+    };
+    for (const auto& entry : kButtonMap) {
+        XInputState bp{};
+        bp.packet_number = 0u;
+        bp.buttons = entry.first;
+        env.poll_results = {0u};
+        env.poll_states = {bp};
+        env.poll_cursor = 0u;
+        update_controller_state(state, 0.0f, hooks);
+        assert(backing.buttons == entry.second);
+    }
+    // Unmapped bits produce 0.
+    XInputState unmapped{};
+    unmapped.packet_number = 0u;
+    unmapped.buttons = 0x0040u | 0x0100u | 0x0200u | 0x0400u | 0x0800u;
+    env.poll_results = {0u};
+    env.poll_states = {unmapped};
+    env.poll_cursor = 0u;
+    update_controller_state(state, 0.0f, hooks);
+    assert(backing.buttons == 0u);
+}
+
+void test_update_input_pointer() {
+    struct PointerEnv {
+        std::vector<std::string> events;
+        ScreenPoint cursor_screen{};
+        std::int32_t client_offset_x = 100;
+        std::int32_t client_offset_y = 50;
+        float viewport_w = 1280.0f;
+        float viewport_h = 720.0f;
+        std::uint32_t viewport_mode_arg = 0xffffffffu;
+        std::uintptr_t last_hwnd = 0u;
+        ScreenPoint set_cursor_arg{};
+        std::uint32_t base_buttons = 0u;
+    } env{};
+
+    InputPointerUpdateHooks hooks{};
+    hooks.get_cursor_pos = [](ScreenPoint* pt, void* ud) {
+        auto* e = static_cast<PointerEnv*>(ud);
+        e->events.push_back("get_cursor_pos");
+        *pt = e->cursor_screen;
+    };
+    hooks.screen_to_client = [](std::uintptr_t hwnd, ScreenPoint* pt, void* ud) {
+        auto* e = static_cast<PointerEnv*>(ud);
+        e->events.push_back("screen_to_client");
+        e->last_hwnd = hwnd;
+        pt->x -= e->client_offset_x;
+        pt->y -= e->client_offset_y;
+    };
+    hooks.get_viewport_size = [](float* w, float* h, std::uint32_t mode, void* ud) {
+        auto* e = static_cast<PointerEnv*>(ud);
+        e->events.push_back("get_viewport_size");
+        e->viewport_mode_arg = mode;
+        *w = e->viewport_w;
+        *h = e->viewport_h;
+    };
+    hooks.client_to_screen = [](std::uintptr_t hwnd, ScreenPoint* pt, void* ud) {
+        auto* e = static_cast<PointerEnv*>(ud);
+        e->events.push_back("client_to_screen");
+        e->last_hwnd = hwnd;
+        pt->x += e->client_offset_x;
+        pt->y += e->client_offset_y;
+    };
+    hooks.set_cursor_pos = [](std::int32_t x, std::int32_t y, void* ud) {
+        auto* e = static_cast<PointerEnv*>(ud);
+        e->events.push_back("set_cursor_pos");
+        e->set_cursor_arg = {x, y};
+    };
+    hooks.read_backing_buttons = [](InputBackingState* backing, void* ud) -> std::uint32_t {
+        auto* e = static_cast<PointerEnv*>(ud);
+        e->events.push_back("read_backing_buttons");
+        (void)backing;
+        return e->base_buttons;
+    };
+    hooks.user_data = &env;
+
+    InputBackingState backing{};
+    InputState input_state{};
+    InputWindowContext window{};
+    window.hwnd = 0x12345u;
+    window.viewport_origin_x = 10;
+    window.viewport_origin_y = 20;
+
+    InputPointerDevice device{};
+    device.backing = &backing;
+    device.device_index = 0u;
+    for (std::uint32_t i = 0u; i < InputPointerDevice::kKeyBindingCount; ++i) {
+        device.key_bindings[i] = 0x41u + i; // 'A'..'K'
+    }
+
+    // Seed prior state to verify snapshot rotation.
+    device.current_keys[0x41] = 1u;
+    device.current_mouse_buttons[0] = 7u;
+    input_state.input_bytes[0x42] = 1u; // bit 1 -> 0x002
+    input_state.input_bytes[0x4b] = 1u; // bit 10 -> 0x400
+    input_state.fields_18_38[0] = 11u;
+    input_state.fields_18_38[4] = 55u;
+    input_state.fields_18_38[5] = 120u; // wheel_x
+    input_state.fields_18_38[6] = 240u; // wheel_y
+    input_state.fields_18_38[7] = 999u; // untouched
+    input_state.active = 0u;
+    env.base_buttons = 0x800u;
+
+    // 1. Inactive mode: resets pointer to (-1, -1), skips cursor/viewport hooks, still ORs keys.
+    update_input_pointer(device, input_state, nullptr, hooks);
+    assert((env.events == std::vector<std::string>{"read_backing_buttons"}));
+    assert(device.is_primary == 1u);
+    assert(device.previous_keys[0x41] == 1u && device.current_keys[0x41] == 0u);
+    assert(device.current_keys[0x42] == 1u);
+    assert(device.previous_mouse_buttons[0] == 7u && device.current_mouse_buttons[0] == 11u);
+    assert(device.current_mouse_buttons[4] == 55u);
+    assert(device.wheel_x == 120u && device.wheel_y == 240u);
+    assert(input_state.fields_18_38[5] == 0u && input_state.fields_18_38[6] == 0u);
+    assert(input_state.fields_18_38[7] == 999u);
+    assert(device.pointer_moved == 0u && device.pointer_in_bounds == 0u);
+    assert(float_bits(device.pointer_x) == float_bits(-1.0f));
+    assert(float_bits(device.pointer_y) == float_bits(-1.0f));
+    assert(backing.buttons == (0x800u | 0x002u | 0x400u));
+
+    // 2. Active absolute mode (in bounds, moved then stationary).
+    input_state.active = 1u;
+    device.device_index = 2u; // non-primary
+    env.cursor_screen = {100 + 10 + 300, 50 + 20 + 200}; // client (310, 220) -> viewport (300, 200)
+    env.events.clear();
+    update_input_pointer(device, input_state, &window, hooks);
+    assert((env.events == std::vector<std::string>{
+                              "get_cursor_pos", "screen_to_client", "get_viewport_size",
+                              "read_backing_buttons"}));
+    assert(device.is_primary == 0u);
+    assert(env.last_hwnd == 0x12345u);
+    assert(env.viewport_mode_arg == 0u);
+    assert(device.pointer_x == 300.0f && device.pointer_y == 200.0f);
+    assert(device.pointer_in_bounds == 1u);
+    assert(device.pointer_moved == 1u);
+
+    // Same cursor position -> pointer_moved == 0.
+    env.events.clear();
+    update_input_pointer(device, input_state, &window, hooks);
+    assert(device.pointer_x == 300.0f && device.pointer_y == 200.0f);
+    assert(device.pointer_in_bounds == 1u);
+    assert(device.pointer_moved == 0u);
+
+    // Out-of-bounds exact boundary: x == viewport_width is OOB (strict width > x).
+    env.cursor_screen = {100 + 10 + 1280, 50 + 20 + 0};
+    update_input_pointer(device, input_state, &window, hooks);
+    assert(device.pointer_x == 1280.0f && device.pointer_y == 0.0f);
+    assert(device.pointer_in_bounds == 0u);
+    assert(device.pointer_moved == 1u);
+
+    // 3. Relative mode with odd viewport dimensions: checks trunc(half) for SetCursorPos
+    //    versus float half subtraction for pointer_x/y.
+    device.relative_mode = 1u;
+    device.normalize_to_720p = 0u;
+    env.viewport_w = 1281.0f;
+    env.viewport_h = 721.0f;
+    env.cursor_screen = {100 + 10 + 650, 50 + 20 + 350};
+    env.events.clear();
+    update_input_pointer(device, input_state, &window, hooks);
+    assert((env.events == std::vector<std::string>{
+                              "get_cursor_pos", "screen_to_client", "get_viewport_size",
+                              "client_to_screen", "set_cursor_pos", "read_backing_buttons"}));
+    assert(device.pointer_in_bounds == 1u);
+    // trunc(640.5) = 640, + origin_x(10) + client_offset_x(100) = 750
+    // trunc(360.5) = 360, + origin_y(20) + client_offset_y(50)  = 430
+    assert(env.set_cursor_arg.x == 750 && env.set_cursor_arg.y == 430);
+    assert(device.pointer_x == 650.0f - 640.5f);
+    assert(device.pointer_y == 350.0f - 360.5f);
+
+    // 4. Relative + 720p normalization mode on 1920x1080 viewport (scale 1.5x).
+    device.relative_mode = 1u;
+    device.normalize_to_720p = 1u;
+    env.viewport_w = 1920.0f;
+    env.viewport_h = 1080.0f;
+    // Viewport center is (960, 540); cursor at (975, 510) -> delta (+15, -30) -> normalized (+10, -20).
+    env.cursor_screen = {100 + 10 + 975, 50 + 20 + 510};
+    update_input_pointer(device, input_state, &window, hooks);
+    assert(env.set_cursor_arg.x == 100 + 10 + 960);
+    assert(env.set_cursor_arg.y == 50 + 20 + 540);
+    assert(device.pointer_x == 10.0f);
+    assert(device.pointer_y == -20.0f);
+    assert(device.pointer_moved == 1u);
+
+    // 5. Absolute + 720p normalization mode on 1920x1080 viewport.
+    device.relative_mode = 0u;
+    device.normalize_to_720p = 1u;
+    env.cursor_screen = {100 + 10 + 960, 50 + 20 + 540};
+    update_input_pointer(device, input_state, &window, hooks);
+    assert(device.pointer_x == 640.0f && device.pointer_y == 360.0f);
+
+    // 6. All 11 key bindings + out-of-range binding index safely ignored.
+    std::memset(input_state.input_bytes, 0, sizeof(input_state.input_bytes));
+    for (std::uint32_t i = 0u; i < InputPointerDevice::kKeyBindingCount; ++i) {
+        input_state.input_bytes[0x41u + i] = 1u;
+    }
+    env.base_buttons = 0u;
+    update_input_pointer(device, input_state, &window, hooks);
+    assert(backing.buttons == 0x7ffu);
+
+    device.key_bindings[0] = 0x999u; // out of range -> safely ignored
+    update_input_pointer(device, input_state, &window, hooks);
+    assert(backing.buttons == 0x7feu);
+}
+
 } // namespace
 
 int main() {
@@ -303,6 +733,8 @@ int main() {
     test_controller_indexed_float_get();
     test_font_lookup_and_utf16_advance();
     test_unicode_scalar_cp1252_map();
+    test_update_controller_state();
+    test_update_input_pointer();
     std::printf("PASS: test-input-font\n");
     return 0;
 }
