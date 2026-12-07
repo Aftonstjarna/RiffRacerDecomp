@@ -16,7 +16,10 @@
 //   fit_dimensions,viewport_size,display_modes,effect_target,aux_target_a,
 //   graphics_frame_interval,screenshot_capture_write,
 //   render_target_dimensions_initialize,graphics_error_message,
-//   cp1252_wide_construct,graphics_startup_wide_message}.S,
+//   cp1252_wide_construct,graphics_startup_wide_message,
+//   graphics_lock_initialize,shader_pair_create,graphics_capabilities,
+//   vertex_declarations,device_create,graphics_startup,
+//   model_viewer_overlay_text}.S,
 // and consolidated oracle-verified batches:
 //   Shader: source-56, source-60, source-200, source-203, source-249, source-251,
 //           source-252, source-253, source-383, source-570
@@ -2279,5 +2282,550 @@ std::u16string construct_cp1252_wide_string(const char* narrow_text,
 // message to UTF-16, fetches localized title ID 1 from the service, and displays MessageBoxW(MB_ICONERROR).
 void show_graphics_startup_wide_message(const std::string& narrow_message,
                                         const GraphicsStartupMessageHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Consolidated Graphics Startup, Manager Lock, Capabilities, Device Creation,
+// Vertex Declarations, Shader Pair Creation, and Model Viewer Overlay (7)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kGraphicsManagerVtable = 0x009fff28u;
+inline constexpr std::uint32_t kGraphicsLockSpinCount = 0x80001000u;
+inline constexpr std::uint32_t kGraphicsManagerPointerReserveCount = 0x100u;
+inline constexpr std::uint32_t kGraphicsManagerRecord16ReserveCount = 0x18u;
+inline constexpr std::uint32_t kGraphicsStartupVectorReserveCount = 0x400u;
+
+inline constexpr std::uint32_t kD3dSdkVersion = 0x20u;
+inline constexpr std::uint32_t kD3dDevTypeHal = 1u;
+inline constexpr std::uint32_t kD3dUsageRenderTarget = 1u;
+inline constexpr std::uint32_t kD3dUsageDepthStencil = 2u;
+inline constexpr std::uint32_t kD3dRtypeSurface = 1u;
+inline constexpr std::uint32_t kD3dRtypeTexture = 3u;
+inline constexpr std::uint32_t kFormatR5G6B5 = 0x17u;
+inline constexpr std::uint32_t kFormatX1R5G5B5 = 0x18u;
+inline constexpr std::uint32_t kFormatA4R4G4B4 = 0x1au;
+inline constexpr std::uint32_t kFormatA8 = 0x1cu;
+inline constexpr std::uint32_t kFormatA2B10G10R10 = 0x1fu;
+inline constexpr std::uint32_t kFormatG16R16 = 0x22u;
+inline constexpr std::uint32_t kFormatA2R10G10B10 = 0x23u;
+inline constexpr std::uint32_t kFormatA16B16G16R16 = 0x24u;
+inline constexpr std::uint32_t kFormatL8 = 0x32u;
+inline constexpr std::uint32_t kFormatA8L8 = 0x33u;
+inline constexpr std::uint32_t kFormatA4L4 = 0x34u;
+inline constexpr std::uint32_t kFormatD32 = 0x47u;
+inline constexpr std::uint32_t kFormatD15S1 = 0x49u;
+inline constexpr std::uint32_t kFormatD24S8 = 0x4bu;
+inline constexpr std::uint32_t kFormatD24X8 = 0x4du;
+inline constexpr std::uint32_t kFormatD24X4S4 = 0x4fu;
+inline constexpr std::uint32_t kFormatD16 = 0x50u;
+inline constexpr std::uint32_t kFormatL16 = 0x51u;
+inline constexpr std::uint32_t kFormatR16F = 0x6fu;
+inline constexpr std::uint32_t kFormatR32F = 0x72u;
+inline constexpr std::uint32_t kD3dDevCapsHwTransformAndLight = 0x10000u;
+inline constexpr std::uint32_t kD3dDevCapsPureDevice = 0x100000u;
+inline constexpr std::uint32_t kD3dCreateSoftwareVertexProcessing = 0x20u;
+inline constexpr std::uint32_t kD3dCreateHardwareVertexProcessing = 0x40u;
+inline constexpr std::uint32_t kD3dCreatePureDevice = 0x10u;
+inline constexpr std::uint32_t kD3dSwapEffectDiscard = 1u;
+
+inline constexpr std::size_t kVertexDeclarationCount = 33u;
+inline constexpr std::uint32_t kFallbackViewportWidth = 1280u;  // 0x500
+inline constexpr std::uint32_t kFallbackViewportHeight = 720u;  // 0x2d0
+inline constexpr std::uint32_t kScratchVertexBytes = 0x1000000u;
+inline constexpr std::uint32_t kScratchIndexCount = 0x60000u;
+inline constexpr std::uint32_t kD3dxDefaultNonPow2 = 0xfffffffeu;
+inline constexpr std::uint32_t kD3dxDefault = 0xffffffffu;
+inline constexpr std::uint32_t kD3dPoolDefault = 0u;
+inline constexpr std::uint32_t kD3dPoolManaged = 1u;
+inline constexpr std::uint32_t kEmbeddedBlankTextureVa = 0x00baaf88u;
+inline constexpr std::uint32_t kEmbeddedBlankTextureSize = 0x15u;
+inline constexpr std::uint32_t kEmbeddedDebugFontTextureVa = 0x00baafa0u;
+inline constexpr std::uint32_t kEmbeddedDebugFontTextureSize = 0x1840u;
+inline constexpr std::uint32_t kEmbeddedDebugBackingTextureVa = 0x00baacc8u;
+inline constexpr std::uint32_t kEmbeddedDebugBackingTextureSize = 0x2c0u;
+
+inline constexpr std::uint32_t kModelViewerBoneColumnRows = 69u; // 0x45
+inline constexpr std::uint32_t kModelViewerBoneColumnWidth = 30u;
+inline constexpr float kModelViewerBoneSphereRadius = 0.1f;      // 0x3dcccccd
+inline constexpr std::uint32_t kModelViewerRenderStatsMask = 0xffffu;
+inline constexpr std::uint32_t kModelViewerBtnTogglePause = 0x1u;
+inline constexpr std::uint32_t kModelViewerBtnStepFrame = 0x2u;
+inline constexpr std::uint32_t kModelViewerBtnToggleBoneNames = 0x4u;
+inline constexpr std::uint32_t kModelViewerBtnToggleBones = 0x8u;
+inline constexpr std::uint32_t kModelViewerBtnToggleRenderStats = 0x10u;
+
+struct GraphicsManagerPointerVector {
+    std::uint32_t* begin = nullptr;
+    std::uint32_t* end = nullptr;
+    std::uint32_t* capacity_end = nullptr;
+};
+
+// 0x264-byte graphics resource/render-target manager singleton ([0xbfcd0c]).
+struct GraphicsManagerState {
+    std::uint32_t vtable = 0;                                       // +0x00
+    std::uint8_t flag_04 = 0;                                       // +0x04
+    RenderTargetDimensions dims{};                                  // +0x08..+0xd3
+    std::uint16_t word_10 = 0;                                      // +0x10
+    std::uint32_t field_14 = 0;                                     // +0x14
+    std::uint32_t field_18 = 0;                                     // +0x18
+    std::uint32_t slots_d4[RenderTargetDimensions::kSlotCount]{};   // +0xd4..+0x12f
+    std::uint32_t slots_130[RenderTargetDimensions::kSlotCount]{};  // +0x130..+0x18b
+    std::uint32_t fields_18c[12]{};                                 // +0x18c..+0x1bb
+    std::uint8_t flag_1bc = 0;                                      // +0x1bc
+    GraphicsSlot16Vector records_1c0{};                             // +0x1c0..+0x1cb
+    std::uint32_t sentinel_1cc[12]{};                               // +0x1cc..+0x1fb
+    GraphicsManagerPointerVector ptrs_1fc{};                        // +0x1fc..+0x207
+    void* lock_208 = nullptr;                                       // +0x208 (CRITICAL_SECTION)
+    GraphicsManagerPointerVector ptrs_220{};                        // +0x220..+0x22b
+    GraphicsManagerPointerVector ptrs_22c{};                        // +0x22c..+0x237
+    std::uint32_t extra_238[9]{};                                   // +0x238..+0x25b
+    std::uint32_t field_25c = 0;                                    // +0x25c
+    std::uint32_t field_260 = 0;                                    // +0x260
+};
+
+struct GraphicsManagerLockInitHooks {
+    void (*initialize_critical_section_and_spin_count)(void* lock,
+                                                       std::uint32_t spin_count,
+                                                       void* user_data) = nullptr;
+    void (*reserve_u32_vector)(GraphicsManagerPointerVector& vec,
+                               std::uint32_t capacity,
+                               void* user_data) = nullptr;
+    void (*reserve_slot16_vector)(GraphicsSlot16Vector& vec,
+                                  std::uint32_t capacity,
+                                  void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct ShaderPairCreateHooks {
+    std::int32_t (*create_vertex_shader)(GraphicsDevice* device,
+                                         const void* bytecode,
+                                         ComResource** out_shader,
+                                         void* user_data) = nullptr;
+    std::int32_t (*create_pixel_shader)(GraphicsDevice* device,
+                                        const void* bytecode,
+                                        ComResource** out_shader,
+                                        void* user_data) = nullptr;
+    std::int32_t (*get_shader_constant_table)(const void* bytecode,
+                                              ComResource** out_table,
+                                              void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsCapabilitiesState {
+    std::string error_54;                   // +0x54
+    std::uint32_t adapter_6c = 0;           // +0x6c
+    Direct3D9* d3d9_70 = nullptr;           // +0x70
+    DeviceCapsState caps_state{};           // +0x54/+0xbc/+0xd8/+0xdc/+0x144/+0x14c/+0x170
+    std::uint32_t dev_caps_9c = 0;          // +0x9c (D3DCAPS9::DevCaps)
+    std::uint32_t max_anisotropy_ec = 0;    // +0xec (D3DCAPS9::MaxAnisotropy)
+    std::uint32_t device_type_1b0 = 0;      // +0x1b0
+    std::uint32_t behavior_flags_1b4 = 0;   // +0x1b4
+    std::uint32_t backbuffer_format_1c0 = 0;// +0x1c0
+    std::uint32_t backbuffer_count_1c4 = 0; // +0x1c4
+    std::uint32_t multisample_quality_1cc = 0; // +0x1cc
+    std::uint32_t swap_effect_1d0 = 0;      // +0x1d0
+    std::uint32_t focus_window_1d4 = 0;     // +0x1d4
+    std::uint32_t enable_auto_depth_stencil_1dc = 0; // +0x1dc
+    std::uint32_t depth_format_1e0 = 0;     // +0x1e0
+    std::uint32_t presentation_interval_1ec = 0; // +0x1ec
+    std::uint32_t intensity_format_1f0 = 0; // +0x1f0
+    std::uint32_t intensity_alpha_format_1f4 = 0; // +0x1f4
+    std::uint32_t colour_format_1f8 = 0;    // +0x1f8
+    std::uint32_t effect_format_1fc = 0;    // +0x1fc
+    std::uint32_t multisample_type_200 = 0; // +0x200
+    std::uint8_t has_stencil_208 = 0;       // +0x208
+    D3dDisplayMode adapter_mode_26c{};      // +0x26c..+0x27b
+    std::vector<DisplayMode> modes_27c;     // +0x27c..+0x284
+    std::uint32_t multisample_mask_288 = 0; // +0x288
+    std::uint8_t effect_enabled_4bc = 0;    // +0x4bc
+    std::uint8_t prefer_16bit_4be = 0;      // +0x4be
+    std::uint32_t max_anisotropy_9a4 = 0;   // +0x9a4
+};
+
+struct GraphicsCapabilitiesHooks {
+    void* (*get_module_handle_a)(const char* module_name, void* user_data) = nullptr;
+    Direct3D9* (*direct3d_create9)(std::uint32_t sdk_version, void* user_data) = nullptr;
+    std::uint32_t (*get_last_error)(void* user_data) = nullptr;
+    void (*release_d3d9)(Direct3D9* d3d9, void* user_data) = nullptr;
+    std::int32_t (*check_device_format)(Direct3D9* d3d9,
+                                        std::uint32_t adapter,
+                                        std::uint32_t device_type,
+                                        std::uint32_t adapter_format,
+                                        std::uint32_t usage,
+                                        std::uint32_t rtype,
+                                        std::uint32_t check_format,
+                                        void* user_data) = nullptr;
+    std::int32_t (*check_depth_stencil_match)(Direct3D9* d3d9,
+                                              std::uint32_t adapter,
+                                              std::uint32_t device_type,
+                                              std::uint32_t adapter_format,
+                                              std::uint32_t render_target_format,
+                                              std::uint32_t depth_stencil_format,
+                                              void* user_data) = nullptr;
+    std::int32_t (*get_device_caps)(Direct3D9* d3d9,
+                                    std::uint32_t adapter,
+                                    std::uint32_t device_type,
+                                    GraphicsCapabilitiesState& out_caps,
+                                    void* user_data) = nullptr;
+    bool (*check_minimum_caps_hook)(GraphicsCapabilitiesState& state,
+                                    std::uint8_t* force_sw_vertex,
+                                    void* user_data) = nullptr;
+    bool (*enumerate_display_modes_hook)(GraphicsCapabilitiesState& state,
+                                         std::uint32_t adapter,
+                                         std::uint32_t device_type,
+                                         std::uint32_t windowed_format,
+                                         std::uint32_t fullscreen_format,
+                                         std::uint32_t depth_format,
+                                         void* user_data) = nullptr;
+    GraphicsErrorMessageHooks error_message_hooks{};
+    GraphicsErrorFormatHooks error_format_hooks{};
+    MinimumCapsHooks minimum_caps_hooks{};
+    DisplayModesHooks display_modes_hooks{};
+    void* user_data = nullptr;
+};
+
+struct VertexElement9 {
+    std::uint16_t stream = 0;
+    std::uint16_t offset = 0;
+    std::uint8_t type = 0;
+    std::uint8_t method = 0;
+    std::uint8_t usage = 0;
+    std::uint8_t usage_index = 0;
+};
+static_assert(sizeof(VertexElement9) == 8, "VertexElement9 size mismatch");
+
+struct VertexDeclarationsState {
+    std::string error_54;
+    GraphicsDevice* device_78 = nullptr;
+    ComResource* declarations_298[kVertexDeclarationCount]{};
+    std::uint32_t strides_31c[kVertexDeclarationCount]{};
+};
+
+struct VertexDeclarationsHooks {
+    std::int32_t (*create_vertex_declaration)(GraphicsDevice* device,
+                                              const VertexElement9* elements,
+                                              ComResource** out_decl,
+                                              void* user_data) = nullptr;
+    void (*destroy_device_hook)(VertexDeclarationsState& state, void* user_data) = nullptr;
+    GraphicsErrorFormatHooks error_hooks{};
+    void* user_data = nullptr;
+};
+
+struct D3dDisplayModeEx {
+    std::uint32_t size = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t refresh_rate = 0;
+    std::uint32_t format = 0;
+    std::uint32_t scanline_ordering = 0;
+};
+static_assert(sizeof(D3dDisplayModeEx) == 24, "D3dDisplayModeEx size mismatch");
+
+struct PresentParameters56 {
+    std::uint32_t backbuffer_width = 0;          // +0x1b8
+    std::uint32_t backbuffer_height = 0;         // +0x1bc
+    std::uint32_t backbuffer_format = 0;         // +0x1c0
+    std::uint32_t backbuffer_count = 0;          // +0x1c4
+    std::uint32_t multisample_type = 0;          // +0x1c8
+    std::uint32_t multisample_quality = 0;       // +0x1cc
+    std::uint32_t swap_effect = 0;               // +0x1d0
+    std::uint32_t focus_window = 0;              // +0x1d4
+    std::uint32_t windowed = 0;                  // +0x1d8
+    std::uint32_t enable_auto_depth_stencil = 0; // +0x1dc
+    std::uint32_t auto_depth_stencil_format = 0; // +0x1e0
+    std::uint32_t flags = 0;                     // +0x1e4
+    std::uint32_t fullscreen_refresh_rate = 0;   // +0x1e8
+    std::uint32_t presentation_interval = 0;     // +0x1ec
+};
+static_assert(sizeof(PresentParameters56) == 56, "PresentParameters56 size mismatch");
+
+struct GraphicsDeviceCreateState {
+    std::string error_54;
+    std::uint32_t adapter_6c = 0;
+    Direct3D9* d3d9_70 = nullptr;
+    Direct3D9* d3d9ex_74 = nullptr;
+    GraphicsDevice* device_78 = nullptr;
+    GraphicsDevice* device_ex_7c = nullptr;
+    std::uint8_t flag_9e = 0;
+    std::uint32_t device_type_1b0 = 0;
+    std::uint32_t behavior_flags_1b4 = 0;
+    PresentParameters56 present_params{};
+    ComResource* blank_texture_204 = nullptr;
+    ScratchBuffer scratch_214{};
+    ComResource* debug_font_texture_28c = nullptr;
+    ComResource* debug_backing_texture_290 = nullptr;
+    std::uint8_t fullscreen_4bf = 0;
+    GraphicsRenderTargetsState* render_targets = nullptr;
+    VertexDeclarationsState* vertex_decls = nullptr;
+    DeviceCachedState* cached_state = nullptr;
+    DeviceQueryState* query_state = nullptr;
+};
+
+struct GraphicsDeviceCreateHooks {
+    std::int32_t (*create_device_ex)(Direct3D9* d3d9ex,
+                                     std::uint32_t adapter,
+                                     std::uint32_t device_type,
+                                     std::uint32_t focus_window,
+                                     std::uint32_t behavior_flags,
+                                     PresentParameters56* present_params,
+                                     D3dDisplayModeEx* fullscreen_display_mode,
+                                     GraphicsDevice** out_device_ex,
+                                     void* user_data) = nullptr;
+    std::int32_t (*create_device)(Direct3D9* d3d9,
+                                  std::uint32_t adapter,
+                                  std::uint32_t device_type,
+                                  std::uint32_t focus_window,
+                                  std::uint32_t behavior_flags,
+                                  PresentParameters56* present_params,
+                                  GraphicsDevice** out_device,
+                                  void* user_data) = nullptr;
+    void (*set_viewport_size)(GraphicsDeviceCreateState& state,
+                              std::uint32_t width,
+                              std::uint32_t height,
+                              void* user_data) = nullptr;
+    void (*build_presentation_parameters)(GraphicsDeviceCreateState& state,
+                                          void* user_data) = nullptr;
+    bool (*create_colour_targets_hook)(GraphicsDeviceCreateState& state,
+                                       void* user_data) = nullptr;
+    bool (*create_effect_target_hook)(GraphicsDeviceCreateState& state,
+                                      void* user_data) = nullptr;
+    std::int32_t (*allocate_scratch)(ScratchBuffer& buffer,
+                                     GraphicsDevice* device,
+                                     std::uint8_t dynamic,
+                                     std::uint32_t vertex_bytes,
+                                     std::uint32_t index_count,
+                                     void* user_data) = nullptr;
+    bool (*create_vertex_declarations_hook)(GraphicsDeviceCreateState& state,
+                                            void* user_data) = nullptr;
+    std::int32_t (*create_texture_from_memory_ex)(GraphicsDevice* device,
+                                                  std::uint32_t data_va,
+                                                  std::uint32_t data_size,
+                                                  std::uint32_t width,
+                                                  std::uint32_t height,
+                                                  std::uint32_t mip_levels,
+                                                  std::uint32_t usage,
+                                                  std::uint32_t format,
+                                                  std::uint32_t pool,
+                                                  std::uint32_t filter,
+                                                  std::uint32_t mip_filter,
+                                                  std::uint32_t color_key,
+                                                  ComResource** out_texture,
+                                                  void* user_data) = nullptr;
+    void (*create_queries_hook)(GraphicsDeviceCreateState& state, void* user_data) = nullptr;
+    void (*reset_defaults_hook)(GraphicsDeviceCreateState& state, void* user_data) = nullptr;
+    void (*destroy_device_hook)(GraphicsDeviceCreateState& state, void* user_data) = nullptr;
+    GraphicsErrorFormatHooks error_hooks{};
+    VertexDeclarationsHooks vertex_decls_hooks{};
+    DeviceQueryHooks query_hooks{};
+    void* user_data = nullptr;
+};
+
+struct GraphicsStartupGlobals {
+    GraphicsShutdownVector* vector_bfcd18 = nullptr;
+    void* shader_manager_bfcd04 = nullptr;
+    GraphicsManagerState* manager_bfcd0c = nullptr;
+    void* object_bfcd00 = nullptr;
+    ShutdownBufferRecords* shutdown_buffers_bfcc70 = nullptr;
+    void* object_bfcd10 = nullptr;
+    WindowState* window_bfcc28 = nullptr;
+    std::uint32_t window_field_24 = 0;
+    std::uint16_t window_word_28 = 0;
+    std::uint8_t window_active_2a = 0;
+};
+
+struct GraphicsStartupState {
+    std::uint8_t shutting_down_50 = 1;
+    std::string error_54;
+    GraphicsDevice* device_78 = nullptr;
+    std::uint32_t backbuffer_width_1b8 = 0;
+    std::uint32_t backbuffer_height_1bc = 0;
+    std::int32_t window_pos_x_20c = 0;
+    std::int32_t window_pos_y_210 = 0;
+    GraphicsDevice* worker_device_3a0 = nullptr;
+    std::uint32_t worker_thread_id_3a4 = 0;
+    std::uint8_t flushing_414 = 0;
+    std::uint32_t handles_458[4]{};
+    std::uint32_t requested_width_48c = 0;
+    std::uint32_t requested_height_490 = 0;
+    std::uint8_t fullscreen_4bf = 0;
+    std::uint32_t startup_qpc_low_4c0 = 0;
+};
+
+struct GraphicsStartupHooks {
+    std::uint32_t (*create_event)(std::int32_t manual_reset,
+                                  std::int32_t initial_state,
+                                  void* user_data) = nullptr;
+    GraphicsShutdownVector* (*allocate_vector_bfcd18)(std::uint32_t reserve_count,
+                                                      void* user_data) = nullptr;
+    void* (*create_shader_manager_bfcd04)(void* user_data) = nullptr;
+    GraphicsManagerState* (*create_manager_bfcd0c)(void* user_data) = nullptr;
+    void* (*create_object_bfcd00)(void* user_data) = nullptr;
+    ShutdownBufferRecords* (*allocate_shutdown_buffers_bfcc70)(void* user_data) = nullptr;
+    void* (*create_object_bfcd10)(void* user_data) = nullptr;
+    bool (*probe_capabilities)(GraphicsStartupState& state, void* user_data) = nullptr;
+    WindowState* (*allocate_window_bfcc28)(void* user_data) = nullptr;
+    void (*set_viewport_size)(GraphicsStartupState& state,
+                              std::uint32_t width,
+                              std::uint32_t height,
+                              void* user_data) = nullptr;
+    void (*load_graphics_settings)(GraphicsStartupState& state, void* user_data) = nullptr;
+    void (*apply_command_line_options)(GraphicsStartupState& state,
+                                       const char* command_line,
+                                       void* user_data) = nullptr;
+    void (*build_presentation_parameters)(GraphicsStartupState& state,
+                                          void* user_data) = nullptr;
+    const char16_t* (*get_localized_title)(void* user_data) = nullptr;
+    bool (*create_primary_window)(WindowState* window,
+                                  std::uint32_t instance,
+                                  std::int32_t x,
+                                  std::int32_t y,
+                                  std::uint32_t width,
+                                  std::uint32_t height,
+                                  std::uint8_t fullscreen,
+                                  const char16_t* title,
+                                  std::int32_t show_cmd,
+                                  void* user_data) = nullptr;
+    bool (*create_device)(GraphicsStartupState& state, void* user_data) = nullptr;
+    void (*cleanup_window)(WindowState* window, void* user_data) = nullptr;
+    void (*destroy_device)(GraphicsStartupState& state, void* user_data) = nullptr;
+    std::uint32_t (*get_current_thread_id)(void* user_data) = nullptr;
+    void (*initialize_target_dims)(GraphicsManagerState* manager,
+                                   std::int32_t width,
+                                   std::int32_t height,
+                                   void* user_data) = nullptr;
+    bool (*setup_shaders)(void* shader_manager, void* user_data) = nullptr;
+    void (*flush_worker_resources)(GraphicsStartupState& state, void* user_data) = nullptr;
+    void (*measure_frame_interval)(GraphicsStartupState& state, void* user_data) = nullptr;
+    std::int32_t (*query_performance_counter)(std::int64_t* out_counter,
+                                              void* user_data) = nullptr;
+    void (*show_startup_message)(const std::string& narrow_message,
+                                 void* user_data) = nullptr;
+    GraphicsManagerLockInitHooks manager_lock_hooks{};
+    GraphicsStartupMessageHooks message_hooks{};
+    void* user_data = nullptr;
+};
+
+struct ModelViewerBoneEntry {
+    std::uint32_t header_00 = 0;
+    char name_04[0x44]{};
+    float position_48[3]{};
+};
+static_assert(sizeof(ModelViewerBoneEntry) == 0x54, "ModelViewerBoneEntry size mismatch");
+
+struct ModelViewerAnimationTrack {
+    float current_time_10 = 0.0f;
+    std::uint32_t frame_count_14 = 0;
+    std::uint8_t paused_2a = 0;
+};
+
+struct ModelViewerAnimationResource {
+    std::uint32_t ref_count = 1;
+    ModelViewerAnimationTrack** tracks_begin = nullptr;
+    ModelViewerAnimationTrack** tracks_end = nullptr;
+    void (*destroy)(ModelViewerAnimationResource* self, std::uint32_t flags) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct ModelViewerModel {
+    void* handle_24 = nullptr;
+};
+
+struct ModelViewerOverlayState {
+    ModelViewer viewer{}; // elapsed (+0x6c), transform (+0xb8), hide_diagnostics / show_bone_names (+0x138)
+    ModelViewerModel* model_08 = nullptr;
+    ModelViewerBoneEntry* bones_begin_12c = nullptr;
+    ModelViewerBoneEntry* bones_end_130 = nullptr;
+    std::uint8_t show_bones_139 = 0;
+    std::uint8_t show_render_stats_13a = 0;
+};
+
+struct ModelViewerOverlayDebugOutput {
+    std::uint32_t stats_mask_0c = 0;
+    bool (*get_model_bounds)(ModelViewerOverlayDebugOutput* self,
+                             void* model_handle,
+                             float out_bounds[3],
+                             float out_aux[3],
+                             std::uint32_t flag,
+                             void* user_data) = nullptr;
+    void (*print_line)(ModelViewerOverlayDebugOutput* self,
+                       std::int32_t x,
+                       std::int32_t y,
+                       std::int32_t colour,
+                       const char* formatted_text,
+                       const char* raw_fmt,
+                       void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct ModelViewerOverlayHooks {
+    ModelViewerOverlayDebugOutput* (*get_debug_output)(void* user_data) = nullptr;
+    void (*update_transform)(ModelViewer& viewer, void* user_data) = nullptr;
+    ModelViewerHooks transform_hooks{};
+    const char* (*get_model_name)(void* model_handle, void* user_data) = nullptr;
+    ModelViewerAnimationResource* (*acquire_animation)(ModelViewerModel* model,
+                                                       void* user_data) = nullptr;
+    bool (*controller_button_pressed)(std::uint32_t controller_index,
+                                      std::uint32_t button_mask,
+                                      void* user_data) = nullptr;
+    void (*debug_draw_set_color)(const float (&rgba)[4], void* user_data) = nullptr;
+    void (*debug_draw_sphere)(const float (&position)[3], float radius, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// Decomp/native/graphics_lock_initialize.S (VA 0x536340..0x5365f7): constructs the
+// 0x264-byte graphics resource/render-target manager ([0xbfcd0c]), initializing its
+// critical section with spin count 0x80001000, reserving pointer/record vectors,
+// zeroing 23 render-target slots, and filling 12 sentinel dwords (0xffffffff).
+GraphicsManagerState* initialize_graphics_manager_lock(
+    GraphicsManagerState& manager,
+    const GraphicsManagerLockInitHooks& hooks = {});
+
+// Decomp/native/shader_pair_create.S (VA 0x52d840..0x52d8fd): creates vertex shader,
+// vertex constant table, pixel shader, and pixel constant table into a ShaderRecord,
+// releasing partial COM resources in reverse order on failure.
+bool create_shader_pair(ShaderRecord& record,
+                        GraphicsDevice* device,
+                        const void* vertex_bytecode,
+                        const void* pixel_bytecode,
+                        const ShaderPairCreateHooks& hooks = {});
+
+// Decomp/native/graphics_capabilities.S (VA 0x4a2be0..0x4a33ef): creates IDirect3D9,
+// queries adapter mode and caps, selects backbuffer/intensity/intensity+alpha/ARGB/
+// depth-stencil formats, enumerates display modes, validates MSAA, and computes
+// vertex-processing behavior flags.
+bool probe_graphics_capabilities(GraphicsCapabilitiesState& state,
+                                 const GraphicsCapabilitiesHooks& hooks = {});
+
+// Returns the static D3DVERTEXELEMENT9 array for declaration index 0..32 (or nullptr if out of range).
+const VertexElement9* get_vertex_declaration_elements(std::size_t index);
+
+// Decomp/native/vertex_declarations.S (VA 0x4a3a40..0x4a4c43): writes all 33 vertex
+// strides (+0x31c..+0x39c) and creates all 33 IDirect3DVertexDeclaration9 objects (+0x298..+0x318).
+bool create_vertex_declarations(VertexDeclarationsState& state,
+                                const VertexDeclarationsHooks& hooks = {});
+
+// Decomp/native/device_create.S (VA 0x4a3630..0x4a3a33): creates IDirect3DDevice9(Ex)
+// with 1280x720 windowed fallback retry, creates colour/effect targets, scratch buffer,
+// 33 vertex declarations, 3 embedded D3DX textures, queries, and cached device defaults.
+bool create_graphics_device(GraphicsDeviceCreateState& state,
+                            const WindowState& window_bfcc28,
+                            const GraphicsDeviceCreateHooks& hooks = {});
+
+// Decomp/native/graphics_startup.S (VA 0x4a0480..0x4a08d6): orchestrates wsGraphics
+// startup events, singletons, capabilities probe, window creation, device creation,
+// render-target dimensions, shader setup, frame-interval measurement, and error dialogs.
+bool startup_graphics(GraphicsStartupState& state,
+                      GraphicsStartupGlobals& globals,
+                      std::uint32_t instance,
+                      const char* command_line,
+                      std::int32_t show_cmd,
+                      const GraphicsStartupHooks& hooks = {});
+
+// Decomp/native/model_viewer_overlay_text.S (VA 0x43f800..0x43fc5c): updates elapsed
+// time and transform, renders Model Viewer HUD / bone names / bone spheres, processes
+// controller toggles (pause, step, bone names, bones, render stats), and releases animation ref.
+void update_model_viewer_overlay(ModelViewerOverlayState& state,
+                                 std::int32_t tick_count,
+                                 float tick_scale,
+                                 const ModelViewerOverlayHooks& hooks = {});
 
 } // namespace rr::recovered::render

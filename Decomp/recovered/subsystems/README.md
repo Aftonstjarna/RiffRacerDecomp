@@ -80,7 +80,18 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    field range copy (`source-392`; completes `record44-*`), graphics
    slot16/record68 copy-construct, range copy, and vector allocate
    (`source-567`, `source-568`, `source-2160`, `source-2161`, `source-2163`;
-   completes `record68-*`), and model-viewer transform update (`source-2043`).
+   completes `record68-*`), `wsGraphics` startup, manager lock initialization,
+   capabilities probe, 33-entry vertex declarations, device creation with
+   1280x720 fallback retry, and shader pair creation
+   (`initialize_graphics_manager_lock`, `create_shader_pair`,
+   `probe_graphics_capabilities`, `create_vertex_declarations`,
+   `create_graphics_device`, `startup_graphics`; `graphics_lock_initialize.S`,
+   `shader_pair_create.S`, `graphics_capabilities.S`, `vertex_declarations.S`,
+   `device_create.S`, `graphics_startup.S`; completes all
+   `Decomp/native/{graphics,device,vertex}_*.S` routines), and model-viewer
+   transform & overlay/bone/controller update (`update_model_viewer_transform`,
+   `update_model_viewer_overlay`; `source-2043`, `model_viewer_overlay_text.S`;
+   completes all `Decomp/native/model_*.S` routines).
 3. **`vfs/`** (`integrated`): linked VFS record disposal chain
    (`dispose_record -> release_storage -> inflate_end`), directory record
    construct, narrow path slash normalization (`normalize_narrow_path_slashes`,

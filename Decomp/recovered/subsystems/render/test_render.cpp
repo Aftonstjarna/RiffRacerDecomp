@@ -5971,6 +5971,855 @@ int main() {
         assert(mblog.calls == 2 && mblog.text == u"Fatal" && mblog.caption.empty());
     }
 
-    std::cout << "PASS: subsystems/render all 93 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, sampler-bias, viewport, display-mode, frame-interval, screenshot, and error-messaging suites\n";
+    // 94. initialize_graphics_manager_lock (Decomp/native/graphics_lock_initialize.S, VA 0x536340).
+    {
+        struct LockInitLog {
+            void* lock_arg = nullptr;
+            std::uint32_t spin_count = 0;
+            int cs_calls = 0;
+            int u32_reserves = 0;
+            int slot16_reserves = 0;
+            std::uint32_t last_u32_cap = 0;
+            std::uint32_t last_slot16_cap = 0;
+            std::uint32_t buf_a[256]{};
+            std::uint32_t buf_b[256]{};
+            std::uint32_t buf_c[256]{};
+            std::uint8_t slot16_buf[24 * 16]{};
+        } llog;
+
+        int lock_cookie = 42;
+        GraphicsManagerState mgr{};
+        mgr.flag_04 = 9u;
+        mgr.lock_208 = &lock_cookie;
+        mgr.dims.base_width = 777;
+        mgr.dims.widths[5] = 999;
+        mgr.slots_d4[11] = 123u;
+        mgr.slots_130[22] = 456u;
+        mgr.fields_18c[7] = 88u;
+        mgr.flag_1bc = 1u;
+        mgr.extra_238[4] = 55u;
+        mgr.field_25c = 12u;
+        mgr.field_260 = 0u;
+
+        GraphicsManagerLockInitHooks lhooks{};
+        lhooks.user_data = &llog;
+        lhooks.initialize_critical_section_and_spin_count =
+            [](void* lock, std::uint32_t spin, void* ud) {
+                auto* l = static_cast<LockInitLog*>(ud);
+                l->lock_arg = lock;
+                l->spin_count = spin;
+                ++l->cs_calls;
+            };
+        lhooks.reserve_u32_vector =
+            [](GraphicsManagerPointerVector& vec, std::uint32_t cap, void* ud) {
+                auto* l = static_cast<LockInitLog*>(ud);
+                l->last_u32_cap = cap;
+                std::uint32_t* storage =
+                    (l->u32_reserves == 0) ? l->buf_a : (l->u32_reserves == 1 ? l->buf_b : l->buf_c);
+                vec.begin = storage;
+                vec.end = storage;
+                vec.capacity_end = storage + cap;
+                ++l->u32_reserves;
+            };
+        lhooks.reserve_slot16_vector =
+            [](GraphicsSlot16Vector& vec, std::uint32_t cap, void* ud) {
+                auto* l = static_cast<LockInitLog*>(ud);
+                l->last_slot16_cap = cap;
+                vec.begin = l->slot16_buf;
+                vec.end = l->slot16_buf;
+                vec.capacity_end = l->slot16_buf + cap * kGraphicsSlot16Stride;
+                ++l->slot16_reserves;
+            };
+
+        GraphicsManagerState* ret = initialize_graphics_manager_lock(mgr, lhooks);
+        assert(ret == &mgr);
+        assert(mgr.vtable == kGraphicsManagerVtable && mgr.flag_04 == 0u);
+        assert(mgr.dims.base_width == 0 && mgr.dims.base_height == 0);
+        assert(mgr.word_10 == 0u && mgr.field_14 == 0u && mgr.field_18 == 0u);
+        assert(llog.cs_calls == 1 && llog.lock_arg == &lock_cookie);
+        assert(llog.spin_count == kGraphicsLockSpinCount);
+        assert(llog.u32_reserves == 3 && llog.last_u32_cap == kGraphicsManagerPointerReserveCount);
+        assert(llog.slot16_reserves == 1 &&
+               llog.last_slot16_cap == kGraphicsManagerRecord16ReserveCount);
+        assert(mgr.field_25c == 0u && mgr.field_260 == 0xffffffffu);
+        assert(mgr.flag_1bc == 0u);
+        for (std::uint32_t s : mgr.sentinel_1cc) assert(s == 0xffffffffu);
+        for (std::uint32_t f : mgr.fields_18c) assert(f == 0u);
+        for (std::uint32_t e : mgr.extra_238) assert(e == 0u);
+        for (std::size_t i = 0; i < RenderTargetDimensions::kSlotCount; ++i) {
+            assert(mgr.dims.widths[i] == 0 && mgr.dims.heights[i] == 0);
+            assert(mgr.slots_d4[i] == 0u && mgr.slots_130[i] == 0u);
+        }
+    }
+
+    // 95. create_shader_pair (Decomp/native/shader_pair_create.S, VA 0x52d840).
+    {
+        struct PairEnv {
+            int fail_step = 0; // 1=VS, 2=VS CT, 3=PS, 4=PS CT, 0=none
+            int ct_calls = 0;
+            std::vector<int> release_order;
+            ComResource vs{}, vct{}, ps{}, pct{};
+            ComResourceVtable vt{};
+        } penv;
+
+        penv.vt.release = [](ComResource* self) -> std::uint32_t {
+            auto* e = static_cast<PairEnv*>(self->user_data);
+            if (self == &e->vs) e->release_order.push_back(1);
+            else if (self == &e->vct) e->release_order.push_back(2);
+            else if (self == &e->ps) e->release_order.push_back(3);
+            else if (self == &e->pct) e->release_order.push_back(4);
+            return 0u;
+        };
+        penv.vs.vtable = &penv.vt; penv.vs.user_data = &penv;
+        penv.vct.vtable = &penv.vt; penv.vct.user_data = &penv;
+        penv.ps.vtable = &penv.vt; penv.ps.user_data = &penv;
+        penv.pct.vtable = &penv.vt; penv.pct.user_data = &penv;
+
+        ShaderPairCreateHooks phooks{};
+        phooks.user_data = &penv;
+        phooks.create_vertex_shader = [](GraphicsDevice*, const void*, ComResource** out, void* ud) -> std::int32_t {
+            auto* e = static_cast<PairEnv*>(ud);
+            if (e->fail_step == 1) return -1;
+            *out = &e->vs;
+            return 0;
+        };
+        phooks.create_pixel_shader = [](GraphicsDevice*, const void*, ComResource** out, void* ud) -> std::int32_t {
+            auto* e = static_cast<PairEnv*>(ud);
+            if (e->fail_step == 3) return -1;
+            *out = &e->ps;
+            return 0;
+        };
+        phooks.get_shader_constant_table = [](const void*, ComResource** out, void* ud) -> std::int32_t {
+            auto* e = static_cast<PairEnv*>(ud);
+            ++e->ct_calls;
+            if (e->ct_calls == 1) {
+                if (e->fail_step == 2) return -1;
+                *out = &e->vct;
+                return 0;
+            }
+            if (e->fail_step == 4) return -1;
+            *out = &e->pct;
+            return 0;
+        };
+
+        GraphicsDevice dev{};
+        const std::uint32_t vs_bc = 1u, ps_bc = 2u;
+
+        // Full success.
+        ShaderRecord rec{};
+        assert(create_shader_pair(rec, &dev, &vs_bc, &ps_bc, phooks));
+        assert(rec.vertex_shader == &penv.vs && rec.vertex_constants == &penv.vct);
+        assert(rec.pixel_shader == &penv.ps && rec.pixel_constants == &penv.pct);
+        assert(penv.release_order.empty());
+
+        // Step 1 fail: nothing touched.
+        rec = {};
+        penv.fail_step = 1; penv.ct_calls = 0; penv.release_order.clear();
+        assert(!create_shader_pair(rec, &dev, &vs_bc, &ps_bc, phooks));
+        assert(penv.release_order.empty());
+
+        // Step 2 fail: releases VS only.
+        rec = {};
+        penv.fail_step = 2; penv.ct_calls = 0; penv.release_order.clear();
+        assert(!create_shader_pair(rec, &dev, &vs_bc, &ps_bc, phooks));
+        assert(rec.vertex_shader == nullptr);
+        assert(penv.release_order == std::vector<int>({1}));
+
+        // Step 3 fail: releases VCT then VS.
+        rec = {};
+        penv.fail_step = 3; penv.ct_calls = 0; penv.release_order.clear();
+        assert(!create_shader_pair(rec, &dev, &vs_bc, &ps_bc, phooks));
+        assert(rec.vertex_shader == nullptr && rec.vertex_constants == nullptr);
+        assert(penv.release_order == std::vector<int>({2, 1}));
+
+        // Step 4 fail: releases PS -> VCT -> VS in exact reverse order.
+        rec = {};
+        penv.fail_step = 4; penv.ct_calls = 0; penv.release_order.clear();
+        assert(!create_shader_pair(rec, &dev, &vs_bc, &ps_bc, phooks));
+        assert(rec.pixel_shader == nullptr && rec.vertex_constants == nullptr &&
+               rec.vertex_shader == nullptr);
+        assert(penv.release_order == std::vector<int>({3, 2, 1}));
+    }
+
+    // 96. probe_graphics_capabilities (Decomp/native/graphics_capabilities.S, VA 0x4a2be0).
+    {
+        struct CapsEnv {
+            Direct3D9 d3d{};
+            Direct3D9Vtable vt{};
+            bool fail_create = false;
+            bool fail_adapter_mode = false;
+            bool fail_display_fmt = false;
+            bool fail_intensity_fmt = false;
+            bool fail_ia_fmt = false;
+            bool fail_argb_fmt = false;
+            bool fail_caps = false;
+            bool fail_depth_fmt = false;
+            bool fail_msaa_windowed_depth = false;
+            bool force_sw_vs = false;
+            std::uint32_t dev_caps = kD3dDevCapsHwTransformAndLight | kD3dDevCapsPureDevice;
+            std::uint32_t max_aniso = 8u;
+            int d3d_releases = 0;
+            int msaa_checks = 0;
+            std::string module_checked;
+        } cenv;
+
+        cenv.vt.get_adapter_display_mode = [](Direct3D9* self, std::uint32_t, D3dDisplayMode* out) -> std::int32_t {
+            auto* e = static_cast<CapsEnv*>(self->user_data);
+            if (e->fail_adapter_mode) return -5;
+            out->width = 1920u;
+            out->height = 1080u;
+            out->refresh_rate = 60u;
+            out->format = kFormatX8R8G8B8;
+            return 0;
+        };
+        cenv.vt.check_device_multisample_type = [](Direct3D9* self, std::uint32_t, std::uint32_t,
+                                                   std::uint32_t fmt, std::int32_t windowed,
+                                                   std::uint32_t msaa, std::uint32_t*) -> std::int32_t {
+            auto* e = static_cast<CapsEnv*>(self->user_data);
+            ++e->msaa_checks;
+            if (e->fail_msaa_windowed_depth && windowed == 1 && fmt == kFormatD24S8 && msaa == 4u) {
+                return -1;
+            }
+            return 0;
+        };
+        cenv.d3d.vtable = &cenv.vt;
+        cenv.d3d.user_data = &cenv;
+
+        GraphicsCapabilitiesHooks chooks{};
+        chooks.user_data = &cenv;
+        chooks.get_module_handle_a = [](const char* name, void* ud) -> void* {
+            static_cast<CapsEnv*>(ud)->module_checked = name;
+            return ud;
+        };
+        chooks.direct3d_create9 = [](std::uint32_t sdk, void* ud) -> Direct3D9* {
+            assert(sdk == kD3dSdkVersion);
+            auto* e = static_cast<CapsEnv*>(ud);
+            return e->fail_create ? nullptr : &e->d3d;
+        };
+        chooks.get_last_error = [](void*) -> std::uint32_t { return 126u; };
+        chooks.release_d3d9 = [](Direct3D9*, void* ud) {
+            ++static_cast<CapsEnv*>(ud)->d3d_releases;
+        };
+        chooks.check_device_format = [](Direct3D9*, std::uint32_t, std::uint32_t, std::uint32_t,
+                                        std::uint32_t usage, std::uint32_t rtype,
+                                        std::uint32_t check_fmt, void* ud) -> std::int32_t {
+            auto* e = static_cast<CapsEnv*>(ud);
+            if (usage == kD3dUsageRenderTarget && rtype == kD3dRtypeSurface) {
+                return e->fail_display_fmt ? -1 : 0;
+            }
+            if (usage == kD3dUsageRenderTarget && rtype == kD3dRtypeTexture) {
+                if (check_fmt == kFormatL8 || check_fmt == kFormatA8 || check_fmt == kFormatL16 ||
+                    check_fmt == kFormatR16F) {
+                    return e->fail_intensity_fmt ? -1 : (check_fmt == kFormatR16F ? 0 : -1);
+                }
+                if (check_fmt == kFormatA8L8 || check_fmt == kFormatG16R16 || check_fmt == kFormatA4L4) {
+                    return e->fail_ia_fmt ? -1 : (check_fmt == kFormatG16R16 ? 0 : -1);
+                }
+                if (check_fmt == kFormatA8R8G8B8 && e->fail_intensity_fmt) return -1;
+                if (check_fmt == kFormatA8R8G8B8 || check_fmt == kFormatA16B16G16R16 ||
+                    check_fmt == kFormatA4R4G4B4 || check_fmt == kFormatA2B10G10R10 ||
+                    check_fmt == kFormatA2R10G10B10) {
+                    return e->fail_argb_fmt ? -1 : 0;
+                }
+            }
+            if (usage == kD3dUsageDepthStencil && rtype == kD3dRtypeSurface) {
+                return e->fail_depth_fmt ? -1 : 0;
+            }
+            return -1;
+        };
+        chooks.check_depth_stencil_match = [](Direct3D9*, std::uint32_t, std::uint32_t,
+                                              std::uint32_t, std::uint32_t, std::uint32_t,
+                                              void* ud) -> std::int32_t {
+            return static_cast<CapsEnv*>(ud)->fail_depth_fmt ? -1 : 0;
+        };
+        chooks.get_device_caps = [](Direct3D9*, std::uint32_t, std::uint32_t,
+                                    GraphicsCapabilitiesState& out, void* ud) -> std::int32_t {
+            auto* e = static_cast<CapsEnv*>(ud);
+            if (e->fail_caps) return -2;
+            out.dev_caps_9c = e->dev_caps;
+            out.max_anisotropy_ec = e->max_aniso;
+            return 0;
+        };
+        chooks.check_minimum_caps_hook = [](GraphicsCapabilitiesState&, std::uint8_t* sw,
+                                            void* ud) -> bool {
+            *sw = static_cast<CapsEnv*>(ud)->force_sw_vs ? 1u : 0u;
+            return true;
+        };
+        chooks.enumerate_display_modes_hook = [](GraphicsCapabilitiesState& st, std::uint32_t,
+                                                 std::uint32_t, std::uint32_t, std::uint32_t,
+                                                 std::uint32_t, void*) -> bool {
+            st.modes_27c.push_back(DisplayMode{1920u, 1080u, {}});
+            return true;
+        };
+        chooks.error_format_hooks.lookup_error_text = [](std::int32_t, void*) -> const char* {
+            return "MOCK_ERR";
+        };
+
+        // Happy path (32-bit, HW+PURE, effect enabled, anisotropy clamped 16 -> 8, MSAA=4 preserved).
+        GraphicsCapabilitiesState st{};
+        st.max_anisotropy_9a4 = 16u;
+        st.multisample_type_200 = 4u;
+        st.effect_enabled_4bc = 1u;
+        assert(probe_graphics_capabilities(st, chooks));
+        assert(cenv.module_checked == "d3d9.dll");
+        assert(st.backbuffer_format_1c0 == kFormatX8R8G8B8);
+        assert(st.intensity_format_1f0 == kFormatR16F);
+        assert(st.intensity_alpha_format_1f4 == kFormatG16R16);
+        assert(st.colour_format_1f8 == kFormatA8R8G8B8);
+        assert(st.depth_format_1e0 == kFormatD24S8 && st.has_stencil_208 == 1u);
+        assert(st.max_anisotropy_9a4 == 8u);
+        assert(st.multisample_type_200 == 4u && cenv.msaa_checks == 4);
+        assert(st.effect_format_1fc == kFormatR32F);
+        assert(st.behavior_flags_1b4 ==
+               (kD3dCreateHardwareVertexProcessing | kD3dCreatePureDevice));
+        assert(st.backbuffer_count_1c4 == 1u && st.swap_effect_1d0 == kD3dSwapEffectDiscard);
+        assert(st.enable_auto_depth_stencil_1dc == 0u && st.presentation_interval_1ec == 0u);
+
+        // 16-bit preference + force_sw_vs + MSAA failure on depth clears multisample_type_200.
+        GraphicsCapabilitiesState st16{};
+        st16.prefer_16bit_4be = 1u;
+        st16.multisample_type_200 = 4u;
+        cenv.force_sw_vs = true;
+        cenv.fail_msaa_windowed_depth = false;
+        assert(probe_graphics_capabilities(st16, chooks));
+        assert(st16.backbuffer_format_1c0 == kFormatR5G6B5);
+        assert(st16.depth_format_1e0 == kFormatD16 && st16.has_stencil_208 == 0u);
+        assert(st16.behavior_flags_1b4 == kD3dCreateSoftwareVertexProcessing);
+
+        // MSAA failure clears multisample_type_200 to 0.
+        GraphicsCapabilitiesState st_msaa{};
+        st_msaa.multisample_type_200 = 4u;
+        cenv.force_sw_vs = false;
+        cenv.dev_caps = kD3dDevCapsHwTransformAndLight;
+        cenv.fail_msaa_windowed_depth = true;
+        assert(probe_graphics_capabilities(st_msaa, chooks));
+        assert(st_msaa.multisample_type_200 == 0u);
+        assert(st_msaa.behavior_flags_1b4 == kD3dCreateHardwareVertexProcessing);
+
+        // Failure paths: Direct3DCreate9 null -> error message, no release.
+        cenv.fail_create = true;
+        GraphicsCapabilitiesState st_fail{};
+        assert(!probe_graphics_capabilities(st_fail, chooks));
+        assert(st_fail.error_54.find("Direct3DCreate9() failed. Error: ") == 0u);
+        assert(cenv.d3d_releases == 0);
+        cenv.fail_create = false;
+
+        // Failure path: depth buffer format missing -> releases d3d9_70 and nulls it.
+        cenv.fail_depth_fmt = true;
+        GraphicsCapabilitiesState st_depth_fail{};
+        assert(!probe_graphics_capabilities(st_depth_fail, chooks));
+        assert(st_depth_fail.error_54 == "Could not find an appropriate depth buffer format");
+        assert(st_depth_fail.d3d9_70 == nullptr && cenv.d3d_releases == 1);
+        cenv.fail_depth_fmt = false;
+    }
+
+    // 97. create_vertex_declarations (Decomp/native/vertex_declarations.S, VA 0x4a3a40).
+    {
+        struct DeclEnv {
+            int fail_at = -1;
+            int created = 0;
+            int destroyed = 0;
+            ComResource decls[kVertexDeclarationCount]{};
+        } denv;
+
+        VertexDeclarationsHooks dhooks{};
+        dhooks.user_data = &denv;
+        dhooks.create_vertex_declaration = [](GraphicsDevice*, const VertexElement9* elems,
+                                              ComResource** out_decl, void* ud) -> std::int32_t {
+            auto* e = static_cast<DeclEnv*>(ud);
+            assert(elems != nullptr);
+            if (e->created == e->fail_at) {
+                return -1;
+            }
+            *out_decl = &e->decls[e->created];
+            ++e->created;
+            return 0;
+        };
+        dhooks.destroy_device_hook = [](VertexDeclarationsState&, void* ud) {
+            ++static_cast<DeclEnv*>(ud)->destroyed;
+        };
+        dhooks.error_hooks.lookup_error_text = [](std::int32_t, void*) -> const char* {
+            return "D3DERR_INVALIDCALL";
+        };
+
+        VertexDeclarationsState vst{};
+        assert(create_vertex_declarations(vst, dhooks));
+        assert(denv.created == static_cast<int>(kVertexDeclarationCount) && denv.destroyed == 0);
+        assert(vst.strides_31c[0] == 0x0cu);
+        assert(vst.strides_31c[8] == 0x2cu);
+        assert(vst.strides_31c[31] == 0x3cu);
+        assert(vst.strides_31c[32] == 0x30u);
+        // Verify terminator on every declaration table.
+        for (std::size_t i = 0; i < kVertexDeclarationCount; ++i) {
+            const VertexElement9* elems = get_vertex_declaration_elements(i);
+            assert(elems != nullptr);
+            std::size_t n = 0;
+            while (elems[n].stream != 0xffu) {
+                ++n;
+                assert(n < 10u);
+            }
+            assert(elems[n].type == 17u);
+            assert(vst.declarations_298[i] == &denv.decls[i]);
+        }
+        assert(get_vertex_declaration_elements(kVertexDeclarationCount) == nullptr);
+
+        // Failure at index 5 formats error and invokes destroy_device_hook.
+        denv.fail_at = 5;
+        denv.created = 0;
+        VertexDeclarationsState vst_fail{};
+        assert(!create_vertex_declarations(vst_fail, dhooks));
+        assert(denv.created == 5 && denv.destroyed == 1);
+        assert(vst_fail.error_54 == "CreateVertexDeclaration() failed. Error: D3DERR_INVALIDCALL");
+    }
+
+    // 98. create_graphics_device (Decomp/native/device_create.S, VA 0x4a3630).
+    {
+        struct DevCreateEnv {
+            int create_attempts = 0;
+            bool fail_first_create = true;
+            bool allow_fallback_change = true;
+            int fail_tex_index = -1; // 0=blank, 1=font, 2=backing
+            int tex_calls = 0;
+            std::uint32_t last_pool = 99u;
+            int add_ref_calls = 0;
+            int destroy_calls = 0;
+            std::vector<int> stage_order;
+            D3dDisplayModeEx seen_fs_mode{};
+            bool saw_fs_mode = false;
+            GraphicsDevice dev{};
+            GraphicsDeviceVtable dev_vt{};
+            ComResource textures[3]{};
+        } env;
+
+        env.dev_vt.add_ref = [](GraphicsDevice* self) -> std::uint32_t {
+            ++static_cast<DevCreateEnv*>(self->user_data)->add_ref_calls;
+            return 2u;
+        };
+        env.dev.vtable = &env.dev_vt;
+        env.dev.user_data = &env;
+
+        GraphicsDeviceCreateHooks hooks{};
+        hooks.user_data = &env;
+        hooks.create_device_ex = [](Direct3D9*, std::uint32_t, std::uint32_t, std::uint32_t hwnd,
+                                    std::uint32_t, PresentParameters56*, D3dDisplayModeEx* fs_mode,
+                                    GraphicsDevice** out_ex, void* ud) -> std::int32_t {
+            assert(hwnd == 0x1234u);
+            auto* e = static_cast<DevCreateEnv*>(ud);
+            ++e->create_attempts;
+            if (fs_mode != nullptr) {
+                e->saw_fs_mode = true;
+                e->seen_fs_mode = *fs_mode;
+            }
+            if (e->fail_first_create && e->create_attempts == 1) {
+                return -1;
+            }
+            *out_ex = &e->dev;
+            return 0;
+        };
+        hooks.set_viewport_size = [](GraphicsDeviceCreateState& st, std::uint32_t w, std::uint32_t h,
+                                     void* ud) {
+            assert(w == kFallbackViewportWidth && h == kFallbackViewportHeight);
+            if (static_cast<DevCreateEnv*>(ud)->allow_fallback_change) {
+                st.present_params.backbuffer_width = w;
+                st.present_params.backbuffer_height = h;
+                st.present_params.windowed = 1u;
+            }
+        };
+        hooks.build_presentation_parameters = [](GraphicsDeviceCreateState&, void*) {};
+        hooks.create_colour_targets_hook = [](GraphicsDeviceCreateState&, void* ud) -> bool {
+            static_cast<DevCreateEnv*>(ud)->stage_order.push_back(1);
+            return true;
+        };
+        hooks.create_effect_target_hook = [](GraphicsDeviceCreateState&, void* ud) -> bool {
+            static_cast<DevCreateEnv*>(ud)->stage_order.push_back(2);
+            return true;
+        };
+        hooks.allocate_scratch = [](ScratchBuffer&, GraphicsDevice*, std::uint8_t dyn,
+                                    std::uint32_t vb, std::uint32_t ic, void* ud) -> std::int32_t {
+            assert(dyn == 1u && vb == kScratchVertexBytes && ic == kScratchIndexCount);
+            static_cast<DevCreateEnv*>(ud)->stage_order.push_back(3);
+            return 0;
+        };
+        hooks.create_vertex_declarations_hook = [](GraphicsDeviceCreateState&, void* ud) -> bool {
+            static_cast<DevCreateEnv*>(ud)->stage_order.push_back(4);
+            return true;
+        };
+        hooks.create_texture_from_memory_ex = [](GraphicsDevice*, std::uint32_t va, std::uint32_t sz,
+                                                 std::uint32_t w, std::uint32_t h, std::uint32_t mips,
+                                                 std::uint32_t, std::uint32_t, std::uint32_t pool,
+                                                 std::uint32_t filter, std::uint32_t mip_filter,
+                                                 std::uint32_t, ComResource** out, void* ud) -> std::int32_t {
+            assert(w == kD3dxDefaultNonPow2 && h == kD3dxDefaultNonPow2 && mips == 1u);
+            assert(filter == kD3dxDefault && mip_filter == kD3dxDefault);
+            auto* e = static_cast<DevCreateEnv*>(ud);
+            e->last_pool = pool;
+            const int idx = e->tex_calls++;
+            if (idx == 0) assert(va == kEmbeddedBlankTextureVa && sz == kEmbeddedBlankTextureSize);
+            if (idx == 1) assert(va == kEmbeddedDebugFontTextureVa && sz == kEmbeddedDebugFontTextureSize);
+            if (idx == 2) assert(va == kEmbeddedDebugBackingTextureVa && sz == kEmbeddedDebugBackingTextureSize);
+            if (idx == e->fail_tex_index) return -9;
+            *out = &e->textures[idx];
+            return 0;
+        };
+        hooks.create_queries_hook = [](GraphicsDeviceCreateState&, void* ud) {
+            static_cast<DevCreateEnv*>(ud)->stage_order.push_back(5);
+        };
+        hooks.reset_defaults_hook = [](GraphicsDeviceCreateState&, void* ud) {
+            static_cast<DevCreateEnv*>(ud)->stage_order.push_back(6);
+        };
+        hooks.destroy_device_hook = [](GraphicsDeviceCreateState&, void* ud) {
+            ++static_cast<DevCreateEnv*>(ud)->destroy_calls;
+        };
+        hooks.error_hooks.lookup_error_text = [](std::int32_t, void*) -> const char* {
+            return "E_FAIL";
+        };
+
+        Direct3D9 d3dex{};
+        WindowState win{};
+        win.primary_window = 0x1234u;
+        GraphicsDeviceCreateState st{};
+        st.d3d9ex_74 = &d3dex;
+        st.flag_9e = 1u;
+        st.fullscreen_4bf = 1u;
+        st.present_params.backbuffer_width = 2560u;
+        st.present_params.backbuffer_height = 1440u;
+        st.present_params.backbuffer_format = kFormatX8R8G8B8;
+        st.present_params.fullscreen_refresh_rate = 144u;
+        st.present_params.windowed = 0u;
+
+        // First CreateDeviceEx fails fullscreen -> retries 1280x720 windowed and succeeds with D3DPOOL_DEFAULT.
+        assert(create_graphics_device(st, win, hooks));
+        assert(env.create_attempts == 2 && env.saw_fs_mode);
+        assert(env.seen_fs_mode.size == 24u && env.seen_fs_mode.width == 2560u &&
+               env.seen_fs_mode.refresh_rate == 144u);
+        assert(st.fullscreen_4bf == 0u && st.device_78 == &env.dev && env.add_ref_calls == 1);
+        assert(env.last_pool == kD3dPoolDefault);
+        assert(st.blank_texture_204 == &env.textures[0]);
+        assert(st.debug_font_texture_28c == &env.textures[1]);
+        assert(st.debug_backing_texture_290 == &env.textures[2]);
+        assert(env.stage_order == std::vector<int>({1, 2, 3, 4, 5, 6}));
+
+        // Embedded texture failure formats exact error message and calls destroy_device_hook.
+        env.fail_first_create = false;
+        env.fail_tex_index = 2;
+        env.tex_calls = 0;
+        env.destroy_calls = 0;
+        GraphicsDeviceCreateState st_tex_fail{};
+        st_tex_fail.d3d9ex_74 = &d3dex;
+        st_tex_fail.flag_9e = 1u;
+        st_tex_fail.present_params.windowed = 1u;
+        assert(!create_graphics_device(st_tex_fail, win, hooks));
+        assert(st_tex_fail.error_54 ==
+               "D3DXCreateTextureFromFileInMemoryEx(debug backing) failed Error: E_FAIL");
+        assert(env.destroy_calls == 1);
+
+        // Unchanged fallback params do not recurse infinitely; fail with CreateDevice() message.
+        env.fail_first_create = true;
+        env.allow_fallback_change = false;
+        env.create_attempts = 0;
+        env.destroy_calls = 0;
+        GraphicsDeviceCreateState st_no_change{};
+        st_no_change.d3d9ex_74 = &d3dex;
+        st_no_change.present_params.windowed = 1u;
+        assert(!create_graphics_device(st_no_change, win, hooks));
+        assert(env.create_attempts == 1 && env.destroy_calls == 1);
+        assert(st_no_change.error_54 == "CreateDevice() failed. Error: E_FAIL");
+    }
+
+    // 99. startup_graphics (Decomp/native/graphics_startup.S, VA 0x4a0480).
+    {
+        struct StartupEnv {
+            int event_calls = 0;
+            int fail_event_at = -1;
+            bool fail_caps = false;
+            bool fail_window = false;
+            bool fail_device = false;
+            bool fail_shaders = false;
+            int add_ref_calls = 0;
+            int release_calls = 0;
+            int flush_calls = 0;
+            int cleanup_win_calls = 0;
+            int destroy_dev_calls = 0;
+            int frame_interval_calls = 0;
+            std::string shown_message;
+            GraphicsShutdownVector vec18{};
+            int shader_mgr_dummy = 0;
+            GraphicsManagerState mgr_0c{};
+            int obj_00_dummy = 0;
+            ShutdownBufferRecords bufs_70{};
+            int obj_10_dummy = 0;
+            WindowState win_28{};
+            GraphicsDevice dev{};
+            GraphicsDeviceVtable dev_vt{};
+        } senv;
+
+        senv.dev_vt.add_ref = [](GraphicsDevice* self) -> std::uint32_t {
+            ++static_cast<StartupEnv*>(self->user_data)->add_ref_calls;
+            return 2u;
+        };
+        senv.dev_vt.release = [](GraphicsDevice* self) -> std::uint32_t {
+            ++static_cast<StartupEnv*>(self->user_data)->release_calls;
+            return 1u;
+        };
+        senv.dev.vtable = &senv.dev_vt;
+        senv.dev.user_data = &senv;
+
+        GraphicsStartupHooks shooks{};
+        shooks.user_data = &senv;
+        shooks.create_event = [](std::int32_t, std::int32_t, void* ud) -> std::uint32_t {
+            auto* e = static_cast<StartupEnv*>(ud);
+            const int idx = e->event_calls++;
+            return (idx == e->fail_event_at) ? 0u : static_cast<std::uint32_t>(0x100 + idx);
+        };
+        shooks.allocate_vector_bfcd18 = [](std::uint32_t cap, void* ud) -> GraphicsShutdownVector* {
+            assert(cap == kGraphicsStartupVectorReserveCount);
+            return &static_cast<StartupEnv*>(ud)->vec18;
+        };
+        shooks.create_shader_manager_bfcd04 = [](void* ud) -> void* {
+            return &static_cast<StartupEnv*>(ud)->shader_mgr_dummy;
+        };
+        shooks.create_manager_bfcd0c = [](void* ud) -> GraphicsManagerState* {
+            return &static_cast<StartupEnv*>(ud)->mgr_0c;
+        };
+        shooks.create_object_bfcd00 = [](void* ud) -> void* {
+            return &static_cast<StartupEnv*>(ud)->obj_00_dummy;
+        };
+        shooks.allocate_shutdown_buffers_bfcc70 = [](void* ud) -> ShutdownBufferRecords* {
+            return &static_cast<StartupEnv*>(ud)->bufs_70;
+        };
+        shooks.create_object_bfcd10 = [](void* ud) -> void* {
+            return &static_cast<StartupEnv*>(ud)->obj_10_dummy;
+        };
+        shooks.probe_capabilities = [](GraphicsStartupState& st, void* ud) -> bool {
+            if (static_cast<StartupEnv*>(ud)->fail_caps) {
+                st.error_54 = "Caps failed";
+                return false;
+            }
+            return true;
+        };
+        shooks.allocate_window_bfcc28 = [](void* ud) -> WindowState* {
+            return &static_cast<StartupEnv*>(ud)->win_28;
+        };
+        shooks.set_viewport_size = [](GraphicsStartupState& st, std::uint32_t w, std::uint32_t h, void*) {
+            st.requested_width_48c = w;
+            st.requested_height_490 = h;
+            st.backbuffer_width_1b8 = w;
+            st.backbuffer_height_1bc = h;
+        };
+        shooks.get_localized_title = [](void*) -> const char16_t* { return u"Riff Racer"; };
+        shooks.create_primary_window = [](WindowState*, std::uint32_t, std::int32_t, std::int32_t,
+                                          std::uint32_t w, std::uint32_t h, std::uint8_t,
+                                          const char16_t* title, std::int32_t, void* ud) -> bool {
+            assert(w == 1280u && h == 720u && std::u16string(title) == u"Riff Racer");
+            return !static_cast<StartupEnv*>(ud)->fail_window;
+        };
+        shooks.create_device = [](GraphicsStartupState& st, void* ud) -> bool {
+            auto* e = static_cast<StartupEnv*>(ud);
+            if (e->fail_device) {
+                st.error_54 = "Device failed";
+                return false;
+            }
+            st.device_78 = &e->dev;
+            return true;
+        };
+        shooks.cleanup_window = [](WindowState*, void* ud) {
+            ++static_cast<StartupEnv*>(ud)->cleanup_win_calls;
+        };
+        shooks.destroy_device = [](GraphicsStartupState&, void* ud) {
+            ++static_cast<StartupEnv*>(ud)->destroy_dev_calls;
+        };
+        shooks.get_current_thread_id = [](void*) -> std::uint32_t { return 0x4321u; };
+        shooks.setup_shaders = [](void*, void* ud) -> bool {
+            return !static_cast<StartupEnv*>(ud)->fail_shaders;
+        };
+        shooks.flush_worker_resources = [](GraphicsStartupState& st, void* ud) {
+            assert(st.flushing_414 == 1u);
+            ++static_cast<StartupEnv*>(ud)->flush_calls;
+        };
+        shooks.measure_frame_interval = [](GraphicsStartupState&, void* ud) {
+            ++static_cast<StartupEnv*>(ud)->frame_interval_calls;
+        };
+        shooks.query_performance_counter = [](std::int64_t* out, void*) -> std::int32_t {
+            *out = 0x000000123456789aLL;
+            return 1;
+        };
+        shooks.show_startup_message = [](const std::string& msg, void* ud) {
+            static_cast<StartupEnv*>(ud)->shown_message = msg;
+        };
+
+        // Full happy path.
+        GraphicsStartupState st{};
+        GraphicsStartupGlobals gl{};
+        assert(startup_graphics(st, gl, 0x10u, "-window", 5, shooks));
+        assert(st.handles_458[0] == 0x100u && st.handles_458[2] == 0x101u);
+        assert(st.handles_458[1] == 0x102u && st.handles_458[3] == 0x103u);
+        assert(gl.manager_bfcd0c == &senv.mgr_0c && senv.mgr_0c.vtable == kGraphicsManagerVtable);
+        assert(senv.mgr_0c.dims.base_width == 1280 && senv.mgr_0c.dims.base_height == 720);
+        assert(gl.window_bfcc28 == &senv.win_28 && gl.window_active_2a == 1u);
+        assert(st.worker_device_3a0 == &senv.dev && st.worker_thread_id_3a4 == 0x4321u);
+        assert(senv.add_ref_calls == 1 && senv.frame_interval_calls == 1);
+        assert(st.startup_qpc_low_4c0 == 0x3456789au && st.shutting_down_50 == 0u);
+
+        // Shader setup failure flushes worker, releases worker_device_3a0, cleans window, destroys device, shows dialog.
+        senv.event_calls = 0;
+        senv.fail_shaders = true;
+        senv.add_ref_calls = 0;
+        senv.release_calls = 0;
+        senv.flush_calls = 0;
+        senv.cleanup_win_calls = 0;
+        senv.destroy_dev_calls = 0;
+        senv.shown_message.clear();
+        GraphicsStartupState st_shfail{};
+        assert(!startup_graphics(st_shfail, gl, 0x10u, "", 5, shooks));
+        assert(senv.flush_calls == 1 && senv.release_calls == 1);
+        assert(st_shfail.worker_device_3a0 == nullptr && st_shfail.flushing_414 == 0u);
+        assert(senv.cleanup_win_calls == 1 && senv.destroy_dev_calls == 1);
+        assert(senv.shown_message == "Failed to create basic vertex / pixel shaders");
+        senv.fail_shaders = false;
+
+        // CreateEvent failure on 2nd event shows "CreateEvent() failed.".
+        senv.event_calls = 0;
+        senv.fail_event_at = 1;
+        senv.shown_message.clear();
+        GraphicsStartupState st_evfail{};
+        assert(!startup_graphics(st_evfail, gl, 0x10u, "", 5, shooks));
+        assert(senv.shown_message == "CreateEvent() failed.");
+    }
+
+    // 100. update_model_viewer_overlay (Decomp/native/model_viewer_overlay_text.S, VA 0x43f800).
+    {
+        struct OverlayLine {
+            std::int32_t x = 0;
+            std::int32_t y = 0;
+            std::int32_t colour = 0;
+            std::string text;
+        };
+        struct OverlayEnv {
+            bool model_loaded = true;
+            std::uint32_t pressed_mask = 0u;
+            int transform_calls = 0;
+            int destroy_calls = 0;
+            int color_calls = 0;
+            int sphere_calls = 0;
+            float last_radius = 0.0f;
+            std::vector<OverlayLine> lines;
+            ModelViewerOverlayDebugOutput out{};
+            ModelViewerAnimationTrack track{};
+            ModelViewerAnimationTrack* track_ptr = nullptr;
+            ModelViewerAnimationResource anim{};
+        } oenv;
+
+        oenv.track.current_time_10 = 125.7f;
+        oenv.track.frame_count_14 = 100u;
+        oenv.track.paused_2a = 0u;
+        oenv.track_ptr = &oenv.track;
+        oenv.anim.ref_count = 1u;
+        oenv.anim.tracks_begin = &oenv.track_ptr;
+        oenv.anim.tracks_end = &oenv.track_ptr + 1;
+        oenv.anim.user_data = &oenv;
+        oenv.anim.destroy = [](ModelViewerAnimationResource* self, std::uint32_t flags) {
+            assert(flags == 1u);
+            ++static_cast<OverlayEnv*>(self->user_data)->destroy_calls;
+        };
+
+        oenv.out.user_data = &oenv;
+        oenv.out.get_model_bounds = [](ModelViewerOverlayDebugOutput*, void*, float out_b[3],
+                                       float*, std::uint32_t flag, void* ud) -> bool {
+            assert(flag == 1u);
+            auto* e = static_cast<OverlayEnv*>(ud);
+            if (!e->model_loaded) return false;
+            out_b[0] = 1.5f; out_b[1] = 2.0f; out_b[2] = 3.25f;
+            return true;
+        };
+        oenv.out.print_line = [](ModelViewerOverlayDebugOutput*, std::int32_t x, std::int32_t y,
+                                 std::int32_t col, const char* text, const char*, void* ud) {
+            static_cast<OverlayEnv*>(ud)->lines.push_back({x, y, col, text});
+        };
+
+        ModelViewerOverlayHooks ohooks{};
+        ohooks.user_data = &oenv;
+        ohooks.get_debug_output = [](void* ud) -> ModelViewerOverlayDebugOutput* {
+            return &static_cast<OverlayEnv*>(ud)->out;
+        };
+        ohooks.update_transform = [](ModelViewer&, void* ud) {
+            ++static_cast<OverlayEnv*>(ud)->transform_calls;
+        };
+        ohooks.get_model_name = [](void*, void*) -> const char* { return "car_01"; };
+        ohooks.acquire_animation = [](ModelViewerModel*, void* ud) -> ModelViewerAnimationResource* {
+            auto* e = static_cast<OverlayEnv*>(ud);
+            e->anim.ref_count = 1u;
+            return &e->anim;
+        };
+        ohooks.controller_button_pressed = [](std::uint32_t idx, std::uint32_t mask, void* ud) -> bool {
+            assert(idx == 0u);
+            return (static_cast<OverlayEnv*>(ud)->pressed_mask & mask) != 0u;
+        };
+        ohooks.debug_draw_set_color = [](const float (&rgba)[4], void* ud) {
+            assert(rgba[0] == 1.0f && rgba[1] == 0.0f && rgba[2] == 0.0f && rgba[3] == 1.0f);
+            ++static_cast<OverlayEnv*>(ud)->color_calls;
+        };
+        ohooks.debug_draw_sphere = [](const float (&)[3], float radius, void* ud) {
+            auto* e = static_cast<OverlayEnv*>(ud);
+            ++e->sphere_calls;
+            e->last_radius = radius;
+        };
+
+        // Create 70 bones so bone index 69 wraps to column 1 (x = 32, y = 5).
+        std::vector<ModelViewerBoneEntry> bones(70u);
+        std::snprintf(bones[0].name_04, sizeof(bones[0].name_04), "root_bone");
+        std::snprintf(bones[69].name_04, sizeof(bones[69].name_04), "col2_bone");
+        ModelViewerModel model{};
+        ModelViewerOverlayState ost{};
+        ost.model_08 = &model;
+        ost.bones_begin_12c = bones.data();
+        ost.bones_end_130 = bones.data() + bones.size();
+
+        // Standard view + press button 0x4 (toggle bone names on).
+        oenv.pressed_mask = kModelViewerBtnToggleBoneNames;
+        update_model_viewer_overlay(ost, 16, 0.001f, ohooks);
+        assert(oenv.transform_calls == 1 && oenv.destroy_calls == 1);
+        assert(ost.viewer.elapsed > 0.0159f && ost.viewer.elapsed < 0.0161f);
+        assert(ost.viewer.hide_diagnostics == 1u);
+        assert(oenv.out.stats_mask_0c == 0u);
+        assert(oenv.lines[0].text == "Model Viewer");
+        assert(oenv.lines[1].text == "Model : car_01");
+        assert(oenv.lines[6].text == "Frames: 0025 / 0100");
+        assert(oenv.lines[7].text == "Bones : 0070");
+        // Bone list was printed right after toggling hide_diagnostics to 1; verify column wrap at index 69.
+        assert(oenv.lines.back().text == "col2_bone");
+        assert(oenv.lines.back().x == 32 && oenv.lines.back().y == 5);
+
+        // Press button 0x8 (toggle bone spheres on) and 0x10 (priority skips 0x10 because 0x8 matched first).
+        oenv.lines.clear();
+        oenv.pressed_mask = kModelViewerBtnToggleBones | kModelViewerBtnToggleRenderStats;
+        update_model_viewer_overlay(ost, 32, 0.001f, ohooks);
+        assert(ost.show_bones_139 == 1u && ost.show_render_stats_13a == 0u);
+        assert(oenv.color_calls == 1 && oenv.sphere_calls == 70);
+        assert(oenv.last_radius == kModelViewerBoneSphereRadius);
+
+        // Press button 0x10 alone sets stats_mask_0c = 0xffff.
+        oenv.pressed_mask = kModelViewerBtnToggleRenderStats;
+        update_model_viewer_overlay(ost, 32, 0.001f, ohooks);
+        assert(ost.show_render_stats_13a == 1u && oenv.out.stats_mask_0c == kModelViewerRenderStatsMask);
+
+        // Press button 0x2 steps current_time_10 by +1.0f; button 0x1 toggles pause.
+        oenv.pressed_mask = kModelViewerBtnStepFrame;
+        update_model_viewer_overlay(ost, 10, 0.001f, ohooks);
+        assert(oenv.track.current_time_10 > 126.6f && oenv.track.current_time_10 < 126.8f);
+        oenv.pressed_mask = kModelViewerBtnTogglePause;
+        update_model_viewer_overlay(ost, 10, 0.001f, ohooks);
+        assert(oenv.track.paused_2a == 1u);
+
+        // Unloaded model prints "Model not loaded".
+        ost.viewer.hide_diagnostics = 0u;
+        ost.show_bones_139 = 0u;
+        oenv.model_loaded = false;
+        oenv.pressed_mask = 0u;
+        oenv.lines.clear();
+        update_model_viewer_overlay(ost, 10, 0.001f, ohooks);
+        assert(oenv.lines.size() >= 2u && oenv.lines[1].text == "Model not loaded");
+    }
+
+    std::cout << "PASS: subsystems/render all 100 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, sampler-bias, viewport, display-mode, frame-interval, screenshot, error-messaging, startup, capabilities, and vertex-declaration suites\n";
     return 0;
 }

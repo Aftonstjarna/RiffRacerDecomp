@@ -3769,4 +3769,1333 @@ void show_graphics_startup_wide_message(const std::string& narrow_message,
     }
 }
 
+// ---------------------------------------------------------------------------
+// Consolidated Graphics Startup, Manager Lock, Capabilities, Device Creation,
+// Vertex Declarations, Shader Pair Creation, and Model Viewer Overlay (7)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+inline constexpr VertexElement9 kDeclEnd{0xffu, 0u, 17u, 0u, 0u, 0u};
+
+inline constexpr VertexElement9 kVertexDecl0[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl1[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 2u, 0u, 3u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl2[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 2u, 0u, 3u, 0u},
+    {0u, 24u, 1u, 0u, 5u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl3[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 2u, 0u, 3u, 0u},
+    {0u, 24u, 1u, 0u, 5u, 0u},
+    {0u, 32u, 1u, 0u, 5u, 1u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl4[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl5[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 1u, 0u, 5u, 0u},
+    {0u, 20u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl6[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 1u, 0u, 5u, 0u},
+    {0u, 20u, 1u, 0u, 5u, 1u},
+    {0u, 28u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl7[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 2u, 0u, 3u, 0u},
+    {0u, 24u, 1u, 0u, 5u, 0u},
+    {0u, 32u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl8[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 2u, 0u, 3u, 0u},
+    {0u, 24u, 1u, 0u, 5u, 0u},
+    {0u, 32u, 1u, 0u, 5u, 1u},
+    {0u, 40u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl9[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 1u, 0u, 5u, 0u},
+    {0u, 20u, 4u, 0u, 10u, 0u},
+    {0u, 24u, 3u, 0u, 6u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl10[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 1u, 0u, 5u, 0u},
+    {0u, 20u, 4u, 0u, 10u, 0u},
+    {0u, 24u, 0u, 0u, 1u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl11[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl12[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl13[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl14[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 15u, 0u, 5u, 0u},
+    {0u, 16u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl15[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 15u, 0u, 5u, 0u},
+    {0u, 16u, 15u, 0u, 5u, 1u},
+    {0u, 20u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl16[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl17[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    {0u, 28u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl18[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 16u, 0u, 6u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl19[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 4u, 0u, 10u, 0u},
+    {0u, 28u, 16u, 0u, 6u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl20[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    {0u, 28u, 4u, 0u, 10u, 0u},
+    {0u, 32u, 16u, 0u, 6u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl21[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    {0u, 28u, 16u, 0u, 6u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl22[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 5u, 0u, 2u, 0u},
+    {0u, 28u, 16u, 0u, 1u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl23[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    {0u, 28u, 5u, 0u, 2u, 0u},
+    {0u, 32u, 16u, 0u, 1u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl24[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 16u, 0u, 6u, 0u},
+    {0u, 32u, 5u, 0u, 2u, 0u},
+    {0u, 36u, 16u, 0u, 1u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl25[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    {0u, 28u, 15u, 0u, 5u, 2u},
+    {0u, 32u, 4u, 0u, 10u, 0u},
+    {0u, 36u, 16u, 0u, 6u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl26[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    {0u, 28u, 16u, 0u, 6u, 0u},
+    {0u, 36u, 5u, 0u, 2u, 0u},
+    {0u, 40u, 16u, 0u, 1u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl27[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 4u, 0u, 10u, 0u},
+    {0u, 28u, 5u, 0u, 2u, 0u},
+    {0u, 32u, 16u, 0u, 1u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl28[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 4u, 0u, 10u, 0u},
+    {0u, 28u, 16u, 0u, 6u, 0u},
+    {0u, 36u, 5u, 0u, 2u, 0u},
+    {0u, 40u, 16u, 0u, 1u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl29[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    {0u, 28u, 15u, 0u, 5u, 2u},
+    {0u, 32u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl30[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    {0u, 28u, 15u, 0u, 5u, 2u},
+    {0u, 32u, 15u, 0u, 5u, 3u},
+    {0u, 36u, 4u, 0u, 10u, 0u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl31[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 15u, 0u, 5u, 1u},
+    {0u, 28u, 16u, 0u, 6u, 0u},
+    {0u, 36u, 2u, 0u, 0u, 1u},
+    {0u, 48u, 2u, 0u, 0u, 2u},
+    kDeclEnd,
+};
+inline constexpr VertexElement9 kVertexDecl32[] = {
+    {0u, 0u, 2u, 0u, 0u, 0u},
+    {0u, 12u, 16u, 0u, 3u, 0u},
+    {0u, 20u, 15u, 0u, 5u, 0u},
+    {0u, 24u, 2u, 0u, 0u, 1u},
+    {0u, 36u, 2u, 0u, 0u, 2u},
+    kDeclEnd,
+};
+
+inline constexpr const VertexElement9* kVertexDeclTable[kVertexDeclarationCount] = {
+    kVertexDecl0,  kVertexDecl1,  kVertexDecl2,  kVertexDecl3,  kVertexDecl4,
+    kVertexDecl5,  kVertexDecl6,  kVertexDecl7,  kVertexDecl8,  kVertexDecl9,
+    kVertexDecl10, kVertexDecl11, kVertexDecl12, kVertexDecl13, kVertexDecl14,
+    kVertexDecl15, kVertexDecl16, kVertexDecl17, kVertexDecl18, kVertexDecl19,
+    kVertexDecl20, kVertexDecl21, kVertexDecl22, kVertexDecl23, kVertexDecl24,
+    kVertexDecl25, kVertexDecl26, kVertexDecl27, kVertexDecl28, kVertexDecl29,
+    kVertexDecl30, kVertexDecl31, kVertexDecl32,
+};
+
+inline constexpr std::uint32_t kVertexStrideTable[kVertexDeclarationCount] = {
+    0x0cu, 0x18u, 0x20u, 0x28u, 0x10u, 0x18u, 0x20u, 0x24u, 0x2cu, 0x28u, 0x1cu,
+    0x14u, 0x18u, 0x1cu, 0x14u, 0x18u, 0x1cu, 0x20u, 0x20u, 0x24u, 0x28u, 0x24u,
+    0x24u, 0x28u, 0x2cu, 0x2cu, 0x30u, 0x28u, 0x30u, 0x24u, 0x28u, 0x3cu, 0x30u,
+};
+
+void release_d3d9_and_clear(GraphicsCapabilitiesState& state,
+                            const GraphicsCapabilitiesHooks& hooks) {
+    if (state.d3d9_70 != nullptr) {
+        if (hooks.release_d3d9 != nullptr) {
+            hooks.release_d3d9(state.d3d9_70, hooks.user_data);
+        }
+        state.d3d9_70 = nullptr;
+    }
+}
+
+bool check_texture_format_pair(const GraphicsCapabilitiesState& state,
+                               std::uint32_t backbuffer_fmt,
+                               std::uint32_t candidate,
+                               const GraphicsCapabilitiesHooks& hooks) {
+    if (hooks.check_device_format == nullptr) {
+        return false;
+    }
+    const std::uint32_t adapter_fmt = state.adapter_mode_26c.format;
+    if (hooks.check_device_format(state.d3d9_70,
+                                  state.adapter_6c,
+                                  state.device_type_1b0,
+                                  adapter_fmt,
+                                  kD3dUsageRenderTarget,
+                                  kD3dRtypeTexture,
+                                  candidate,
+                                  hooks.user_data) < 0) {
+        return false;
+    }
+    if (adapter_fmt == backbuffer_fmt) {
+        return true;
+    }
+    return hooks.check_device_format(state.d3d9_70,
+                                     state.adapter_6c,
+                                     state.device_type_1b0,
+                                     backbuffer_fmt,
+                                     kD3dUsageRenderTarget,
+                                     kD3dRtypeTexture,
+                                     candidate,
+                                     hooks.user_data) >= 0;
+}
+
+void dispatch_startup_message(const std::string& message,
+                              const GraphicsStartupHooks& hooks) {
+    if (hooks.show_startup_message != nullptr) {
+        hooks.show_startup_message(message, hooks.user_data);
+    } else {
+        show_graphics_startup_wide_message(message, hooks.message_hooks);
+    }
+}
+
+void emit_overlay_line(ModelViewerOverlayDebugOutput* debug_out,
+                       std::int32_t x,
+                       std::int32_t y,
+                       std::int32_t colour,
+                       const char* text,
+                       const char* raw_fmt) {
+    if (debug_out != nullptr && debug_out->print_line != nullptr) {
+        debug_out->print_line(debug_out, x, y, colour, text, raw_fmt, debug_out->user_data);
+    }
+}
+
+} // namespace
+
+GraphicsManagerState* initialize_graphics_manager_lock(
+    GraphicsManagerState& manager,
+    const GraphicsManagerLockInitHooks& hooks) {
+    manager.flag_04 = 0u;
+    manager.vtable = kGraphicsManagerVtable;
+    manager.dims.base_width = 0;
+    manager.dims.base_height = 0;
+    manager.word_10 = 0u;
+    manager.field_14 = 0u;
+    manager.field_18 = 0u;
+    manager.fields_18c[0] = 0u;
+    manager.records_1c0 = {};
+    manager.ptrs_1fc = {};
+
+    if (hooks.initialize_critical_section_and_spin_count != nullptr) {
+        hooks.initialize_critical_section_and_spin_count(
+            manager.lock_208, kGraphicsLockSpinCount, hooks.user_data);
+    }
+
+    manager.ptrs_220 = {};
+    manager.ptrs_22c = {};
+    for (std::uint32_t& word : manager.extra_238) {
+        word = 0u;
+    }
+    manager.field_25c = 0u;
+    manager.field_260 = 0xffffffffu;
+
+    auto ensure_u32_capacity = [&](GraphicsManagerPointerVector& vec) {
+        const std::uint32_t current =
+            static_cast<std::uint32_t>(vec.capacity_end - vec.begin);
+        if (current < kGraphicsManagerPointerReserveCount &&
+            hooks.reserve_u32_vector != nullptr) {
+            hooks.reserve_u32_vector(vec, kGraphicsManagerPointerReserveCount, hooks.user_data);
+        }
+    };
+    ensure_u32_capacity(manager.ptrs_1fc);
+    ensure_u32_capacity(manager.ptrs_220);
+    ensure_u32_capacity(manager.ptrs_22c);
+
+    for (std::size_t i = 0; i < RenderTargetDimensions::kSlotCount; ++i) {
+        manager.dims.widths[i] = 0;
+        manager.dims.heights[i] = 0;
+        manager.slots_d4[i] = 0u;
+        manager.slots_130[i] = 0u;
+    }
+
+    const std::uint32_t record16_cap = static_cast<std::uint32_t>(
+        (manager.records_1c0.capacity_end - manager.records_1c0.begin) /
+        static_cast<std::ptrdiff_t>(kGraphicsSlot16Stride));
+    if (record16_cap < kGraphicsManagerRecord16ReserveCount &&
+        hooks.reserve_slot16_vector != nullptr) {
+        hooks.reserve_slot16_vector(
+            manager.records_1c0, kGraphicsManagerRecord16ReserveCount, hooks.user_data);
+    }
+
+    for (std::uint32_t& s : manager.sentinel_1cc) {
+        s = 0xffffffffu;
+    }
+    for (std::uint32_t& f : manager.fields_18c) {
+        f = 0u;
+    }
+    manager.flag_1bc = 0u;
+
+    return &manager;
+}
+
+bool create_shader_pair(ShaderRecord& record,
+                        GraphicsDevice* device,
+                        const void* vertex_bytecode,
+                        const void* pixel_bytecode,
+                        const ShaderPairCreateHooks& hooks) {
+    if (hooks.create_vertex_shader == nullptr ||
+        hooks.create_vertex_shader(device, vertex_bytecode, &record.vertex_shader, hooks.user_data) < 0) {
+        return false;
+    }
+
+    if (hooks.get_shader_constant_table == nullptr ||
+        hooks.get_shader_constant_table(vertex_bytecode, &record.vertex_constants, hooks.user_data) < 0) {
+        release_com(record.vertex_shader);
+        record.vertex_shader = nullptr;
+        return false;
+    }
+
+    if (hooks.create_pixel_shader == nullptr ||
+        hooks.create_pixel_shader(device, pixel_bytecode, &record.pixel_shader, hooks.user_data) < 0) {
+        release_com(record.vertex_constants);
+        record.vertex_constants = nullptr;
+        release_com(record.vertex_shader);
+        record.vertex_shader = nullptr;
+        return false;
+    }
+
+    if (hooks.get_shader_constant_table(pixel_bytecode, &record.pixel_constants, hooks.user_data) < 0) {
+        release_com(record.pixel_shader);
+        record.pixel_shader = nullptr;
+        release_com(record.vertex_constants);
+        record.vertex_constants = nullptr;
+        release_com(record.vertex_shader);
+        record.vertex_shader = nullptr;
+        return false;
+    }
+
+    return true;
+}
+
+bool probe_graphics_capabilities(GraphicsCapabilitiesState& state,
+                                 const GraphicsCapabilitiesHooks& hooks) {
+    if (hooks.get_module_handle_a != nullptr) {
+        hooks.get_module_handle_a("d3d9.dll", hooks.user_data);
+    }
+
+    if (state.d3d9_70 == nullptr && hooks.direct3d_create9 != nullptr) {
+        state.d3d9_70 = hooks.direct3d_create9(kD3dSdkVersion, hooks.user_data);
+    }
+    if (state.d3d9_70 == nullptr) {
+        const std::uint32_t last_error =
+            (hooks.get_last_error != nullptr) ? hooks.get_last_error(hooks.user_data) : 0u;
+        state.error_54 =
+            "Direct3DCreate9() failed. Error: " +
+            format_graphics_error_message(last_error, hooks.error_message_hooks);
+        return false;
+    }
+
+    state.adapter_6c = 0u;
+    state.device_type_1b0 = kD3dDevTypeHal;
+
+    std::int32_t mode_hr = -1;
+    if (state.d3d9_70->vtable != nullptr &&
+        state.d3d9_70->vtable->get_adapter_display_mode != nullptr) {
+        mode_hr = state.d3d9_70->vtable->get_adapter_display_mode(
+            state.d3d9_70, 0u, &state.adapter_mode_26c);
+    }
+    if (mode_hr < 0) {
+        state.error_54 =
+            "GetAdapterDisplayMode() failed. Error: " +
+            format_graphics_error_code(mode_hr, hooks.error_format_hooks);
+        release_d3d9_and_clear(state, hooks);
+        return false;
+    }
+
+    const std::uint32_t adapter_fmt = state.adapter_mode_26c.format;
+    const std::uint32_t display_candidates_32[4] = {
+        adapter_fmt, kFormatX8R8G8B8, kFormatR5G6B5, kFormatX1R5G5B5,
+    };
+    const std::uint32_t display_candidates_16[3] = {
+        kFormatR5G6B5, kFormatX1R5G5B5, adapter_fmt,
+    };
+    const std::uint32_t* const display_candidates =
+        (state.prefer_16bit_4be != 0u) ? display_candidates_16 : display_candidates_32;
+    const std::size_t display_count = (state.prefer_16bit_4be != 0u) ? 3u : 4u;
+
+    std::uint32_t backbuffer_fmt = 0u;
+    for (std::size_t i = 0; i < display_count; ++i) {
+        if (hooks.check_device_format != nullptr &&
+            hooks.check_device_format(state.d3d9_70,
+                                      state.adapter_6c,
+                                      state.device_type_1b0,
+                                      adapter_fmt,
+                                      kD3dUsageRenderTarget,
+                                      kD3dRtypeSurface,
+                                      display_candidates[i],
+                                      hooks.user_data) >= 0) {
+            backbuffer_fmt = display_candidates[i];
+            break;
+        }
+    }
+    if (backbuffer_fmt == 0u) {
+        state.error_54 = "Unable to choose a display format!";
+        release_d3d9_and_clear(state, hooks);
+        return false;
+    }
+
+    static constexpr std::uint32_t kIntensityCandidates[5] = {
+        kFormatL8, kFormatA8, kFormatL16, kFormatR16F, kFormatA8R8G8B8,
+    };
+    for (const std::uint32_t cand : kIntensityCandidates) {
+        if (check_texture_format_pair(state, backbuffer_fmt, cand, hooks)) {
+            state.intensity_format_1f0 = cand;
+            break;
+        }
+    }
+    if (state.intensity_format_1f0 == 0u) {
+        state.error_54 = "Unable to choose a suitable intensity format!";
+        release_d3d9_and_clear(state, hooks);
+        return false;
+    }
+
+    static constexpr std::uint32_t kIntensityAlphaCandidates[3] = {
+        kFormatA8L8, kFormatG16R16, kFormatA4L4,
+    };
+    for (const std::uint32_t cand : kIntensityAlphaCandidates) {
+        if (check_texture_format_pair(state, backbuffer_fmt, cand, hooks)) {
+            state.intensity_alpha_format_1f4 = cand;
+            break;
+        }
+    }
+    if (state.intensity_alpha_format_1f4 == 0u) {
+        state.error_54 = "Unable to choose a suitable intensity+alpha format!";
+        release_d3d9_and_clear(state, hooks);
+        return false;
+    }
+
+    static constexpr std::uint32_t kArgbCandidates[5] = {
+        kFormatA8R8G8B8,
+        kFormatA16B16G16R16,
+        kFormatA4R4G4B4,
+        kFormatA2B10G10R10,
+        kFormatA2R10G10B10,
+    };
+    for (const std::uint32_t cand : kArgbCandidates) {
+        if (check_texture_format_pair(state, backbuffer_fmt, cand, hooks)) {
+            state.colour_format_1f8 = cand;
+            break;
+        }
+    }
+    if (state.colour_format_1f8 == 0u) {
+        state.error_54 = "Unable to choose a suitable ARGB format!";
+        release_d3d9_and_clear(state, hooks);
+        return false;
+    }
+
+    const std::int32_t caps_hr =
+        (hooks.get_device_caps != nullptr)
+            ? hooks.get_device_caps(
+                  state.d3d9_70, state.adapter_6c, state.device_type_1b0, state, hooks.user_data)
+            : -1;
+    if (caps_hr < 0) {
+        state.error_54 =
+            "GetDeviceCaps() failed. Error: " +
+            format_graphics_error_code(caps_hr, hooks.error_format_hooks);
+        release_d3d9_and_clear(state, hooks);
+        return false;
+    }
+
+    if (state.max_anisotropy_9a4 > state.max_anisotropy_ec) {
+        state.max_anisotropy_9a4 = state.max_anisotropy_ec;
+    }
+
+    std::uint8_t force_sw_vertex = 0u;
+    bool min_caps_ok = false;
+    if (hooks.check_minimum_caps_hook != nullptr) {
+        min_caps_ok = hooks.check_minimum_caps_hook(state, &force_sw_vertex, hooks.user_data);
+    } else {
+        min_caps_ok =
+            check_minimum_caps(state.caps_state, &force_sw_vertex, hooks.minimum_caps_hooks);
+        if (!min_caps_ok) {
+            state.error_54 = state.caps_state.diagnostic;
+        }
+    }
+    if (!min_caps_ok) {
+        release_d3d9_and_clear(state, hooks);
+        return false;
+    }
+
+    static constexpr std::uint32_t kDepthCandidates32[6] = {
+        kFormatD24S8, kFormatD24X4S4, kFormatD15S1, kFormatD32, kFormatD24X8, kFormatD16,
+    };
+    static constexpr std::uint32_t kDepthCandidates16[6] = {
+        kFormatD16, kFormatD15S1, kFormatD24S8, kFormatD24X4S4, kFormatD24X8, kFormatD32,
+    };
+    const std::uint32_t* const depth_candidates =
+        (state.prefer_16bit_4be != 0u) ? kDepthCandidates16 : kDepthCandidates32;
+
+    std::uint32_t depth_fmt = 0u;
+    for (std::size_t i = 0; i < 6u; ++i) {
+        const std::uint32_t cand = depth_candidates[i];
+        if (hooks.check_device_format == nullptr || hooks.check_depth_stencil_match == nullptr) {
+            break;
+        }
+        if (hooks.check_device_format(state.d3d9_70,
+                                      state.adapter_6c,
+                                      state.device_type_1b0,
+                                      adapter_fmt,
+                                      kD3dUsageDepthStencil,
+                                      kD3dRtypeSurface,
+                                      cand,
+                                      hooks.user_data) < 0) {
+            continue;
+        }
+        if (adapter_fmt != backbuffer_fmt &&
+            hooks.check_device_format(state.d3d9_70,
+                                      state.adapter_6c,
+                                      state.device_type_1b0,
+                                      backbuffer_fmt,
+                                      kD3dUsageDepthStencil,
+                                      kD3dRtypeSurface,
+                                      cand,
+                                      hooks.user_data) < 0) {
+            continue;
+        }
+        if (hooks.check_depth_stencil_match(state.d3d9_70,
+                                            state.adapter_6c,
+                                            state.device_type_1b0,
+                                            adapter_fmt,
+                                            backbuffer_fmt,
+                                            cand,
+                                            hooks.user_data) < 0) {
+            continue;
+        }
+        if (adapter_fmt != backbuffer_fmt &&
+            hooks.check_depth_stencil_match(state.d3d9_70,
+                                            state.adapter_6c,
+                                            state.device_type_1b0,
+                                            backbuffer_fmt,
+                                            backbuffer_fmt,
+                                            cand,
+                                            hooks.user_data) < 0) {
+            continue;
+        }
+        depth_fmt = cand;
+        break;
+    }
+    if (depth_fmt == 0u) {
+        state.error_54 = "Could not find an appropriate depth buffer format";
+        release_d3d9_and_clear(state, hooks);
+        return false;
+    }
+
+    state.has_stencil_208 =
+        (depth_fmt == kFormatD15S1 || depth_fmt == kFormatD24S8 || depth_fmt == kFormatD24X4S4)
+            ? 1u
+            : 0u;
+
+    bool modes_ok = false;
+    if (hooks.enumerate_display_modes_hook != nullptr) {
+        modes_ok = hooks.enumerate_display_modes_hook(state,
+                                                      state.adapter_6c,
+                                                      state.device_type_1b0,
+                                                      adapter_fmt,
+                                                      backbuffer_fmt,
+                                                      depth_fmt,
+                                                      hooks.user_data);
+    } else {
+        DisplayModesState dm_state{};
+        dm_state.d3d9_70 = state.d3d9_70;
+        modes_ok = enumerate_display_modes(dm_state,
+                                           state.adapter_6c,
+                                           state.device_type_1b0,
+                                           adapter_fmt,
+                                           backbuffer_fmt,
+                                           depth_fmt,
+                                           hooks.display_modes_hooks);
+        state.modes_27c = std::move(dm_state.modes_27c);
+        state.multisample_mask_288 = dm_state.multisample_mask_288;
+        if (!modes_ok) {
+            state.error_54 = dm_state.error_54;
+        }
+    }
+    if (!modes_ok) {
+        release_d3d9_and_clear(state, hooks);
+        return false;
+    }
+
+    if (state.multisample_type_200 != 0u) {
+        auto check_msaa = [&](std::uint32_t fmt, std::int32_t windowed) {
+            if (state.d3d9_70 == nullptr || state.d3d9_70->vtable == nullptr ||
+                state.d3d9_70->vtable->check_device_multisample_type == nullptr ||
+                state.d3d9_70->vtable->check_device_multisample_type(
+                    state.d3d9_70,
+                    state.adapter_6c,
+                    state.device_type_1b0,
+                    fmt,
+                    windowed,
+                    state.multisample_type_200,
+                    nullptr) < 0) {
+                state.multisample_type_200 = 0u;
+            }
+        };
+        check_msaa(adapter_fmt, 1);
+        check_msaa(depth_fmt, 1);
+        check_msaa(backbuffer_fmt, 0);
+        check_msaa(depth_fmt, 0);
+    }
+
+    if (state.effect_enabled_4bc != 0u) {
+        state.effect_format_1fc = kFormatR32F;
+    }
+
+    state.behavior_flags_1b4 = 0u;
+    if ((state.dev_caps_9c & kD3dDevCapsHwTransformAndLight) != 0u && force_sw_vertex == 0u) {
+        state.behavior_flags_1b4 = kD3dCreateHardwareVertexProcessing;
+        if ((state.dev_caps_9c & kD3dDevCapsPureDevice) != 0u) {
+            state.behavior_flags_1b4 =
+                kD3dCreateHardwareVertexProcessing | kD3dCreatePureDevice;
+        }
+    } else {
+        state.behavior_flags_1b4 = kD3dCreateSoftwareVertexProcessing;
+    }
+
+    state.backbuffer_count_1c4 = 1u;
+    state.multisample_quality_1cc = 0u;
+    state.swap_effect_1d0 = kD3dSwapEffectDiscard;
+    state.focus_window_1d4 = 0u;
+    state.backbuffer_format_1c0 = backbuffer_fmt;
+    state.depth_format_1e0 = depth_fmt;
+    state.enable_auto_depth_stencil_1dc = 0u;
+    state.presentation_interval_1ec = 0u;
+    return true;
+}
+
+const VertexElement9* get_vertex_declaration_elements(std::size_t index) {
+    if (index >= kVertexDeclarationCount) {
+        return nullptr;
+    }
+    return kVertexDeclTable[index];
+}
+
+bool create_vertex_declarations(VertexDeclarationsState& state,
+                                const VertexDeclarationsHooks& hooks) {
+    for (std::size_t i = 0; i < kVertexDeclarationCount; ++i) {
+        state.strides_31c[i] = kVertexStrideTable[i];
+    }
+
+    for (std::size_t i = 0; i < kVertexDeclarationCount; ++i) {
+        const std::int32_t hr =
+            (hooks.create_vertex_declaration != nullptr)
+                ? hooks.create_vertex_declaration(
+                      state.device_78, kVertexDeclTable[i], &state.declarations_298[i], hooks.user_data)
+                : -1;
+        if (hr < 0) {
+            state.error_54 =
+                "CreateVertexDeclaration() failed. Error: " +
+                format_graphics_error_code(hr, hooks.error_hooks);
+            if (hooks.destroy_device_hook != nullptr) {
+                hooks.destroy_device_hook(state, hooks.user_data);
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+bool create_graphics_device(GraphicsDeviceCreateState& state,
+                            const WindowState& window_bfcc28,
+                            const GraphicsDeviceCreateHooks& hooks) {
+    auto run_destroy = [&]() {
+        if (hooks.destroy_device_hook != nullptr) {
+            hooks.destroy_device_hook(state, hooks.user_data);
+        }
+    };
+
+    state.present_params.focus_window = window_bfcc28.primary_window;
+
+    std::int32_t create_hr = -1;
+    if (state.d3d9ex_74 != nullptr) {
+        D3dDisplayModeEx fs_mode{};
+        D3dDisplayModeEx* fs_mode_ptr = nullptr;
+        if (state.present_params.windowed == 0u) {
+            fs_mode.size = sizeof(D3dDisplayModeEx);
+            fs_mode.width = state.present_params.backbuffer_width;
+            fs_mode.height = state.present_params.backbuffer_height;
+            fs_mode.refresh_rate = state.present_params.fullscreen_refresh_rate;
+            fs_mode.format = state.present_params.backbuffer_format;
+            fs_mode.scanline_ordering = 0u;
+            fs_mode_ptr = &fs_mode;
+        }
+        if (hooks.create_device_ex != nullptr) {
+            create_hr = hooks.create_device_ex(state.d3d9ex_74,
+                                               state.adapter_6c,
+                                               state.device_type_1b0,
+                                               window_bfcc28.primary_window,
+                                               state.behavior_flags_1b4,
+                                               &state.present_params,
+                                               fs_mode_ptr,
+                                               &state.device_ex_7c,
+                                               hooks.user_data);
+        }
+        if (create_hr >= 0) {
+            state.device_78 = state.device_ex_7c;
+            if (state.device_ex_7c != nullptr && state.device_ex_7c->vtable != nullptr &&
+                state.device_ex_7c->vtable->add_ref != nullptr) {
+                state.device_ex_7c->vtable->add_ref(state.device_ex_7c);
+            }
+        }
+    } else if (hooks.create_device != nullptr) {
+        create_hr = hooks.create_device(state.d3d9_70,
+                                        state.adapter_6c,
+                                        state.device_type_1b0,
+                                        window_bfcc28.primary_window,
+                                        state.behavior_flags_1b4,
+                                        &state.present_params,
+                                        &state.device_78,
+                                        hooks.user_data);
+    }
+
+    if (create_hr < 0) {
+        const PresentParameters56 previous = state.present_params;
+        state.fullscreen_4bf = 0u;
+        if (hooks.set_viewport_size != nullptr) {
+            hooks.set_viewport_size(
+                state, kFallbackViewportWidth, kFallbackViewportHeight, hooks.user_data);
+        }
+        if (hooks.build_presentation_parameters != nullptr) {
+            hooks.build_presentation_parameters(state, hooks.user_data);
+        }
+        if (std::memcmp(&previous, &state.present_params, sizeof(PresentParameters56)) != 0) {
+            return create_graphics_device(state, window_bfcc28, hooks);
+        }
+        state.error_54 =
+            "CreateDevice() failed. Error: " +
+            format_graphics_error_code(create_hr, hooks.error_hooks);
+        run_destroy();
+        return false;
+    }
+
+    bool colour_ok = false;
+    if (hooks.create_colour_targets_hook != nullptr) {
+        colour_ok = hooks.create_colour_targets_hook(state, hooks.user_data);
+    } else if (state.render_targets != nullptr) {
+        state.render_targets->device_78 = state.device_78;
+        colour_ok = create_colour_targets(*state.render_targets, hooks.error_hooks);
+        if (!colour_ok) {
+            state.error_54 = state.render_targets->error_54;
+        }
+    }
+    if (!colour_ok) {
+        run_destroy();
+        return false;
+    }
+
+    bool effect_ok = false;
+    if (hooks.create_effect_target_hook != nullptr) {
+        effect_ok = hooks.create_effect_target_hook(state, hooks.user_data);
+    } else if (state.render_targets != nullptr) {
+        state.render_targets->device_78 = state.device_78;
+        effect_ok = create_effect_target(*state.render_targets, hooks.error_hooks);
+        if (!effect_ok) {
+            state.error_54 = state.render_targets->error_54;
+        }
+    }
+    if (!effect_ok) {
+        run_destroy();
+        return false;
+    }
+
+    const std::uint8_t scratch_dynamic = static_cast<std::uint8_t>(state.flag_9e & 1u);
+    const std::int32_t scratch_hr =
+        (hooks.allocate_scratch != nullptr)
+            ? hooks.allocate_scratch(state.scratch_214,
+                                     state.device_78,
+                                     scratch_dynamic,
+                                     kScratchVertexBytes,
+                                     kScratchIndexCount,
+                                     hooks.user_data)
+            : allocate_scratch_buffer(state.scratch_214,
+                                      state.device_78,
+                                      scratch_dynamic,
+                                      kScratchVertexBytes,
+                                      kScratchIndexCount);
+    if (scratch_hr < 0) {
+        state.error_54 =
+            "Failed to create scratch buffer. Error: " +
+            format_graphics_error_code(scratch_hr, hooks.error_hooks);
+        run_destroy();
+        return false;
+    }
+
+    bool decls_ok = false;
+    if (hooks.create_vertex_declarations_hook != nullptr) {
+        decls_ok = hooks.create_vertex_declarations_hook(state, hooks.user_data);
+    } else if (state.vertex_decls != nullptr) {
+        state.vertex_decls->device_78 = state.device_78;
+        decls_ok = create_vertex_declarations(*state.vertex_decls, hooks.vertex_decls_hooks);
+        if (!decls_ok) {
+            state.error_54 = state.vertex_decls->error_54;
+        }
+    }
+    if (!decls_ok) {
+        // Matches VA 0x4a38e7: create_vertex_declarations already runs destroy_device on failure.
+        return false;
+    }
+
+    const std::uint32_t tex_pool =
+        (state.device_ex_7c == nullptr) ? kD3dPoolManaged : kD3dPoolDefault;
+
+    auto create_embedded_tex = [&](std::uint32_t data_va,
+                                   std::uint32_t data_size,
+                                   ComResource** out_tex,
+                                   const char* err_prefix) -> bool {
+        const std::int32_t hr =
+            (hooks.create_texture_from_memory_ex != nullptr)
+                ? hooks.create_texture_from_memory_ex(state.device_78,
+                                                      data_va,
+                                                      data_size,
+                                                      kD3dxDefaultNonPow2,
+                                                      kD3dxDefaultNonPow2,
+                                                      1u,
+                                                      0u,
+                                                      0u,
+                                                      tex_pool,
+                                                      kD3dxDefault,
+                                                      kD3dxDefault,
+                                                      0u,
+                                                      out_tex,
+                                                      hooks.user_data)
+                : -1;
+        if (hr < 0) {
+            state.error_54 =
+                std::string(err_prefix) + format_graphics_error_code(hr, hooks.error_hooks);
+            run_destroy();
+            return false;
+        }
+        return true;
+    };
+
+    if (!create_embedded_tex(kEmbeddedBlankTextureVa,
+                             kEmbeddedBlankTextureSize,
+                             &state.blank_texture_204,
+                             "D3DXCreateTextureFromFileInMemoryEx(blank) failed Error: ")) {
+        return false;
+    }
+    if (!create_embedded_tex(kEmbeddedDebugFontTextureVa,
+                             kEmbeddedDebugFontTextureSize,
+                             &state.debug_font_texture_28c,
+                             "D3DXCreateTextureFromFileInMemoryEx(debug font) failed Error: ")) {
+        return false;
+    }
+    if (!create_embedded_tex(kEmbeddedDebugBackingTextureVa,
+                             kEmbeddedDebugBackingTextureSize,
+                             &state.debug_backing_texture_290,
+                             "D3DXCreateTextureFromFileInMemoryEx(debug backing) failed Error: ")) {
+        return false;
+    }
+
+    if (hooks.create_queries_hook != nullptr) {
+        hooks.create_queries_hook(state, hooks.user_data);
+    } else if (state.query_state != nullptr) {
+        state.query_state->device = state.device_78;
+        create_device_queries(*state.query_state, hooks.query_hooks);
+    }
+
+    if (hooks.reset_defaults_hook != nullptr) {
+        hooks.reset_defaults_hook(state, hooks.user_data);
+    } else if (state.cached_state != nullptr) {
+        reset_device_defaults(*state.cached_state);
+    }
+
+    return true;
+}
+
+bool startup_graphics(GraphicsStartupState& state,
+                      GraphicsStartupGlobals& globals,
+                      std::uint32_t instance,
+                      const char* command_line,
+                      std::int32_t show_cmd,
+                      const GraphicsStartupHooks& hooks) {
+    for (std::size_t i = 0; i < 2u; ++i) {
+        const std::uint32_t ev_auto =
+            (hooks.create_event != nullptr) ? hooks.create_event(0, 0, hooks.user_data) : 0u;
+        state.handles_458[i] = ev_auto;
+        if (ev_auto == 0u) {
+            dispatch_startup_message("CreateEvent() failed.", hooks);
+            return false;
+        }
+        const std::uint32_t ev_manual =
+            (hooks.create_event != nullptr) ? hooks.create_event(1, 1, hooks.user_data) : 0u;
+        state.handles_458[i + 2u] = ev_manual;
+        if (ev_manual == 0u) {
+            dispatch_startup_message("CreateEvent() failed.", hooks);
+            return false;
+        }
+    }
+
+    if (globals.vector_bfcd18 == nullptr && hooks.allocate_vector_bfcd18 != nullptr) {
+        globals.vector_bfcd18 =
+            hooks.allocate_vector_bfcd18(kGraphicsStartupVectorReserveCount, hooks.user_data);
+    }
+    if (globals.shader_manager_bfcd04 == nullptr &&
+        hooks.create_shader_manager_bfcd04 != nullptr) {
+        globals.shader_manager_bfcd04 = hooks.create_shader_manager_bfcd04(hooks.user_data);
+    }
+    if (globals.manager_bfcd0c == nullptr && hooks.create_manager_bfcd0c != nullptr) {
+        GraphicsManagerState* const mgr = hooks.create_manager_bfcd0c(hooks.user_data);
+        if (mgr != nullptr) {
+            initialize_graphics_manager_lock(*mgr, hooks.manager_lock_hooks);
+        }
+        globals.manager_bfcd0c = mgr;
+    }
+    if (globals.object_bfcd00 == nullptr && hooks.create_object_bfcd00 != nullptr) {
+        globals.object_bfcd00 = hooks.create_object_bfcd00(hooks.user_data);
+    }
+    if (globals.shutdown_buffers_bfcc70 == nullptr &&
+        hooks.allocate_shutdown_buffers_bfcc70 != nullptr) {
+        ShutdownBufferRecords* const bufs = hooks.allocate_shutdown_buffers_bfcc70(hooks.user_data);
+        if (bufs != nullptr) {
+            for (ShutdownBufferRecord& rec : bufs->records) {
+                rec.begin = nullptr;
+                rec.end = nullptr;
+                rec.capacity = nullptr;
+            }
+        }
+        globals.shutdown_buffers_bfcc70 = bufs;
+    }
+    if (globals.object_bfcd10 == nullptr && hooks.create_object_bfcd10 != nullptr) {
+        globals.object_bfcd10 = hooks.create_object_bfcd10(hooks.user_data);
+    }
+
+    if (hooks.probe_capabilities == nullptr ||
+        !hooks.probe_capabilities(state, hooks.user_data)) {
+        dispatch_startup_message(state.error_54, hooks);
+        return false;
+    }
+
+    if (globals.window_bfcc28 == nullptr && hooks.allocate_window_bfcc28 != nullptr) {
+        WindowState* const win = hooks.allocate_window_bfcc28(hooks.user_data);
+        if (win != nullptr) {
+            *win = WindowState{};
+            globals.window_field_24 = 0u;
+            globals.window_word_28 = 0u;
+            globals.window_active_2a = 1u;
+        }
+        globals.window_bfcc28 = win;
+    }
+
+    if (hooks.set_viewport_size != nullptr) {
+        hooks.set_viewport_size(
+            state, kFallbackViewportWidth, kFallbackViewportHeight, hooks.user_data);
+    }
+    if (hooks.load_graphics_settings != nullptr) {
+        hooks.load_graphics_settings(state, hooks.user_data);
+    }
+    if (hooks.apply_command_line_options != nullptr) {
+        hooks.apply_command_line_options(state, command_line, hooks.user_data);
+    }
+    if (hooks.build_presentation_parameters != nullptr) {
+        hooks.build_presentation_parameters(state, hooks.user_data);
+    }
+
+    const char16_t* title = nullptr;
+    if (hooks.get_localized_title != nullptr) {
+        title = hooks.get_localized_title(hooks.user_data);
+    } else if (hooks.message_hooks.get_service != nullptr) {
+        StartupMessageService* const svc =
+            hooks.message_hooks.get_service(hooks.message_hooks.user_data);
+        if (svc != nullptr && svc->vtable != nullptr && svc->vtable->get_wide_string != nullptr) {
+            title = svc->vtable->get_wide_string(svc, kStartupMessageTitleId);
+        }
+    }
+
+    const bool window_ok =
+        (hooks.create_primary_window != nullptr) &&
+        hooks.create_primary_window(globals.window_bfcc28,
+                                    instance,
+                                    state.window_pos_x_20c,
+                                    state.window_pos_y_210,
+                                    state.requested_width_48c,
+                                    state.requested_height_490,
+                                    state.fullscreen_4bf,
+                                    title,
+                                    show_cmd,
+                                    hooks.user_data);
+    if (!window_ok) {
+        if (hooks.destroy_device != nullptr) {
+            hooks.destroy_device(state, hooks.user_data);
+        }
+        dispatch_startup_message(state.error_54, hooks);
+        return false;
+    }
+
+    const bool device_ok =
+        (hooks.create_device != nullptr) && hooks.create_device(state, hooks.user_data);
+    if (!device_ok) {
+        if (hooks.cleanup_window != nullptr) {
+            hooks.cleanup_window(globals.window_bfcc28, hooks.user_data);
+        }
+        if (hooks.destroy_device != nullptr) {
+            hooks.destroy_device(state, hooks.user_data);
+        }
+        dispatch_startup_message(state.error_54, hooks);
+        return false;
+    }
+
+    state.worker_device_3a0 = state.device_78;
+    if (state.worker_device_3a0 != nullptr && state.worker_device_3a0->vtable != nullptr &&
+        state.worker_device_3a0->vtable->add_ref != nullptr) {
+        state.worker_device_3a0->vtable->add_ref(state.worker_device_3a0);
+    }
+    state.worker_thread_id_3a4 =
+        (hooks.get_current_thread_id != nullptr) ? hooks.get_current_thread_id(hooks.user_data)
+                                                 : 0u;
+
+    if (hooks.initialize_target_dims != nullptr) {
+        hooks.initialize_target_dims(globals.manager_bfcd0c,
+                                     static_cast<std::int32_t>(state.backbuffer_width_1b8),
+                                     static_cast<std::int32_t>(state.backbuffer_height_1bc),
+                                     hooks.user_data);
+    } else if (globals.manager_bfcd0c != nullptr) {
+        initialize_render_target_dimensions(globals.manager_bfcd0c->dims,
+                                            static_cast<std::int32_t>(state.backbuffer_width_1b8),
+                                            static_cast<std::int32_t>(state.backbuffer_height_1bc));
+    }
+
+    const bool shaders_ok =
+        (hooks.setup_shaders != nullptr) &&
+        hooks.setup_shaders(globals.shader_manager_bfcd04, hooks.user_data);
+    if (!shaders_ok) {
+        state.flushing_414 = 1u;
+        if (hooks.flush_worker_resources != nullptr) {
+            hooks.flush_worker_resources(state, hooks.user_data);
+        }
+        if (state.worker_device_3a0 != nullptr && state.worker_device_3a0->vtable != nullptr &&
+            state.worker_device_3a0->vtable->release != nullptr) {
+            state.worker_device_3a0->vtable->release(state.worker_device_3a0);
+        }
+        state.worker_device_3a0 = nullptr;
+        state.flushing_414 = 0u;
+        if (hooks.cleanup_window != nullptr) {
+            hooks.cleanup_window(globals.window_bfcc28, hooks.user_data);
+        }
+        if (hooks.destroy_device != nullptr) {
+            hooks.destroy_device(state, hooks.user_data);
+        }
+        dispatch_startup_message("Failed to create basic vertex / pixel shaders", hooks);
+        return false;
+    }
+
+    if (hooks.measure_frame_interval != nullptr) {
+        hooks.measure_frame_interval(state, hooks.user_data);
+    }
+
+    std::int64_t qpc = 0;
+    if (hooks.query_performance_counter != nullptr) {
+        hooks.query_performance_counter(&qpc, hooks.user_data);
+    }
+    state.startup_qpc_low_4c0 = static_cast<std::uint32_t>(static_cast<std::uint64_t>(qpc));
+    state.shutting_down_50 = 0u;
+    return true;
+}
+
+void update_model_viewer_overlay(ModelViewerOverlayState& state,
+                                 std::int32_t tick_count,
+                                 float tick_scale,
+                                 const ModelViewerOverlayHooks& hooks) {
+    ModelViewerOverlayDebugOutput* const debug_out =
+        (hooks.get_debug_output != nullptr) ? hooks.get_debug_output(hooks.user_data) : nullptr;
+
+    state.viewer.elapsed = static_cast<float>(tick_count) * tick_scale;
+    if (hooks.update_transform != nullptr) {
+        hooks.update_transform(state.viewer, hooks.user_data);
+    } else {
+        update_model_viewer_transform(state.viewer, hooks.transform_hooks);
+    }
+
+    if (state.model_08 == nullptr) {
+        return;
+    }
+
+    if (state.viewer.hide_diagnostics == 0u) {
+        emit_overlay_line(debug_out, 2, 2, 10, "Model Viewer", "Model Viewer");
+
+        float bounds[3]{0.0f, 0.0f, 0.0f};
+        float aux_bounds[3]{0.0f, 0.0f, 0.0f};
+        const bool loaded =
+            (debug_out != nullptr && debug_out->get_model_bounds != nullptr) &&
+            debug_out->get_model_bounds(
+                debug_out, state.model_08->handle_24, bounds, aux_bounds, 1u, debug_out->user_data);
+        if (loaded) {
+            const char* const model_name =
+                (hooks.get_model_name != nullptr)
+                    ? hooks.get_model_name(state.model_08->handle_24, hooks.user_data)
+                    : "";
+            char line[256]{};
+            std::snprintf(line, sizeof(line), "Model : %s", model_name != nullptr ? model_name : "");
+            emit_overlay_line(debug_out, 2, 4, 13, line, "Model : %s");
+
+            std::snprintf(line,
+                          sizeof(line),
+                          "Bounds: %f %f %f",
+                          static_cast<double>(bounds[0]),
+                          static_cast<double>(bounds[1]),
+                          static_cast<double>(bounds[2]));
+            emit_overlay_line(debug_out, 2, 5, 14, line, "Bounds: %f %f %f");
+
+            emit_overlay_line(debug_out,
+                              2,
+                              13,
+                              13,
+                              "Press AUX1(X) to show bone names",
+                              "Press AUX1(X) to show bone names");
+            emit_overlay_line(debug_out,
+                              2,
+                              14,
+                              13,
+                              "Press AUX2(Y) to show bones",
+                              "Press AUX2(Y) to show bones");
+            emit_overlay_line(debug_out,
+                              2,
+                              15,
+                              13,
+                              "Press START(Enter) to show render stats",
+                              "Press START(Enter) to show render stats");
+        } else {
+            emit_overlay_line(debug_out, 2, 4, 12, "Model not loaded", "Model not loaded");
+        }
+    }
+
+    ModelViewerAnimationResource* const anim_res =
+        (hooks.acquire_animation != nullptr)
+            ? hooks.acquire_animation(state.model_08, hooks.user_data)
+            : nullptr;
+
+    if (anim_res != nullptr && anim_res->tracks_begin != nullptr &&
+        anim_res->tracks_end != nullptr && anim_res->tracks_end > anim_res->tracks_begin &&
+        anim_res->tracks_begin[0] != nullptr) {
+        ModelViewerAnimationTrack* const track0 = anim_res->tracks_begin[0];
+        const float frame_count_f =
+            static_cast<float>(static_cast<double>(track0->frame_count_14));
+        const std::int32_t total_frames = static_cast<std::int32_t>(frame_count_f);
+        std::int32_t current_frame = 0;
+        if (total_frames > 0) {
+            current_frame = static_cast<std::int32_t>(track0->current_time_10) % total_frames;
+        }
+
+        const std::size_t bone_count =
+            (state.bones_begin_12c != nullptr && state.bones_end_130 != nullptr &&
+             state.bones_end_130 >= state.bones_begin_12c)
+                ? static_cast<std::size_t>(state.bones_end_130 - state.bones_begin_12c)
+                : 0u;
+
+        if (state.viewer.hide_diagnostics == 0u) {
+            char line[128]{};
+            std::snprintf(line, sizeof(line), "Frames: %04d / %04d", current_frame, total_frames);
+            emit_overlay_line(debug_out, 2, 7, 14, line, "Frames: %04d / %04d");
+
+            std::snprintf(line,
+                          sizeof(line),
+                          "Bones : %04d",
+                          static_cast<std::int32_t>(bone_count));
+            emit_overlay_line(debug_out, 2, 8, 14, line, "Bones : %04d");
+        }
+
+        auto btn = [&](std::uint32_t mask) -> bool {
+            return hooks.controller_button_pressed != nullptr &&
+                   hooks.controller_button_pressed(0u, mask, hooks.user_data);
+        };
+        if (btn(kModelViewerBtnTogglePause)) {
+            track0->paused_2a = (track0->paused_2a == 0u) ? 1u : 0u;
+        } else if (btn(kModelViewerBtnStepFrame)) {
+            track0->current_time_10 += 1.0f;
+        } else if (btn(kModelViewerBtnToggleBoneNames)) {
+            state.viewer.hide_diagnostics = (state.viewer.hide_diagnostics == 0u) ? 1u : 0u;
+        } else if (btn(kModelViewerBtnToggleBones)) {
+            state.show_bones_139 = (state.show_bones_139 == 0u) ? 1u : 0u;
+        } else if (btn(kModelViewerBtnToggleRenderStats)) {
+            state.show_render_stats_13a = (state.show_render_stats_13a == 0u) ? 1u : 0u;
+        }
+
+        if (state.viewer.hide_diagnostics != 0u && bone_count != 0u) {
+            for (std::size_t i = 0; i < bone_count; ++i) {
+                emit_overlay_line(debug_out, 2, 2, 10, "BONE NAMES", "BONE NAMES");
+                const std::uint32_t idx_u32 = static_cast<std::uint32_t>(i);
+                const std::uint32_t col = idx_u32 / kModelViewerBoneColumnRows;
+                const std::uint32_t row = (idx_u32 % kModelViewerBoneColumnRows) + 5u;
+                const std::int32_t x =
+                    static_cast<std::int32_t>(col * kModelViewerBoneColumnWidth + 2u);
+                emit_overlay_line(debug_out,
+                                  x,
+                                  static_cast<std::int32_t>(row),
+                                  14,
+                                  state.bones_begin_12c[i].name_04,
+                                  "%s");
+            }
+        }
+
+        if (state.show_bones_139 != 0u) {
+            static constexpr float kRedColour[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+            if (hooks.debug_draw_set_color != nullptr) {
+                hooks.debug_draw_set_color(kRedColour, hooks.user_data);
+            }
+            for (std::size_t i = 0; i < bone_count; ++i) {
+                if (hooks.debug_draw_sphere != nullptr) {
+                    hooks.debug_draw_sphere(state.bones_begin_12c[i].position_48,
+                                            kModelViewerBoneSphereRadius,
+                                            hooks.user_data);
+                }
+            }
+        }
+
+        if (debug_out != nullptr) {
+            debug_out->stats_mask_0c =
+                (state.show_render_stats_13a != 0u) ? kModelViewerRenderStatsMask : 0u;
+        }
+    }
+
+    if (anim_res != nullptr) {
+        if (--anim_res->ref_count == 0u && anim_res->destroy != nullptr) {
+            anim_res->destroy(anim_res, 1u);
+        }
+    }
+}
+
 } // namespace rr::recovered::render
