@@ -6165,6 +6165,781 @@ void test_run_application_worker() {
     }
 }
 
+void test_handle_display_request_case2() {
+    // 1. Fast path: all 6 settings match -> copies flag_1d only, no hooks invoked.
+    {
+        DisplayRequestState state{};
+        state.primary_view_width_23c = 1280u;
+        state.primary_view_height_240 = 720u;
+        state.primary_backbuffer_width_244 = 1280u;
+        state.primary_backbuffer_height_248 = 720u;
+        state.primary_multisample_250 = 4u;
+        state.fullscreen_4bf = 1u;
+        state.primary_flag_4ba = 0u;
+
+        DisplayRequestPayload req{};
+        req.view_width_04 = 1280u;
+        req.view_height_08 = 720u;
+        req.backbuffer_width_0c = 1280u;
+        req.backbuffer_height_10 = 720u;
+        req.multisample_18 = 4u;
+        req.fullscreen_1c = 1u;
+        req.flag_1d = 1u;
+
+        int any_call = 0;
+        DisplayRequestCase2Hooks hooks{};
+        hooks.release_device = [](DisplayRequestState*, void* ud) { ++*static_cast<int*>(ud); };
+        hooks.user_data = &any_call;
+
+        assert(handle_display_request_case2(state, req, hooks));
+        assert(any_call == 0);
+        assert(state.primary_flag_4ba == 1u);
+    }
+
+    // 2. Windowed -> Fullscreen happy path: verifies exact hook order, window rect
+    // save, multisample mapping (2..16 -> value, out-of-range -> 0), untouched present
+    // fields, and unsigned-to-float ratio conversion including high-bit uint32.
+    {
+        struct Case2Env {
+            std::vector<int> trace;
+            std::uint32_t seen_ms = 0;
+            std::uint32_t seen_windowed = 99;
+            std::uint32_t seen_refresh = 99;
+            std::uint32_t seen_wm_w = 0;
+            std::uint32_t seen_wm_h = 0;
+            std::uint8_t seen_wm_fs = 99;
+            std::uint32_t seen_vp_w = 0;
+            std::uint32_t seen_vp_h = 0;
+            std::uint32_t seen_setvp_w = 0;
+            std::uint32_t seen_setvp_h = 0;
+        } env;
+
+        int dummy_dev = 0;
+        int dummy_hwnd = 0;
+        int dummy_vpm = 0;
+        DisplayWindowRecord win{};
+        win.hwnd_04 = &dummy_hwnd;
+
+        DisplayRequestState state{};
+        state.device_78 = &dummy_dev;
+        state.present_1b8.backbuffer_format = 22u;
+        state.present_1b8.multisample_quality = 7u;
+        state.present_1b8.presentation_interval = 1u;
+        state.adapter_refresh_rate_274 = 60u;
+        state.fullscreen_4bf = 0u; // currently windowed -> triggers GetWindowRect
+
+        DisplayRequestPayload req{};
+        req.view_width_04 = 0x80000000u; // 2147483648.0f
+        req.view_height_08 = 1080u;
+        req.backbuffer_width_0c = 0x40000000u; // 1073741824.0f -> ratio 2.0f
+        req.backbuffer_height_10 = 540u;       // ratio 2.0f
+        req.multisample_18 = 8u;
+        req.fullscreen_1c = 1u;
+        req.flag_1d = 1u;
+
+        DisplayRequestCase2Hooks hooks{};
+        hooks.window_singleton = &win;
+        hooks.viewport_manager = &dummy_vpm;
+        hooks.release_device = [](DisplayRequestState*, void* ud) {
+            static_cast<Case2Env*>(ud)->trace.push_back(1);
+        };
+        hooks.get_window_rect = [](void*, DisplayWindowRect* r, void* ud) -> std::int32_t {
+            static_cast<Case2Env*>(ud)->trace.push_back(2);
+            r->left = 120;
+            r->top = 80;
+            r->right = 1400;
+            r->bottom = 800;
+            return 1;
+        };
+        hooks.reset_device = [](void*, DisplayPresentParams* pp, void* ud) -> std::int32_t {
+            auto* e = static_cast<Case2Env*>(ud);
+            e->trace.push_back(3);
+            e->seen_ms = pp->multisample_type;
+            e->seen_windowed = pp->windowed;
+            e->seen_refresh = pp->fullscreen_refresh_rate_hz;
+            assert(pp->multisample_quality == 0u);
+            assert(pp->backbuffer_format == 22u);
+            assert(pp->presentation_interval == 1u);
+            return 0;
+        };
+        hooks.update_viewport_dimensions = [](void*, std::uint32_t w, std::uint32_t h, void* ud) {
+            auto* e = static_cast<Case2Env*>(ud);
+            e->trace.push_back(4);
+            e->seen_vp_w = w;
+            e->seen_vp_h = h;
+        };
+        hooks.restore_device = [](DisplayRequestState*, void* ud) -> std::uint8_t {
+            static_cast<Case2Env*>(ud)->trace.push_back(5);
+            return 1u;
+        };
+        hooks.set_window_mode = [](DisplayWindowRecord*, std::uint32_t w, std::uint32_t h,
+                                   std::uint8_t fs, void* ud) {
+            auto* e = static_cast<Case2Env*>(ud);
+            e->trace.push_back(6);
+            e->seen_wm_w = w;
+            e->seen_wm_h = h;
+            e->seen_wm_fs = fs;
+        };
+        hooks.set_viewport_size = [](DisplayRequestState*, std::uint32_t w, std::uint32_t h,
+                                     void* ud) {
+            auto* e = static_cast<Case2Env*>(ud);
+            e->trace.push_back(7);
+            e->seen_setvp_w = w;
+            e->seen_setvp_h = h;
+        };
+        hooks.apply_device_defaults = [](DisplayRequestState*, void* ud) {
+            static_cast<Case2Env*>(ud)->trace.push_back(8);
+        };
+        hooks.user_data = &env;
+
+        assert(handle_display_request_case2(state, req, hooks));
+        const std::vector<int> expected_trace{1, 2, 3, 4, 5, 6, 7, 8};
+        assert(env.trace == expected_trace);
+        assert(win.saved_left_0c == 120);
+        assert(win.saved_top_10 == 80);
+        assert(env.seen_ms == 8u);
+        assert(env.seen_windowed == 0u);
+        assert(env.seen_refresh == 60u);
+        assert(env.seen_vp_w == 0x80000000u && env.seen_vp_h == 1080u);
+        assert(env.seen_wm_w == 0x40000000u && env.seen_wm_h == 540u && env.seen_wm_fs == 1u);
+        assert(env.seen_setvp_w == 0x40000000u && env.seen_setvp_h == 540u);
+        assert(state.fullscreen_4bf == 1u);
+        assert(state.primary_refresh_rate_24c == 60u);
+        assert(state.primary_ratio_x_4a4 == 2.0f);
+        assert(state.primary_ratio_y_4a8 == 2.0f);
+        assert(state.primary_flag_4ba == 1u);
+    }
+
+    // 3. Fullscreen -> Windowed: skips GetWindowRect, maps out-of-range multisample (1 and 17)
+    // to 0, reloads live adapter_refresh_rate_274 when fullscreen_1c == 0.
+    {
+        DisplayRequestState state{};
+        state.fullscreen_4bf = 1u;
+        state.adapter_refresh_rate_274 = 60u;
+
+        DisplayRequestPayload req{};
+        req.view_width_04 = 800u;
+        req.view_height_08 = 600u;
+        req.backbuffer_width_0c = 800u;
+        req.backbuffer_height_10 = 600u;
+        req.multisample_18 = 17u; // > 16 -> 0
+        req.fullscreen_1c = 0u;
+        req.flag_1d = 0u;
+
+        struct MutEnv {
+            DisplayRequestState* st = nullptr;
+            int get_rect_calls = 0;
+        } env{&state, 0};
+
+        DisplayRequestCase2Hooks hooks{};
+        hooks.get_window_rect = [](void*, DisplayWindowRect*, void* ud) -> std::int32_t {
+            ++static_cast<MutEnv*>(ud)->get_rect_calls;
+            return 1;
+        };
+        hooks.reset_device = [](void*, DisplayPresentParams* pp, void* ud) -> std::int32_t {
+            assert(pp->multisample_type == 0u);
+            assert(pp->windowed == 1u);
+            assert(pp->fullscreen_refresh_rate_hz == 0u);
+            static_cast<MutEnv*>(ud)->st->adapter_refresh_rate_274 = 144u;
+            return 0;
+        };
+        hooks.restore_device = [](DisplayRequestState*, void*) -> std::uint8_t { return 1u; };
+        hooks.user_data = &env;
+
+        assert(handle_display_request_case2(state, req, hooks));
+        assert(env.get_rect_calls == 0);
+        assert(state.primary_refresh_rate_24c == 144u);
+        assert(state.fullscreen_4bf == 0u);
+        assert(state.primary_ratio_x_4a4 == 1.0f);
+        assert(state.primary_ratio_y_4a8 == 1.0f);
+    }
+
+    // 4. First Reset failure: restores all 56 bytes of present_1b8 and calls
+    // set_window_mode with requested width/height and OLD fullscreen_4bf.
+    {
+        DisplayRequestState state{};
+        state.present_1b8.backbuffer_width = 640u;
+        state.present_1b8.backbuffer_height = 480u;
+        state.present_1b8.multisample_type = 2u;
+        state.present_1b8.windowed = 0u;
+        state.present_1b8.flags = 0x55aau;
+        state.fullscreen_4bf = 1u;
+        state.primary_view_width_23c = 640u;
+
+        DisplayRequestPayload req{};
+        req.view_width_04 = 1920u;
+        req.view_height_08 = 1080u;
+        req.backbuffer_width_0c = 1920u;
+        req.backbuffer_height_10 = 1080u;
+        req.multisample_18 = 4u;
+        req.fullscreen_1c = 0u;
+
+        struct FailResetEnv {
+            std::uint32_t wm_w = 0;
+            std::uint32_t wm_h = 0;
+            std::uint8_t wm_fs = 99;
+        } env;
+
+        DisplayRequestCase2Hooks hooks{};
+        hooks.reset_device = [](void*, DisplayPresentParams*, void*) -> std::int32_t {
+            return -2005530520; // D3DERR_DEVICELOST (< 0)
+        };
+        hooks.set_window_mode = [](DisplayWindowRecord*, std::uint32_t w, std::uint32_t h,
+                                   std::uint8_t fs, void* ud) {
+            auto* e = static_cast<FailResetEnv*>(ud);
+            e->wm_w = w;
+            e->wm_h = h;
+            e->wm_fs = fs;
+        };
+        hooks.user_data = &env;
+
+        assert(!handle_display_request_case2(state, req, hooks));
+        assert(state.present_1b8.backbuffer_width == 640u);
+        assert(state.present_1b8.backbuffer_height == 480u);
+        assert(state.present_1b8.multisample_type == 2u);
+        assert(state.present_1b8.flags == 0x55aau);
+        assert(state.primary_view_width_23c == 640u);
+        assert(env.wm_w == 1920u && env.wm_h == 1080u && env.wm_fs == 1u);
+    }
+
+    // 5. restore_device failure: rolls back present_1b8, re-Resets, re-updates viewport
+    // with restored backbuffer dimensions, and restores all 6 primary fields.
+    {
+        DisplayRequestState state{};
+        state.present_1b8.backbuffer_width = 1024u;
+        state.present_1b8.backbuffer_height = 768u;
+        state.present_1b8.multisample_type = 4u;
+        state.primary_view_width_23c = 1024u;
+        state.primary_view_height_240 = 768u;
+        state.primary_backbuffer_width_244 = 1024u;
+        state.primary_backbuffer_height_248 = 768u;
+        state.primary_refresh_rate_24c = 75u;
+        state.primary_multisample_250 = 4u;
+        state.fullscreen_4bf = 1u;
+
+        DisplayRequestPayload req{};
+        req.view_width_04 = 1920u;
+        req.view_height_08 = 1080u;
+        req.backbuffer_width_0c = 1920u;
+        req.backbuffer_height_10 = 1080u;
+        req.multisample_18 = 16u;
+        req.fullscreen_1c = 1u;
+
+        struct RollbackEnv {
+            int reset_calls = 0;
+            std::vector<std::uint32_t> vp_widths;
+            std::vector<std::uint32_t> vp_heights;
+            int set_wm_calls = 0;
+        } env;
+
+        DisplayRequestCase2Hooks hooks{};
+        hooks.reset_device = [](void*, DisplayPresentParams* pp, void* ud) -> std::int32_t {
+            auto* e = static_cast<RollbackEnv*>(ud);
+            ++e->reset_calls;
+            if (e->reset_calls == 2) {
+                assert(pp->backbuffer_width == 1024u);
+                assert(pp->backbuffer_height == 768u);
+                assert(pp->multisample_type == 4u);
+            }
+            return 0;
+        };
+        hooks.update_viewport_dimensions = [](void*, std::uint32_t w, std::uint32_t h, void* ud) {
+            auto* e = static_cast<RollbackEnv*>(ud);
+            e->vp_widths.push_back(w);
+            e->vp_heights.push_back(h);
+        };
+        hooks.restore_device = [](DisplayRequestState*, void*) -> std::uint8_t { return 0u; };
+        hooks.set_window_mode = [](DisplayWindowRecord*, std::uint32_t, std::uint32_t, std::uint8_t,
+                                   void* ud) { ++static_cast<RollbackEnv*>(ud)->set_wm_calls; };
+        hooks.user_data = &env;
+
+        assert(!handle_display_request_case2(state, req, hooks));
+        assert(env.reset_calls == 2);
+        assert(env.vp_widths.size() == 2 && env.vp_widths[0] == 1920u && env.vp_widths[1] == 1024u);
+        assert(env.vp_heights.size() == 2 && env.vp_heights[0] == 1080u && env.vp_heights[1] == 768u);
+        assert(env.set_wm_calls == 0);
+        assert(state.primary_view_width_23c == 1024u);
+        assert(state.primary_refresh_rate_24c == 75u);
+        assert(state.primary_multisample_250 == 4u);
+    }
+}
+
+void test_handle_display_request_case3() {
+    // 1. Fast path when all 6 settings match.
+    {
+        DisplayRequestState state{};
+        state.secondary_view_width_254 = 1280u;
+        state.secondary_view_height_258 = 720u;
+        state.secondary_backbuffer_width_25c = 1280u;
+        state.secondary_backbuffer_height_260 = 720u;
+        state.secondary_multisample_268 = 2u;
+        state.fullscreen_4bf = 0u;
+        state.secondary_ratio_x_4ac = 3.5f;
+        state.secondary_ratio_y_4b0 = 4.5f;
+        state.secondary_flag_4bb = 0u;
+
+        DisplayRequestPayload req{};
+        req.view_width_04 = 1280u;
+        req.view_height_08 = 720u;
+        req.backbuffer_width_0c = 1280u;
+        req.backbuffer_height_10 = 720u;
+        req.multisample_18 = 2u;
+        req.fullscreen_1c = 0u;
+        req.flag_1d = 1u;
+
+        int calls = 0;
+        DisplayRequestCase3Hooks hooks{};
+        hooks.configure_secondary_window = [](DisplayWindowRecord*, std::uint32_t, std::uint32_t,
+                                              std::uint8_t, void* ud) {
+            ++*static_cast<int*>(ud);
+        };
+        hooks.user_data = &calls;
+
+        assert(handle_display_request_case3(state, req, hooks));
+        assert(calls == 0);
+        assert(state.secondary_ratio_x_4ac == 3.5f);
+        assert(state.secondary_ratio_y_4b0 == 4.5f);
+        assert(state.secondary_flag_4bb == 1u);
+    }
+
+    // 2. Update triggered by fullscreen mismatch; verifies fullscreen_4bf is NOT
+    // modified, refresh rate is copied from adapter_refresh_rate_274, and ratios
+    // reload dimensions (including mutations done by configure_secondary_window).
+    {
+        DisplayWindowRecord win{};
+        DisplayRequestState state{};
+        state.secondary_view_width_254 = 640u;
+        state.secondary_view_height_258 = 480u;
+        state.secondary_backbuffer_width_25c = 640u;
+        state.secondary_backbuffer_height_260 = 480u;
+        state.secondary_multisample_268 = 4u;
+        state.adapter_refresh_rate_274 = 120u;
+        state.fullscreen_4bf = 0u;
+
+        DisplayRequestPayload req{};
+        req.view_width_04 = 640u;
+        req.view_height_08 = 480u;
+        req.backbuffer_width_0c = 640u;
+        req.backbuffer_height_10 = 480u;
+        req.multisample_18 = 4u;
+        req.fullscreen_1c = 1u; // differs from fullscreen_4bf
+        req.flag_1d = 1u;
+
+        struct Case3Env {
+            DisplayRequestState* st = nullptr;
+            int calls = 0;
+            std::uint32_t seen_w = 0;
+            std::uint32_t seen_h = 0;
+            std::uint8_t seen_fs = 0;
+        } env{&state, 0, 0, 0, 0};
+
+        DisplayRequestCase3Hooks hooks{};
+        hooks.window_singleton = &win;
+        hooks.configure_secondary_window = [](DisplayWindowRecord*, std::uint32_t w,
+                                              std::uint32_t h, std::uint8_t fs, void* ud) {
+            auto* e = static_cast<Case3Env*>(ud);
+            ++e->calls;
+            e->seen_w = w;
+            e->seen_h = h;
+            e->seen_fs = fs;
+            // Mutate secondary dimensions to prove ratios reload from state.
+            e->st->secondary_view_width_254 = 0xc0000000u;
+            e->st->secondary_backbuffer_width_25c = 0x40000000u; // ratio 3.0f
+            e->st->secondary_view_height_258 = 900u;
+            e->st->secondary_backbuffer_height_260 = 450u;       // ratio 2.0f
+        };
+        hooks.user_data = &env;
+
+        assert(handle_display_request_case3(state, req, hooks));
+        assert(env.calls == 1);
+        assert(env.seen_w == 640u && env.seen_h == 480u && env.seen_fs == 1u);
+        assert(state.fullscreen_4bf == 0u); // deliberately not assigned
+        assert(state.secondary_refresh_rate_264 == 120u);
+        assert(state.secondary_ratio_x_4ac == 3.0f);
+        assert(state.secondary_ratio_y_4b0 == 2.0f);
+        assert(state.secondary_flag_4bb == 1u);
+    }
+}
+
+void test_exe_entry() {
+    assert(exe_entry() == 0);
+
+    int tag = -42;
+    ExeEntryHooks hooks{};
+    hooks.cor_exe_main = [](void* ud) -> std::int32_t { return *static_cast<int*>(ud); };
+    hooks.user_data = &tag;
+    assert(exe_entry(hooks) == -42);
+
+    tag = 7;
+    assert(exe_entry(hooks) == 7);
+}
+
+void test_run_application_entry() {
+    // 1. Mutex ERROR_ALREADY_EXISTS -> closes handle, keeps closed handle in global, returns -2.
+    {
+        int mutex_obj = 1;
+        void* closed_handle = nullptr;
+        struct CloseEnv {
+            void* mutex = nullptr;
+            void** closed = nullptr;
+        } env{&mutex_obj, &closed_handle};
+
+        ApplicationEntryGlobals globals{};
+        ApplicationEntryHooks hooks{};
+        hooks.create_mutex_a = [](void* sec, std::int32_t own, const char* name, void* ud) -> void* {
+            assert(sec == nullptr && own == 1 && std::strcmp(name, kApplicationMutexName) == 0);
+            return static_cast<CloseEnv*>(ud)->mutex;
+        };
+        hooks.get_last_error = [](void*) -> std::uint32_t {
+            return kApplicationErrorAlreadyExists;
+        };
+        hooks.close_handle = [](void* h, void* ud) -> std::int32_t {
+            *static_cast<CloseEnv*>(ud)->closed = h;
+            return 1;
+        };
+        hooks.user_data = &env;
+
+        assert(run_application_entry(nullptr, nullptr, "", 1, globals, hooks) == -2);
+        assert(globals.mutex_handle_c0d610 == &mutex_obj);
+        assert(closed_handle == &mutex_obj);
+    }
+
+    // 2. QPF failure -> MessageBoxA("Error", timer msg, 0x10), mutex not closed, returns -1.
+    {
+        int mutex_obj = 2;
+        struct QpfEnv {
+            void* mutex = nullptr;
+            int close_calls = 0;
+            int msgbox_calls = 0;
+        } env{&mutex_obj, 0, 0};
+
+        ApplicationEntryGlobals globals{};
+        ApplicationEntryHooks hooks{};
+        hooks.create_mutex_a = [](void*, std::int32_t, const char*, void* ud) -> void* {
+            return static_cast<QpfEnv*>(ud)->mutex;
+        };
+        hooks.get_last_error = [](void*) -> std::uint32_t { return 0u; };
+        hooks.close_handle = [](void*, void* ud) -> std::int32_t {
+            ++static_cast<QpfEnv*>(ud)->close_calls;
+            return 1;
+        };
+        hooks.query_performance_frequency = [](std::int64_t*, void*) -> std::int32_t { return 0; };
+        hooks.message_box_a = [](void* hwnd, const char* text, const char* caption,
+                                 std::uint32_t flags, void* ud) -> std::int32_t {
+            assert(hwnd == nullptr);
+            assert(std::strcmp(caption, kApplicationTimerErrorCaption) == 0);
+            assert(std::strcmp(text, kApplicationTimerErrorMessage) == 0);
+            assert(flags == kApplicationMessageBoxErrorFlags);
+            ++static_cast<QpfEnv*>(ud)->msgbox_calls;
+            return 1;
+        };
+        hooks.user_data = &env;
+
+        assert(run_application_entry(nullptr, nullptr, "", 1, globals, hooks) == -1);
+        assert(env.close_calls == 0);
+        assert(env.msgbox_calls == 1);
+        assert(globals.mutex_handle_c0d610 == &mutex_obj);
+    }
+
+    // 3. Stage missing packfile -> assigns 29-char UTF-16 message, shows MessageBoxW,
+    // frees caption, message, and heap command line in exact order, returns -1.
+    {
+        ApplicationStageObject stage{};
+        int messages_obj = 0;
+        int svc_storage = 0;
+        char16_t heap_msg[32]{};
+        char16_t heap_cap[16]{};
+        char heap_cmd[32]{};
+
+        struct StageFailEnv {
+            ApplicationEntryGlobals* globals = nullptr;
+            ApplicationStageObject* stage = nullptr;
+            void* messages = nullptr;
+            void* svc_mem = nullptr;
+            char16_t* heap_msg = nullptr;
+            char16_t* heap_cap = nullptr;
+            char* heap_cmd = nullptr;
+            std::vector<void*> freed;
+            int msgbox_w_calls = 0;
+            int init_once_calls = 0;
+            int assign_error_calls = 0;
+            std::string transformed_cmd;
+        } env{nullptr, &stage, &messages_obj, &svc_storage, heap_msg, heap_cap, heap_cmd, {}, 0, 0,
+              0, {}};
+
+        ApplicationEntryGlobals globals{};
+        env.globals = &globals;
+
+        ApplicationEntryHooks hooks{};
+        hooks.create_mutex_a = [](void*, std::int32_t, const char*, void*) -> void* {
+            return reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x100u));
+        };
+        hooks.get_last_error = [](void*) -> std::uint32_t { return 0u; };
+        hooks.query_performance_frequency = [](std::int64_t* out, void*) -> std::int32_t {
+            *out = 3000000;
+            return 1;
+        };
+        hooks.get_current_thread_id = [](void*) -> std::uint32_t { return 4242u; };
+        hooks.initialize_once_452d30 = [](void* ud) {
+            auto* e = static_cast<StageFailEnv*>(ud);
+            assert(e->globals->init_once_flag_c0d428 == 1u); // set BEFORE call
+            ++e->init_once_calls;
+        };
+        hooks.construct_command_string = [](WorkerNarrowText* out, const char* cmd, void* ud) {
+            auto* e = static_cast<StageFailEnv*>(ud);
+            const std::size_t len = std::strlen(cmd);
+            std::memcpy(e->heap_cmd, cmd, len + 1u);
+            out->heap_buf = e->heap_cmd;
+            out->length = static_cast<std::uint32_t>(len);
+            out->capacity = 31u; // >= 16 -> heap
+        };
+        hooks.allocate_bytes = [](std::size_t bytes, void* ud) -> void* {
+            assert(bytes == kApplicationServiceAllocBytes);
+            return static_cast<StageFailEnv*>(ud)->svc_mem;
+        };
+        hooks.construct_service_48ce90 = [](void* p, void*) -> void* { return p; };
+        hooks.ensure_stage_5cfbe0 = [](void* ud) {
+            auto* e = static_cast<StageFailEnv*>(ud);
+            e->globals->stage_bfcd2c = e->stage;
+        };
+        hooks.check_stage_560310 = [](ApplicationStageObject*, void*) -> bool { return false; };
+        hooks.assign_stage_error_44f9b0 = [](WorkerWideText*, const char16_t* text,
+                                             std::uint32_t count, void* ud) {
+            assert(count == kApplicationMissingPackfileLength);
+            assert(text[0] == u'F' && text[28] == u'!');
+            ++static_cast<StageFailEnv*>(ud)->assign_error_calls;
+        };
+        hooks.copy_stage_error_44fb30 = [](WorkerWideText* dst, const WorkerWideText*,
+                                           std::uint32_t off, std::uint32_t count, void* ud) {
+            assert(off == 0u && count == 0xffffffffu);
+            auto* e = static_cast<StageFailEnv*>(ud);
+            e->heap_msg[0] = u'M';
+            e->heap_msg[1] = u'\0';
+            dst->heap_buf = e->heap_msg;
+            dst->length = 1u;
+            dst->capacity = 16u;
+        };
+        hooks.get_messages_6d86bb = [](void* ud) -> void* {
+            return static_cast<StageFailEnv*>(ud)->messages;
+        };
+        hooks.messages_get_title_slot0c = [](void*, std::int32_t flag,
+                                             void*) -> const char16_t* {
+            assert(flag == 1);
+            return u"Riff Racer";
+        };
+        hooks.construct_wide_44f490 = [](WorkerWideText* out, const char16_t*, void* ud) {
+            auto* e = static_cast<StageFailEnv*>(ud);
+            e->heap_cap[0] = u'C';
+            e->heap_cap[1] = u'\0';
+            out->heap_buf = e->heap_cap;
+            out->length = 1u;
+            out->capacity = 12u;
+        };
+        hooks.message_box_w = [](void* hwnd, const char16_t* msg, const char16_t* cap,
+                                 std::uint32_t flags, void* ud) -> std::int32_t {
+            assert(hwnd == nullptr && msg[0] == u'M' && cap[0] == u'C' && flags == 0x10u);
+            ++static_cast<StageFailEnv*>(ud)->msgbox_w_calls;
+            return 1;
+        };
+        hooks.deallocate_bytes = [](void* ptr, void* ud) {
+            static_cast<StageFailEnv*>(ud)->freed.push_back(ptr);
+        };
+        hooks.user_data = &env;
+
+        assert(run_application_entry(nullptr, nullptr, "-TestFlag --VERBOSE", 5, globals, hooks) ==
+               -1);
+        assert(globals.qpc_frequency_c00b48 == 3000000);
+        assert(globals.qpc_freq_per_us_c00b50 == 3.0);
+        assert(globals.main_thread_id_bfcc3c == 4242u);
+        assert(globals.service_bfcc2c == &svc_storage);
+        assert(env.init_once_calls == 1);
+        assert(env.assign_error_calls == 1);
+        assert(env.msgbox_w_calls == 1);
+        assert(std::strcmp(heap_cmd, "-testflag --verbose") == 0);
+        assert(env.freed.size() == 3u);
+        assert(env.freed[0] == heap_cap);
+        assert(env.freed[1] == heap_msg);
+        assert(env.freed[2] == heap_cmd);
+    }
+
+    // 4. Graphics start failure -> invokes services->slot40()->slot00() and returns -1.
+    {
+        ApplicationStageObject stage{};
+        stage.directory_18.inline_buf[0] = u'D';
+        stage.directory_18.inline_buf[1] = u'\0';
+        ApplicationGraphicsObject gfx{};
+        ApplicationLifetimeState services{};
+        int handler_obj = 0;
+
+        struct GfxFailEnv {
+            ApplicationEntryGlobals* globals = nullptr;
+            ApplicationStageObject* stage = nullptr;
+            ApplicationGraphicsObject* gfx = nullptr;
+            ApplicationLifetimeState* services = nullptr;
+            void* handler = nullptr;
+            int dll_dir_calls = 0;
+            int err_handler_invoked = 0;
+        } env{nullptr, &stage, &gfx, &services, &handler_obj, 0, 0};
+
+        ApplicationEntryGlobals globals{};
+        globals.init_once_flag_c0d428 = 1u; // skip one-time init
+        globals.service_bfcc2c = &handler_obj; // skip service alloc
+        env.globals = &globals;
+
+        ApplicationEntryHooks hooks{};
+        hooks.query_performance_frequency = [](std::int64_t* out, void*) -> std::int32_t {
+            *out = 1000000;
+            return 1;
+        };
+        hooks.initialize_lifetime_service_44ebe0 = [](void* ud) {
+            auto* e = static_cast<GfxFailEnv*>(ud);
+            e->globals->services_bfcbbc = e->services;
+        };
+        hooks.ensure_stage_5cfbe0 = [](void* ud) {
+            auto* e = static_cast<GfxFailEnv*>(ud);
+            e->globals->stage_bfcd2c = e->stage;
+        };
+        hooks.check_stage_560310 = [](ApplicationStageObject*, void*) -> bool { return true; };
+        hooks.set_dll_directory_w = [](const char16_t* p, void* ud) -> std::int32_t {
+            assert(p[0] == u'D');
+            ++static_cast<GfxFailEnv*>(ud)->dll_dir_calls;
+            return 1;
+        };
+        hooks.check_startup_510f30 = [](void*) -> bool { return true; };
+        hooks.ensure_graphics_5cfb60 = [](void* ud) {
+            auto* e = static_cast<GfxFailEnv*>(ud);
+            e->globals->graphics_bfcc44 = e->gfx;
+        };
+        hooks.start_graphics_4a0480 = [](ApplicationGraphicsObject*, void*, const char*,
+                                         std::int32_t, void*) -> bool { return false; };
+        hooks.services_get_error_handler_slot40 = [](ApplicationLifetimeState*,
+                                                     void* ud) -> void* {
+            return static_cast<GfxFailEnv*>(ud)->handler;
+        };
+        hooks.error_handler_invoke_slot00 = [](void* h, void* ud) {
+            auto* e = static_cast<GfxFailEnv*>(ud);
+            assert(h == e->handler);
+            ++e->err_handler_invoked;
+        };
+        hooks.user_data = &env;
+
+        assert(run_application_entry(nullptr, nullptr, "", 1, globals, hooks) == -1);
+        assert(env.dll_dir_calls == 1);
+        assert(env.err_handler_invoked == 1);
+    }
+
+    // 5. Full happy path: runs 2 frames (WAIT_TIMEOUT & WAIT_FAILED), exits loop on
+    // WAIT_OBJECT_0, signals events[0] then events[1], joins worker with INFINITE,
+    // shuts down graphics, and returns 0.
+    {
+        ApplicationStageObject stage{};
+        ApplicationGraphicsObject gfx{};
+        int ev0 = 10, ev1 = 20, worker_h = 30, inst = 40;
+        gfx.events_460[0] = &ev0;
+        gfx.events_460[1] = &ev1;
+        ApplicationLifetimeState services{};
+        ApplicationWorkerHandle worker{};
+        worker.thread_handle_08 = &worker_h;
+
+        struct HappyEnv {
+            ApplicationEntryGlobals* globals = nullptr;
+            ApplicationStageObject* stage = nullptr;
+            ApplicationGraphicsObject* gfx = nullptr;
+            ApplicationLifetimeState* services = nullptr;
+            ApplicationWorkerHandle* worker = nullptr;
+            int poll_count = 0;
+            int frames = 0;
+            int pumps = 0;
+            std::vector<void*> signaled_events;
+            std::uint32_t final_wait_timeout = 0;
+            int shutdown_calls = 0;
+            std::string seen_gfx_cmd;
+        } env{nullptr, &stage, &gfx, &services, &worker, 0, 0, 0, {}, 0, 0, {}};
+
+        ApplicationEntryGlobals globals{};
+        globals.init_once_flag_c0d428 = 1u;
+        globals.service_bfcc2c = &inst;
+        env.globals = &globals;
+
+        ApplicationEntryHooks hooks{};
+        hooks.query_performance_frequency = [](std::int64_t* out, void*) -> std::int32_t {
+            *out = 2000000;
+            return 1;
+        };
+        hooks.initialize_lifetime_service_44ebe0 = [](void* ud) {
+            auto* e = static_cast<HappyEnv*>(ud);
+            e->globals->services_bfcbbc = e->services;
+        };
+        hooks.ensure_stage_5cfbe0 = [](void* ud) {
+            auto* e = static_cast<HappyEnv*>(ud);
+            e->globals->stage_bfcd2c = e->stage;
+        };
+        hooks.check_stage_560310 = [](ApplicationStageObject*, void*) -> bool { return true; };
+        hooks.check_startup_510f30 = [](void*) -> bool { return true; };
+        hooks.ensure_graphics_5cfb60 = [](void* ud) {
+            auto* e = static_cast<HappyEnv*>(ud);
+            e->globals->graphics_bfcc44 = e->gfx;
+        };
+        hooks.start_graphics_4a0480 = [](ApplicationGraphicsObject*, void* instance,
+                                         const char* cmd, std::int32_t show, void* ud) -> bool {
+            assert(instance != nullptr && show == 10);
+            static_cast<HappyEnv*>(ud)->seen_gfx_cmd = cmd;
+            return true;
+        };
+        hooks.ensure_worker_5cfb10 = [](void* ud) {
+            auto* e = static_cast<HappyEnv*>(ud);
+            e->globals->worker_bfccfc = e->worker;
+        };
+        hooks.worker_start_slot04 = [](ApplicationWorkerHandle* w, std::int32_t arg, void*) -> bool {
+            assert(arg == 0);
+            assert(w->command_line_10 != nullptr && std::strcmp(w->command_line_10, "-nosound") == 0);
+            return true;
+        };
+        hooks.pump_messages_48ce10 = [](void* ud) { ++static_cast<HappyEnv*>(ud)->pumps; };
+        hooks.wait_for_single_object = [](void* h, std::uint32_t timeout, void* ud) -> std::uint32_t {
+            auto* e = static_cast<HappyEnv*>(ud);
+            assert(h == e->worker->thread_handle_08);
+            if (timeout == 0xffffffffu) {
+                e->final_wait_timeout = timeout;
+                return 0u;
+            }
+            assert(timeout == 0u);
+            ++e->poll_count;
+            if (e->poll_count == 1) {
+                return 0x102u; // WAIT_TIMEOUT -> runs frame 1
+            }
+            if (e->poll_count == 2) {
+                return 0xffffffffu; // WAIT_FAILED -> still runs frame 2
+            }
+            return 0u; // WAIT_OBJECT_0 -> exits loop
+        };
+        hooks.run_frame_4a0af0 = [](ApplicationGraphicsObject*, void* ud) {
+            ++static_cast<HappyEnv*>(ud)->frames;
+        };
+        hooks.set_event = [](void* ev, void* ud) -> std::int32_t {
+            static_cast<HappyEnv*>(ud)->signaled_events.push_back(ev);
+            return 1;
+        };
+        hooks.shutdown_graphics_4a08e0 = [](ApplicationGraphicsObject* g, void* ud) {
+            auto* e = static_cast<HappyEnv*>(ud);
+            assert(g == e->gfx && g->stop_ba0 == 1u);
+            ++e->shutdown_calls;
+        };
+        hooks.user_data = &env;
+
+        assert(run_application_entry(&inst, nullptr, "-NoSound", 10, globals, hooks) == 0);
+        assert(env.seen_gfx_cmd == "-nosound");
+        assert(env.pumps == 3);
+        assert(env.frames == 2);
+        assert(gfx.stop_ba0 == 1u);
+        assert(env.signaled_events.size() == 2u);
+        assert(env.signaled_events[0] == &ev0);
+        assert(env.signaled_events[1] == &ev1);
+        assert(env.final_wait_timeout == 0xffffffffu);
+        assert(env.shutdown_calls == 1);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -6222,6 +6997,10 @@ int main() {
     test_initialize_worker_resources();
     test_worker_frame_update_and_reset_buffers();
     test_run_application_worker();
-    std::printf("test-worker: all 92 consolidated worker routines passed\n");
+    test_handle_display_request_case2();
+    test_handle_display_request_case3();
+    test_exe_entry();
+    test_run_application_entry();
+    std::printf("test-worker: all 96 consolidated worker routines passed\n");
     return 0;
 }

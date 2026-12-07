@@ -3013,4 +3013,340 @@ void worker_frame_reset_buffers(WorkerFrameUpdateContext& ctx,
 std::int32_t run_application_worker(ApplicationWorkerRuntime& runtime,
                                     const ApplicationWorkerRunHooks& hooks = {});
 
+// ---------------------------------------------------------------------------
+// Display request transactions & application entrypoints:
+// - handle_display_request_case2 (VA 0x4a1cd0, Decomp/native/request_case2.S)
+// - handle_display_request_case3 (VA 0x4a2130, Decomp/native/request_case3.S)
+// - exe_entry (VA 0x4fd6d0, Decomp/native/exe_entry.S)
+// - run_application_entry (VA 0x5cfc90, Decomp/native/application_entry.S)
+// ---------------------------------------------------------------------------
+
+inline constexpr const char* kApplicationMutexName = "OCTANE"; // .rdata 0x00a062fc
+inline constexpr std::uint32_t kApplicationErrorAlreadyExists = 0xb7u; // ERROR_ALREADY_EXISTS
+inline constexpr std::uint32_t kApplicationMessageBoxErrorFlags = 0x10u; // MB_ICONERROR
+inline constexpr const char* kApplicationTimerErrorCaption = "Error"; // .rdata 0x00a06304
+inline constexpr const char* kApplicationTimerErrorMessage =
+    "This game requires that a high-resolution performance counter is available, however none "
+    "was detected. The game will now exit."; // .rdata 0x00a06310
+inline constexpr double kApplicationFrequencyDivisor = 1000000.0; // .rdata 0x00a06760
+inline constexpr std::uint32_t kApplicationServiceAllocBytes = 0x148u;
+inline constexpr char16_t kApplicationMissingPackfileMessage[30] =
+    u"Failed to find data packfile!"; // .rdata 0x00a008cc
+inline constexpr std::uint32_t kApplicationMissingPackfileLength = 29u; // 0x1d
+
+/// Exact 56-byte (0x38) 32-bit D3DPRESENT_PARAMETERS snapshot at +0x1b8..+0x1ef
+/// (VA 0x4a1cd0, Decomp/native/request_case2.S).
+struct DisplayPresentParams {
+    std::uint32_t backbuffer_width = 0;            // +0x00 (object +0x1b8)
+    std::uint32_t backbuffer_height = 0;           // +0x04 (object +0x1bc)
+    std::uint32_t backbuffer_format = 0;           // +0x08 (object +0x1c0)
+    std::uint32_t backbuffer_count = 0;            // +0x0c (object +0x1c4)
+    std::uint32_t multisample_type = 0;            // +0x10 (object +0x1c8)
+    std::uint32_t multisample_quality = 0;         // +0x14 (object +0x1cc)
+    std::uint32_t swap_effect = 0;                 // +0x18 (object +0x1d0)
+    std::uint32_t device_window_handle = 0;        // +0x1c (object +0x1d4)
+    std::uint32_t windowed = 0;                    // +0x20 (object +0x1d8)
+    std::uint32_t enable_auto_depth_stencil = 0;   // +0x24 (object +0x1dc)
+    std::uint32_t auto_depth_stencil_format = 0;   // +0x28 (object +0x1e0)
+    std::uint32_t flags = 0;                       // +0x2c (object +0x1e4)
+    std::uint32_t fullscreen_refresh_rate_hz = 0;  // +0x30 (object +0x1e8)
+    std::uint32_t presentation_interval = 0;       // +0x34 (object +0x1ec)
+};
+static_assert(sizeof(DisplayPresentParams) == 0x38u, "DisplayPresentParams size mismatch");
+static_assert(offsetof(DisplayPresentParams, multisample_type) == 0x10u,
+              "DisplayPresentParams multisample_type offset mismatch");
+static_assert(offsetof(DisplayPresentParams, windowed) == 0x20u,
+              "DisplayPresentParams windowed offset mismatch");
+static_assert(offsetof(DisplayPresentParams, fullscreen_refresh_rate_hz) == 0x30u,
+              "DisplayPresentParams fullscreen_refresh_rate_hz offset mismatch");
+
+/// Win32 RECT output populated by GetWindowRect (IAT 0x92d524).
+struct DisplayWindowRect {
+    std::int32_t left = 0;
+    std::int32_t top = 0;
+    std::int32_t right = 0;
+    std::int32_t bottom = 0;
+};
+
+/// Window singleton fields accessed at global 0x00bfcc28 by request_case2/case3.
+struct DisplayWindowRecord {
+    void* hwnd_04 = nullptr;      // +0x04
+    std::int32_t saved_left_0c = 0; // +0x0c
+    std::int32_t saved_top_10 = 0;  // +0x10
+};
+
+/// Display request payload passed to request_case2 (VA 0x4a1cd0) and
+/// request_case3 (VA 0x4a2130).
+struct DisplayRequestPayload {
+    std::uint32_t opcode_00 = 0;            // +0x00
+    std::uint32_t view_width_04 = 0;        // +0x04
+    std::uint32_t view_height_08 = 0;       // +0x08
+    std::uint32_t backbuffer_width_0c = 0;  // +0x0c
+    std::uint32_t backbuffer_height_10 = 0; // +0x10
+    std::uint32_t reserved_14 = 0;          // +0x14
+    std::uint32_t multisample_18 = 0;       // +0x18
+    std::uint8_t fullscreen_1c = 0;         // +0x1c
+    std::uint8_t flag_1d = 0;               // +0x1d
+};
+
+/// Partial graphics/display owner state mutated by request_case2 (VA 0x4a1cd0)
+/// and request_case3 (VA 0x4a2130).
+struct DisplayRequestState {
+    void* device_78 = nullptr;                     // +0x078 (IDirect3DDevice9*)
+    DisplayPresentParams present_1b8{};            // +0x1b8..+0x1ef
+    std::uint32_t primary_view_width_23c = 0;      // +0x23c
+    std::uint32_t primary_view_height_240 = 0;     // +0x240
+    std::uint32_t primary_backbuffer_width_244 = 0;  // +0x244
+    std::uint32_t primary_backbuffer_height_248 = 0; // +0x248
+    std::uint32_t primary_refresh_rate_24c = 0;    // +0x24c
+    std::uint32_t primary_multisample_250 = 0;     // +0x250
+    std::uint32_t secondary_view_width_254 = 0;    // +0x254
+    std::uint32_t secondary_view_height_258 = 0;   // +0x258
+    std::uint32_t secondary_backbuffer_width_25c = 0;  // +0x25c
+    std::uint32_t secondary_backbuffer_height_260 = 0; // +0x260
+    std::uint32_t secondary_refresh_rate_264 = 0;  // +0x264
+    std::uint32_t secondary_multisample_268 = 0;   // +0x268
+    std::uint32_t adapter_refresh_rate_274 = 0;    // +0x274
+    float primary_ratio_x_4a4 = 0.0f;              // +0x4a4
+    float primary_ratio_y_4a8 = 0.0f;              // +0x4a8
+    float secondary_ratio_x_4ac = 0.0f;            // +0x4ac
+    float secondary_ratio_y_4b0 = 0.0f;            // +0x4b0
+    std::uint8_t primary_flag_4ba = 0;             // +0x4ba
+    std::uint8_t secondary_flag_4bb = 0;           // +0x4bb
+    std::uint8_t fullscreen_4bf = 0;               // +0x4bf
+};
+
+/// Explicit hooks for handle_display_request_case2 (VA 0x4a1cd0).
+struct DisplayRequestCase2Hooks {
+    DisplayWindowRecord* window_singleton = nullptr; // global 0x00bfcc28
+    void* viewport_manager = nullptr;                // global 0x00bfcd0c
+    void (*release_device)(DisplayRequestState* state, void* user_data) = nullptr; // VA 0x4a6330
+    std::int32_t (*get_window_rect)(void* hwnd,
+                                    DisplayWindowRect* out_rect,
+                                    void* user_data) = nullptr; // IAT 0x92d524
+    std::int32_t (*reset_device)(void* device,
+                                 DisplayPresentParams* params,
+                                 void* user_data) = nullptr; // device vtable +0x40
+    void (*set_window_mode)(DisplayWindowRecord* window,
+                            std::uint32_t width,
+                            std::uint32_t height,
+                            std::uint8_t fullscreen,
+                            void* user_data) = nullptr; // VA 0x48cb30
+    void (*update_viewport_dimensions)(void* viewport_manager,
+                                       std::uint32_t width,
+                                       std::uint32_t height,
+                                       void* user_data) = nullptr; // VA 0x53d2d0
+    std::uint8_t (*restore_device)(DisplayRequestState* state,
+                                   void* user_data) = nullptr; // VA 0x4a6560
+    void (*set_viewport_size)(DisplayRequestState* state,
+                              std::uint32_t width,
+                              std::uint32_t height,
+                              void* user_data) = nullptr; // VA 0x4a22e0
+    void (*apply_device_defaults)(DisplayRequestState* state,
+                                  void* user_data) = nullptr; // VA 0x4a5b00
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for handle_display_request_case3 (VA 0x4a2130).
+struct DisplayRequestCase3Hooks {
+    DisplayWindowRecord* window_singleton = nullptr; // global 0x00bfcc28
+    void (*configure_secondary_window)(DisplayWindowRecord* window,
+                                       std::uint32_t width,
+                                       std::uint32_t height,
+                                       std::uint8_t fullscreen,
+                                       void* user_data) = nullptr; // VA 0x48cc70
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for exe_entry (VA 0x4fd6d0, Decomp/native/exe_entry.S).
+struct ExeEntryHooks {
+    std::int32_t (*cor_exe_main)(void* user_data) = nullptr; // IAT 0x0092d690 (mscoree!_CorExeMain)
+    void* user_data = nullptr;
+};
+
+/// Portable MSVC-style narrow SSO string (threshold capacity < 16 inline, >= 16 heap;
+/// VA 0x5cfc90, Decomp/native/application_entry.S).
+struct WorkerNarrowText {
+    char inline_buf[16]{};
+    char* heap_buf = nullptr;
+    std::uint32_t length = 0;
+    std::uint32_t capacity = 15;
+
+    char* data() { return capacity >= 16u ? heap_buf : inline_buf; }
+    const char* data() const { return capacity >= 16u ? heap_buf : inline_buf; }
+};
+
+/// Stage/VFS object accessed via global 0x00bfcd2c in run_application_entry.
+struct ApplicationStageObject {
+    WorkerWideText directory_18{}; // original +0x18..+0x2f
+    WorkerWideText error_30{};     // original +0x30..+0x47
+};
+
+/// Graphics object fields mutated in run_application_entry shutdown (global 0x00bfcc44).
+struct ApplicationGraphicsObject {
+    void* events_460[2]{};      // original +0x460, +0x464
+    std::uint8_t stop_ba0 = 0;  // original +0xba0
+};
+
+/// Services/lifetime object fields accessed in run_application_entry (global 0x00bfcbbc).
+struct ApplicationLifetimeState {
+    std::uint8_t stop_2d = 0; // original +0x2d
+};
+
+/// Worker thread handle object accessed in run_application_entry (global 0x00bfccfc).
+struct ApplicationWorkerHandle {
+    void* thread_handle_08 = nullptr; // original +0x08
+    char* command_line_10 = nullptr;  // original +0x10 (borrowed pointer; not cleared on cleanup)
+};
+
+/// Explicit global slots mutated by run_application_entry (VA 0x5cfc90).
+struct ApplicationEntryGlobals {
+    void* mutex_handle_c0d610 = nullptr;                // 0x00c0d610
+    std::int64_t qpc_frequency_c00b48 = 0;              // 0x00c00b48..0x00c00b4f
+    double qpc_freq_per_us_c00b50 = 0.0;                // 0x00c00b50
+    std::uint32_t main_thread_id_bfcc3c = 0;            // 0x00bfcc3c
+    std::uint8_t init_once_flag_c0d428 = 0;             // 0x00c0d428
+    void* service_bfcc2c = nullptr;                     // 0x00bfcc2c
+    ApplicationStageObject* stage_bfcd2c = nullptr;     // 0x00bfcd2c
+    void* directory_service_bfcd08 = nullptr;           // 0x00bfcd08
+    ApplicationGraphicsObject* graphics_bfcc44 = nullptr; // 0x00bfcc44
+    ApplicationLifetimeState* services_bfcbbc = nullptr;  // 0x00bfcbbc
+    ApplicationWorkerHandle* worker_bfccfc = nullptr;     // 0x00bfccfc
+};
+
+/// Explicit hooks for run_application_entry (VA 0x5cfc90,
+/// Decomp/native/application_entry.S).
+struct ApplicationEntryHooks {
+    // Win32 / OS imports
+    void* (*create_mutex_a)(void* security,
+                            std::int32_t initial_owner,
+                            const char* name,
+                            void* user_data) = nullptr; // IAT 0x0092d034
+    std::uint32_t (*get_last_error)(void* user_data) = nullptr; // IAT 0x0092d108
+    std::int32_t (*close_handle)(void* handle, void* user_data) = nullptr; // IAT 0x0092d0d4
+    std::int32_t (*query_performance_frequency)(std::int64_t* out_frequency,
+                                                void* user_data) = nullptr; // IAT 0x0092d0f0
+    double (*frequency_to_double)(std::int64_t frequency, void* user_data) = nullptr; // VA 0x8f92ef
+    std::uint32_t (*get_current_thread_id)(void* user_data) = nullptr; // IAT 0x0092d0ec
+    std::int32_t (*co_initialize_ex)(void* reserved,
+                                     std::uint32_t coinit,
+                                     void* user_data) = nullptr; // IAT 0x0092d698
+    std::int32_t (*message_box_a)(void* hwnd,
+                                  const char* text,
+                                  const char* caption,
+                                  std::uint32_t flags,
+                                  void* user_data) = nullptr; // IAT 0x0092d598
+    std::int32_t (*message_box_w)(void* hwnd,
+                                  const char16_t* text,
+                                  const char16_t* caption,
+                                  std::uint32_t flags,
+                                  void* user_data) = nullptr; // IAT 0x0092d594
+    std::int32_t (*set_dll_directory_w)(const char16_t* path,
+                                        void* user_data) = nullptr; // IAT 0x0092d074
+    std::uint32_t (*wait_for_single_object)(void* handle,
+                                            std::uint32_t timeout_ms,
+                                            void* user_data) = nullptr; // IAT 0x0092d124
+    std::int32_t (*set_event)(void* handle, void* user_data) = nullptr; // IAT 0x0092d120
+
+    // Allocators & string helpers
+    void* (*allocate_bytes)(std::size_t bytes, void* user_data) = nullptr; // IAT 0x0092d4b4
+    void (*deallocate_bytes)(void* ptr, void* user_data) = nullptr;        // IAT 0x0092d4b0
+    void (*construct_command_string)(WorkerNarrowText* out,
+                                     const char* command_line,
+                                     void* user_data) = nullptr; // VA 0x415b00
+    char* (*transform_command_string)(char* first,
+                                      char* last,
+                                      char* dest,
+                                      void* user_data) = nullptr; // VA 0x5c2740 + tolower 0x92d4d4
+    void (*assign_stage_error_44f9b0)(WorkerWideText* target,
+                                      const char16_t* text,
+                                      std::uint32_t count,
+                                      void* user_data) = nullptr; // VA 0x44f9b0
+    void (*copy_stage_error_44fb30)(WorkerWideText* target,
+                                    const WorkerWideText* source,
+                                    std::uint32_t offset,
+                                    std::uint32_t count,
+                                    void* user_data) = nullptr; // VA 0x44fb30
+    void (*construct_wide_44f490)(WorkerWideText* out,
+                                  const char16_t* source,
+                                  void* user_data) = nullptr; // VA 0x44f490
+
+    // Startup & runtime helpers
+    void (*initialize_once_452d30)(void* user_data) = nullptr;          // VA 0x452d30
+    void (*initialize_lifetime_service_44ebe0)(void* user_data) = nullptr; // VA 0x44ebe0
+    void* (*construct_service_48ce90)(void* storage, void* user_data) = nullptr; // VA 0x48ce90
+    void (*ensure_stage_5cfbe0)(void* user_data) = nullptr;             // VA 0x5cfbe0
+    bool (*check_stage_560310)(ApplicationStageObject* stage, void* user_data) = nullptr; // VA 0x560310
+    void* (*get_messages_6d86bb)(void* user_data) = nullptr;            // VA 0x6d86bb
+    const char16_t* (*messages_get_title_slot0c)(void* messages,
+                                                 std::int32_t flag,
+                                                 void* user_data) = nullptr; // vtable +0x0c
+    void (*messages_init_slot00)(void* messages, void* user_data) = nullptr; // vtable +0x00
+    void (*ensure_directory_service_5cfc60)(void* user_data) = nullptr; // VA 0x5cfc60
+    void (*setup_directory_service_535ec0)(void* directory_service,
+                                           void* user_data) = nullptr;  // VA 0x535ec0
+    bool (*check_startup_510f30)(void* user_data) = nullptr;            // VA 0x510f30
+    void (*ensure_graphics_5cfb60)(void* user_data) = nullptr;          // VA 0x5cfb60
+    bool (*start_graphics_4a0480)(ApplicationGraphicsObject* graphics,
+                                  void* instance,
+                                  const char* command_line,
+                                  std::int32_t show_command,
+                                  void* user_data) = nullptr; // VA 0x4a0480
+    void* (*services_get_error_handler_slot40)(ApplicationLifetimeState* services,
+                                               void* user_data) = nullptr; // vtable +0x40
+    void (*error_handler_invoke_slot00)(void* handler, void* user_data) = nullptr; // vtable +0x00
+    void (*ensure_worker_5cfb10)(void* user_data) = nullptr;            // VA 0x5cfb10
+    bool (*worker_start_slot04)(ApplicationWorkerHandle* worker,
+                                std::int32_t arg,
+                                void* user_data) = nullptr; // vtable +0x04
+    void (*pump_messages_48ce10)(void* user_data) = nullptr;            // VA 0x48ce10
+    void (*run_frame_4a0af0)(ApplicationGraphicsObject* graphics,
+                             void* user_data) = nullptr; // VA 0x4a0af0
+    void (*shutdown_graphics_4a08e0)(ApplicationGraphicsObject* graphics,
+                                     void* user_data) = nullptr; // VA 0x4a08e0
+    void* user_data = nullptr;
+};
+
+/// Executes primary display request case 2 transaction (original VA 0x4a1cd0,
+/// RVA 0xa1cd0, Decomp/native/request_case2.S): checks 6 primary display fields
+/// for a flag-only fast path; otherwise releases resources, saves windowed
+/// coordinates when currently windowed, snapshots and updates the 56-byte
+/// `present_1b8` parameters (mapping multisample `2..16 -> value`, else `0`),
+/// resets the device with rollback on Reset or `restore_device` failure, commits
+/// window mode / fullscreen flag / unsigned-to-float ratios / viewport size /
+/// flag_4ba / device defaults, and returns true on success.
+bool handle_display_request_case2(DisplayRequestState& state,
+                                  const DisplayRequestPayload& request,
+                                  const DisplayRequestCase2Hooks& hooks = {});
+
+/// Executes secondary display request case 3 update (original VA 0x4a2130,
+/// RVA 0xa2130, Decomp/native/request_case3.S): compares 6 secondary display
+/// settings (including `fullscreen_4bf`, which is deliberately not modified),
+/// updates secondary dimensions/refresh/multisample, invokes
+/// `configure_secondary_window`, recomputes secondary unsigned-to-float ratios
+/// from reloaded state dimensions, always writes `secondary_flag_4bb`, and
+/// returns true.
+bool handle_display_request_case3(DisplayRequestState& state,
+                                  const DisplayRequestPayload& request,
+                                  const DisplayRequestCase3Hooks& hooks = {});
+
+/// PE entrypoint forwarding thunk to `mscoree!_CorExeMain` (original VA
+/// 0x4fd6d0, RVA 0xfd6d0, Decomp/native/exe_entry.S).
+std::int32_t exe_entry(const ExeEntryHooks& hooks = {});
+
+/// Runs top-level WinMain application startup, main message/frame loop, and
+/// ordered event shutdown (original VA 0x5cfc90, RVA 0x1cfc90,
+/// Decomp/native/application_entry.S): single-instance `"OCTANE"` mutex check
+/// (`-2` on `ERROR_ALREADY_EXISTS`), QPF timer setup (`-1` on failure), COM and
+/// one-time init, lowercase command-line string, service allocation, stage
+/// packfile verification (with localized `MessageBoxW` error path), DLL
+/// directory and graphics/worker startup, message/frame polling loop, ordered
+/// event signalling and worker join, graphics shutdown, and heap string cleanup.
+std::int32_t run_application_entry(void* instance,
+                                   void* previous_instance,
+                                   const char* command_line,
+                                   std::int32_t show_command,
+                                   ApplicationEntryGlobals& globals,
+                                   const ApplicationEntryHooks& hooks = {});
+
 } // namespace rr::recovered::worker

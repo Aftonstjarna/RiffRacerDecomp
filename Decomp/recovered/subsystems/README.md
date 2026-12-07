@@ -278,10 +278,12 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
    `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
    `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.
-10. **`worker/`** (`integrated`): consolidates 92 first-party worker thread
+10. **`worker/`** (`integrated`): consolidates 96 first-party worker thread
     lifecycle, secondary thread setup, wide service error action, application/
     embedded/state construction, singleton setup, main application-worker loop
-    and stop orchestration, resource path/table initialization, resource
+    and stop orchestration, top-level PE & WinMain application entrypoints
+    (mutex/QPF/COM/command-line/stage/graphics/worker loop/ordered shutdown),
+    resource path/table initialization, resource
     handle & parameter/async state-machine update, request handoff, frame step,
     active-frame update & buffer reset, deferred queue processing,
     slot/record/reference lifecycle, queue dispatch, cleanup, worker-view
@@ -292,7 +294,7 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     pair/pointer/quad vector helpers, fixed-stride opaque record
     (32/40/56/64/84-byte) range-transfer, vector-reallocation, and 4-bucket
     bank reservation routines, and the request buffer/resource/resize/cleanup/
-    opcode-0..7 dispatch pipeline
+    opcode-0..7 dispatch & primary/secondary display-request transaction pipeline
     (`worker_dispatch`, `destroy_worker_thread`, `delete_worker_thread`,
     `start_worker_thread`, `create_application_worker`,
     `create_secondary_worker_thread`, `show_worker_wide_service_error`,
@@ -336,7 +338,9 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `assign_nested_vector12_range`, `copy_nested_record12_pair`,
     `reallocate_request_record68_vector`, `ensure_request_buffers_capacity`,
     `prepare_request_resources`, `resize_request_resources`,
-    `cleanup_request_aux_targets`, and `dispatch_worker_request`;
+    `cleanup_request_aux_targets`, `dispatch_worker_request`,
+    `handle_display_request_case2`, `handle_display_request_case3`, `exe_entry`,
+    and `run_application_entry`;
     `source-237`..`source-2223` plus
     `Decomp/native/worker_record64_reallocate.S`,
     `worker_reserve_record_vectors.S`, `worker_pair_copy_construct_range.S`,
@@ -349,14 +353,14 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `worker_wide_service_action.S`, `record12_vector_append.S`,
     `record68_reallocate.S`, `request_buffers_ensure_capacity.S`,
     `request_resource_prepare.S`, `resize_resources.S`, `request_cleanup.S`,
-    `request_dispatch.S`, `worker_record12_copy_construct_range.S`,
+    `request_dispatch.S`, `request_case2.S`, `request_case3.S`, `exe_entry.S`,
+    `application_entry.S`, `worker_record12_copy_construct_range.S`,
     `worker_view_pointer_sort.S`, `worker_view_resource_construct.S`,
     `worker_resource_initialize.S`, `worker_initialize_resources.S`,
     `worker_frame_update.S`, and `application_worker.S`; completes all
-    `Decomp/native/worker_*.S`, `application_worker*.S`, `record12_*.S`, and
-    `record68_*.S` routines, `nested-*`, all 5 worker record vector
-    reallocators, and the request buffer/resource/resize/cleanup/dispatch
-    pipeline).
+    `Decomp/native/worker_*.S`, `application_worker*.S`, `record12_*.S`,
+    `record68_*.S`, `request_*.S`, and `exe_*.S` routines, `nested-*`, and all
+    5 worker record vector reallocators).
 11. **`core/`** (`integrated`): consolidates 64 first-party byte/UTF-16 buffer
     and big-endian stream utilities, fixed-stride opaque record
     copy/assign/init/compare/reallocate/growth routines, 16-bit and 32-bit

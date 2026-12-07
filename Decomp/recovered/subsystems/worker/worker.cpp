@@ -4708,4 +4708,489 @@ std::int32_t run_application_worker(ApplicationWorkerRuntime& runtime,
     return 0;
 }
 
+namespace {
+
+float u32_ratio_float(std::uint32_t numerator, std::uint32_t denominator) {
+    const float num_f = static_cast<float>(static_cast<double>(numerator));
+    const float den_f = static_cast<float>(static_cast<double>(denominator));
+    return num_f / den_f;
+}
+
+const char16_t* worker_wide_text_data(const WorkerWideText& text) {
+    return text.capacity >= 8u ? text.heap_buf : text.inline_buf;
+}
+
+void default_construct_narrow_text(WorkerNarrowText& out,
+                                   const char* command_line,
+                                   const ApplicationEntryHooks& hooks) {
+    out = WorkerNarrowText{};
+    if (command_line == nullptr) {
+        out.inline_buf[0] = '\0';
+        return;
+    }
+    const std::size_t len = std::strlen(command_line);
+    if (len < 16u) {
+        if (len > 0u) {
+            std::memcpy(out.inline_buf, command_line, len);
+        }
+        out.inline_buf[len] = '\0';
+        out.length = static_cast<std::uint32_t>(len);
+        out.capacity = 15u;
+        return;
+    }
+    if (hooks.allocate_bytes != nullptr) {
+        char* const storage =
+            static_cast<char*>(hooks.allocate_bytes(len + 1u, hooks.user_data));
+        if (storage != nullptr) {
+            std::memcpy(storage, command_line, len + 1u);
+            out.heap_buf = storage;
+            out.length = static_cast<std::uint32_t>(len);
+            out.capacity = static_cast<std::uint32_t>(len);
+            return;
+        }
+    }
+    std::memcpy(out.inline_buf, command_line, 15u);
+    out.inline_buf[15] = '\0';
+    out.length = 15u;
+    out.capacity = 15u;
+}
+
+} // namespace
+
+bool handle_display_request_case2(DisplayRequestState& state,
+                                  const DisplayRequestPayload& request,
+                                  const DisplayRequestCase2Hooks& hooks) {
+    // Fast path: all 6 primary display settings match -> copy flag_1d only.
+    if (request.view_width_04 == state.primary_view_width_23c &&
+        request.view_height_08 == state.primary_view_height_240 &&
+        request.backbuffer_width_0c == state.primary_backbuffer_width_244 &&
+        request.backbuffer_height_10 == state.primary_backbuffer_height_248 &&
+        request.fullscreen_1c == state.fullscreen_4bf &&
+        request.multisample_18 == state.primary_multisample_250) {
+        state.primary_flag_4ba = request.flag_1d;
+        return true;
+    }
+
+    if (hooks.release_device != nullptr) {
+        hooks.release_device(&state, hooks.user_data);
+    }
+
+    // When currently windowed, record current window top-left before Reset.
+    if (state.fullscreen_4bf == 0u && hooks.window_singleton != nullptr) {
+        DisplayWindowRect rect{};
+        if (hooks.get_window_rect != nullptr) {
+            (void)hooks.get_window_rect(hooks.window_singleton->hwnd_04, &rect, hooks.user_data);
+        }
+        hooks.window_singleton->saved_left_0c = rect.left;
+        hooks.window_singleton->saved_top_10 = rect.top;
+    }
+
+    const DisplayPresentParams saved_present = state.present_1b8;
+    const std::uint32_t saved_refresh = state.adapter_refresh_rate_274;
+
+    state.present_1b8.backbuffer_width = request.backbuffer_width_0c;
+    state.present_1b8.backbuffer_height = request.backbuffer_height_10;
+    if (request.multisample_18 >= 2u && request.multisample_18 <= 16u) {
+        state.present_1b8.multisample_type = request.multisample_18;
+    } else {
+        state.present_1b8.multisample_type = 0u;
+    }
+    state.present_1b8.multisample_quality = 0u;
+
+    const std::uint32_t windowed = (request.fullscreen_1c == 0u) ? 1u : 0u;
+    state.present_1b8.windowed = windowed;
+    state.present_1b8.fullscreen_refresh_rate_hz = (windowed != 0u) ? 0u : saved_refresh;
+
+    const std::int32_t reset_hr =
+        hooks.reset_device != nullptr
+            ? hooks.reset_device(state.device_78, &state.present_1b8, hooks.user_data)
+            : -1;
+    if (reset_hr < 0) {
+        state.present_1b8 = saved_present;
+        if (hooks.set_window_mode != nullptr) {
+            hooks.set_window_mode(hooks.window_singleton,
+                                  request.backbuffer_width_0c,
+                                  request.backbuffer_height_10,
+                                  state.fullscreen_4bf,
+                                  hooks.user_data);
+        }
+        return false;
+    }
+
+    if (hooks.update_viewport_dimensions != nullptr) {
+        hooks.update_viewport_dimensions(hooks.viewport_manager,
+                                         request.view_width_04,
+                                         request.view_height_08,
+                                         hooks.user_data);
+    }
+
+    const std::uint32_t saved_view_width = state.primary_view_width_23c;
+    const std::uint32_t saved_view_height = state.primary_view_height_240;
+    const std::uint32_t saved_bb_width = state.primary_backbuffer_width_244;
+    const std::uint32_t saved_bb_height = state.primary_backbuffer_height_248;
+    const std::uint32_t saved_primary_refresh = state.primary_refresh_rate_24c;
+    const std::uint32_t saved_primary_ms = state.primary_multisample_250;
+
+    state.primary_view_width_23c = request.view_width_04;
+    state.primary_view_height_240 = request.view_height_08;
+    state.primary_backbuffer_width_244 = request.backbuffer_width_0c;
+    state.primary_backbuffer_height_248 = request.backbuffer_height_10;
+    state.primary_refresh_rate_24c =
+        (request.fullscreen_1c != 0u) ? saved_refresh : state.adapter_refresh_rate_274;
+    state.primary_multisample_250 = request.multisample_18;
+
+    const std::uint8_t restored =
+        hooks.restore_device != nullptr
+            ? hooks.restore_device(&state, hooks.user_data)
+            : 0u;
+    if (restored == 0u) {
+        state.present_1b8 = saved_present;
+        if (hooks.reset_device != nullptr) {
+            (void)hooks.reset_device(state.device_78, &state.present_1b8, hooks.user_data);
+        }
+        if (hooks.update_viewport_dimensions != nullptr) {
+            hooks.update_viewport_dimensions(hooks.viewport_manager,
+                                             state.present_1b8.backbuffer_width,
+                                             state.present_1b8.backbuffer_height,
+                                             hooks.user_data);
+        }
+        state.primary_view_width_23c = saved_view_width;
+        state.primary_view_height_240 = saved_view_height;
+        state.primary_backbuffer_width_244 = saved_bb_width;
+        state.primary_backbuffer_height_248 = saved_bb_height;
+        state.primary_refresh_rate_24c = saved_primary_refresh;
+        state.primary_multisample_250 = saved_primary_ms;
+        return false;
+    }
+
+    if (hooks.set_window_mode != nullptr) {
+        hooks.set_window_mode(hooks.window_singleton,
+                              request.backbuffer_width_0c,
+                              request.backbuffer_height_10,
+                              request.fullscreen_1c,
+                              hooks.user_data);
+    }
+    state.fullscreen_4bf = request.fullscreen_1c;
+    state.primary_ratio_x_4a4 =
+        u32_ratio_float(state.primary_view_width_23c, state.primary_backbuffer_width_244);
+    state.primary_ratio_y_4a8 =
+        u32_ratio_float(state.primary_view_height_240, state.primary_backbuffer_height_248);
+
+    if (hooks.set_viewport_size != nullptr) {
+        hooks.set_viewport_size(&state,
+                                state.primary_backbuffer_width_244,
+                                state.primary_backbuffer_height_248,
+                                hooks.user_data);
+    }
+    state.primary_flag_4ba = request.flag_1d;
+    if (hooks.apply_device_defaults != nullptr) {
+        hooks.apply_device_defaults(&state, hooks.user_data);
+    }
+    return true;
+}
+
+bool handle_display_request_case3(DisplayRequestState& state,
+                                  const DisplayRequestPayload& request,
+                                  const DisplayRequestCase3Hooks& hooks) {
+    if (request.view_width_04 != state.secondary_view_width_254 ||
+        request.view_height_08 != state.secondary_view_height_258 ||
+        request.backbuffer_width_0c != state.secondary_backbuffer_width_25c ||
+        request.backbuffer_height_10 != state.secondary_backbuffer_height_260 ||
+        request.fullscreen_1c != state.fullscreen_4bf ||
+        request.multisample_18 != state.secondary_multisample_268) {
+        state.secondary_view_width_254 = request.view_width_04;
+        state.secondary_view_height_258 = request.view_height_08;
+        state.secondary_backbuffer_width_25c = request.backbuffer_width_0c;
+        state.secondary_backbuffer_height_260 = request.backbuffer_height_10;
+        state.secondary_refresh_rate_264 = state.adapter_refresh_rate_274;
+        state.secondary_multisample_268 = request.multisample_18;
+        if (hooks.configure_secondary_window != nullptr) {
+            hooks.configure_secondary_window(hooks.window_singleton,
+                                             request.backbuffer_width_0c,
+                                             request.backbuffer_height_10,
+                                             request.fullscreen_1c,
+                                             hooks.user_data);
+        }
+        state.secondary_ratio_x_4ac =
+            u32_ratio_float(state.secondary_view_width_254, state.secondary_backbuffer_width_25c);
+        state.secondary_ratio_y_4b0 =
+            u32_ratio_float(state.secondary_view_height_258, state.secondary_backbuffer_height_260);
+    }
+    state.secondary_flag_4bb = request.flag_1d;
+    return true;
+}
+
+std::int32_t exe_entry(const ExeEntryHooks& hooks) {
+    if (hooks.cor_exe_main != nullptr) {
+        return hooks.cor_exe_main(hooks.user_data);
+    }
+    return 0;
+}
+
+std::int32_t run_application_entry(void* instance,
+                                   void* previous_instance,
+                                   const char* command_line,
+                                   std::int32_t show_command,
+                                   ApplicationEntryGlobals& globals,
+                                   const ApplicationEntryHooks& hooks) {
+    (void)previous_instance;
+
+    // Single-instance mutex check (0x5cfcb7..0x5cfcf7).
+    globals.mutex_handle_c0d610 =
+        hooks.create_mutex_a != nullptr
+            ? hooks.create_mutex_a(nullptr, 1, kApplicationMutexName, hooks.user_data)
+            : nullptr;
+    const std::uint32_t last_error =
+        hooks.get_last_error != nullptr ? hooks.get_last_error(hooks.user_data) : 0u;
+    if (last_error == kApplicationErrorAlreadyExists) {
+        if (hooks.close_handle != nullptr) {
+            (void)hooks.close_handle(globals.mutex_handle_c0d610, hooks.user_data);
+        }
+        return -2; // Global intentionally retains the closed mutex handle.
+    }
+
+    // High-resolution performance counter frequency setup (0x5cfcf8..0x5cfd2c, 0x5d0006..0x5d002a).
+    const std::int32_t qpf_ok =
+        hooks.query_performance_frequency != nullptr
+            ? hooks.query_performance_frequency(&globals.qpc_frequency_c00b48, hooks.user_data)
+            : 0;
+    if (qpf_ok == 0) {
+        if (hooks.message_box_a != nullptr) {
+            (void)hooks.message_box_a(nullptr,
+                                      kApplicationTimerErrorMessage,
+                                      kApplicationTimerErrorCaption,
+                                      kApplicationMessageBoxErrorFlags,
+                                      hooks.user_data);
+        }
+        return -1; // Does not close the newly created mutex.
+    }
+    const double freq_double =
+        hooks.frequency_to_double != nullptr
+            ? hooks.frequency_to_double(globals.qpc_frequency_c00b48, hooks.user_data)
+            : static_cast<double>(globals.qpc_frequency_c00b48);
+    globals.qpc_freq_per_us_c00b50 = freq_double / kApplicationFrequencyDivisor;
+
+    // Main thread ID, COM initialization, and guarded one-time setup (0x5cfd2d..0x5cfd52).
+    globals.main_thread_id_bfcc3c =
+        hooks.get_current_thread_id != nullptr
+            ? hooks.get_current_thread_id(hooks.user_data)
+            : 0u;
+    if (hooks.co_initialize_ex != nullptr) {
+        (void)hooks.co_initialize_ex(nullptr, 0u, hooks.user_data);
+    }
+    if (globals.init_once_flag_c0d428 == 0u) {
+        globals.init_once_flag_c0d428 = 1u; // Set before calling initialize_once.
+        if (hooks.initialize_once_452d30 != nullptr) {
+            hooks.initialize_once_452d30(hooks.user_data);
+        }
+    }
+
+    // Command-line narrow SSO construction and in-place lowercase transform (0x5cfd53..0x5cfda9).
+    WorkerNarrowText cmd_text{};
+    if (hooks.construct_command_string != nullptr) {
+        hooks.construct_command_string(&cmd_text, command_line, hooks.user_data);
+    } else {
+        default_construct_narrow_text(cmd_text, command_line, hooks);
+    }
+    if (cmd_text.length != 0u) {
+        char* const begin = cmd_text.data();
+        char* const end = begin + cmd_text.length;
+        if (hooks.transform_command_string != nullptr) {
+            (void)hooks.transform_command_string(begin, end, begin, hooks.user_data);
+        } else {
+            for (char* p = begin; p != end; ++p) {
+                if (*p >= 'A' && *p <= 'Z') {
+                    *p = static_cast<char>(*p + ('a' - 'A'));
+                }
+            }
+        }
+    }
+
+    // Lifetime service & lazy 0x148-byte service allocation (0x5cfdaa..0x5cfddf).
+    if (hooks.initialize_lifetime_service_44ebe0 != nullptr) {
+        hooks.initialize_lifetime_service_44ebe0(hooks.user_data);
+    }
+    if (globals.service_bfcc2c == nullptr) {
+        void* const allocation =
+            hooks.allocate_bytes != nullptr
+                ? hooks.allocate_bytes(kApplicationServiceAllocBytes, hooks.user_data)
+                : nullptr;
+        if (allocation != nullptr && hooks.construct_service_48ce90 != nullptr) {
+            globals.service_bfcc2c = hooks.construct_service_48ce90(allocation, hooks.user_data);
+        } else {
+            globals.service_bfcc2c = allocation;
+        }
+    }
+
+    // Stage readiness verification (0x5cfde0..0x5cfead).
+    if (hooks.ensure_stage_5cfbe0 != nullptr) {
+        hooks.ensure_stage_5cfbe0(hooks.user_data);
+    }
+    ApplicationStageObject* const stage = globals.stage_bfcd2c;
+    const bool stage_ready =
+        hooks.check_stage_560310 != nullptr
+            ? hooks.check_stage_560310(stage, hooks.user_data)
+            : false;
+    if (!stage_ready) {
+        if (stage != nullptr && hooks.assign_stage_error_44f9b0 != nullptr) {
+            hooks.assign_stage_error_44f9b0(&stage->error_30,
+                                            kApplicationMissingPackfileMessage,
+                                            kApplicationMissingPackfileLength,
+                                            hooks.user_data);
+        }
+        WorkerWideText message{};
+        message.capacity = 7u;
+        message.length = 0u;
+        message.inline_buf[0] = u'\0';
+        ApplicationStageObject* const reloaded_stage = globals.stage_bfcd2c;
+        if (reloaded_stage != nullptr && hooks.copy_stage_error_44fb30 != nullptr) {
+            hooks.copy_stage_error_44fb30(&message,
+                                          &reloaded_stage->error_30,
+                                          0u,
+                                          0xffffffffu,
+                                          hooks.user_data);
+        }
+        void* const messages =
+            hooks.get_messages_6d86bb != nullptr
+                ? hooks.get_messages_6d86bb(hooks.user_data)
+                : nullptr;
+        const char16_t* const title =
+            hooks.messages_get_title_slot0c != nullptr
+                ? hooks.messages_get_title_slot0c(messages, 1, hooks.user_data)
+                : nullptr;
+        WorkerWideText caption{};
+        if (hooks.construct_wide_44f490 != nullptr) {
+            hooks.construct_wide_44f490(&caption, title, hooks.user_data);
+        }
+        if (hooks.message_box_w != nullptr) {
+            (void)hooks.message_box_w(nullptr,
+                                      worker_wide_text_data(message),
+                                      worker_wide_text_data(caption),
+                                      kApplicationMessageBoxErrorFlags,
+                                      hooks.user_data);
+        }
+        if (caption.capacity >= 8u && hooks.deallocate_bytes != nullptr) {
+            hooks.deallocate_bytes(caption.heap_buf, hooks.user_data);
+        }
+        caption.capacity = 7u;
+        caption.length = 0u;
+        caption.inline_buf[0] = u'\0';
+        if (message.capacity >= 8u && hooks.deallocate_bytes != nullptr) {
+            hooks.deallocate_bytes(message.heap_buf, hooks.user_data);
+        }
+        if (cmd_text.capacity >= 16u && hooks.deallocate_bytes != nullptr) {
+            hooks.deallocate_bytes(cmd_text.heap_buf, hooks.user_data);
+        }
+        return -1;
+    }
+
+    // Stage ready: DLL directory, directory service, startup check, graphics, worker, frame loop.
+    if (stage != nullptr && hooks.set_dll_directory_w != nullptr) {
+        (void)hooks.set_dll_directory_w(worker_wide_text_data(stage->directory_18),
+                                        hooks.user_data);
+    }
+    if (hooks.ensure_directory_service_5cfc60 != nullptr) {
+        hooks.ensure_directory_service_5cfc60(hooks.user_data);
+    }
+    if (hooks.setup_directory_service_535ec0 != nullptr) {
+        hooks.setup_directory_service_535ec0(globals.directory_service_bfcd08, hooks.user_data);
+    }
+
+    std::int32_t result = -1;
+    const bool startup_ok =
+        hooks.check_startup_510f30 != nullptr
+            ? hooks.check_startup_510f30(hooks.user_data)
+            : false;
+    if (startup_ok) {
+        void* const messages =
+            hooks.get_messages_6d86bb != nullptr
+                ? hooks.get_messages_6d86bb(hooks.user_data)
+                : nullptr;
+        if (hooks.messages_init_slot00 != nullptr) {
+            hooks.messages_init_slot00(messages, hooks.user_data);
+        }
+        if (hooks.ensure_graphics_5cfb60 != nullptr) {
+            hooks.ensure_graphics_5cfb60(hooks.user_data);
+        }
+        ApplicationGraphicsObject* const graphics = globals.graphics_bfcc44;
+        const bool graphics_ok =
+            hooks.start_graphics_4a0480 != nullptr
+                ? hooks.start_graphics_4a0480(graphics,
+                                              instance,
+                                              cmd_text.data(),
+                                              show_command,
+                                              hooks.user_data)
+                : false;
+        if (!graphics_ok) {
+            ApplicationLifetimeState* const services = globals.services_bfcbbc;
+            void* const handler =
+                hooks.services_get_error_handler_slot40 != nullptr
+                    ? hooks.services_get_error_handler_slot40(services, hooks.user_data)
+                    : nullptr;
+            if (hooks.error_handler_invoke_slot00 != nullptr) {
+                hooks.error_handler_invoke_slot00(handler, hooks.user_data);
+            }
+        } else {
+            if (hooks.ensure_worker_5cfb10 != nullptr) {
+                hooks.ensure_worker_5cfb10(hooks.user_data);
+            }
+            ApplicationWorkerHandle* const worker = globals.worker_bfccfc;
+            if (worker != nullptr) {
+                worker->command_line_10 = cmd_text.data();
+            }
+            const bool worker_started =
+                hooks.worker_start_slot04 != nullptr
+                    ? hooks.worker_start_slot04(worker, 0, hooks.user_data)
+                    : false;
+            if (worker_started) {
+                while (globals.services_bfcbbc != nullptr &&
+                       globals.services_bfcbbc->stop_2d == 0u) {
+                    if (hooks.pump_messages_48ce10 != nullptr) {
+                        hooks.pump_messages_48ce10(hooks.user_data);
+                    }
+                    if (globals.services_bfcbbc == nullptr ||
+                        globals.services_bfcbbc->stop_2d != 0u) {
+                        break;
+                    }
+                    const std::uint32_t wait_status =
+                        hooks.wait_for_single_object != nullptr && worker != nullptr
+                            ? hooks.wait_for_single_object(worker->thread_handle_08,
+                                                           0u,
+                                                           hooks.user_data)
+                            : 0u;
+                    if (wait_status == 0u) {
+                        break;
+                    }
+                    if (hooks.run_frame_4a0af0 != nullptr) {
+                        hooks.run_frame_4a0af0(graphics, hooks.user_data);
+                    }
+                }
+
+                // Ordered shutdown (0x5cffcb..0x5d0005).
+                if (graphics != nullptr) {
+                    graphics->stop_ba0 = 1u;
+                    if (hooks.set_event != nullptr) {
+                        (void)hooks.set_event(graphics->events_460[0], hooks.user_data);
+                        (void)hooks.set_event(graphics->events_460[1], hooks.user_data);
+                    }
+                }
+                if (hooks.wait_for_single_object != nullptr && worker != nullptr) {
+                    (void)hooks.wait_for_single_object(worker->thread_handle_08,
+                                                       0xffffffffu,
+                                                       hooks.user_data);
+                }
+                if (hooks.shutdown_graphics_4a08e0 != nullptr) {
+                    hooks.shutdown_graphics_4a08e0(graphics, hooks.user_data);
+                }
+                result = 0;
+            }
+        }
+    }
+
+    if (cmd_text.capacity >= 16u && hooks.deallocate_bytes != nullptr) {
+        hooks.deallocate_bytes(cmd_text.heap_buf, hooks.user_data);
+    }
+    return result;
+}
+
 } // namespace rr::recovered::worker
