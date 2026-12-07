@@ -273,14 +273,15 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `application_worker_initialize_singleton.S`, and
     `application_worker_stop.S`; completes `record12-*`, `nested-*`, and all 5
     worker record vector reallocators).
-11. **`core/`** (`integrated`): consolidates 31 first-party byte/UTF-16 buffer
-    utilities, fixed-stride opaque record copy/assign/init routines, 32-bit
-    vector growth and `vectorfast<T>` length-guard helpers, fixed-stride pool
-    allocation, global 512 MiB arena initialization & initial-block setup,
-    32-byte pool table initialization & chain bitmap marking, 128 KiB string
-    pool allocation/commit/coalescing release, locked allocator statistics
-    snapshots, three-pointer record disposal, pointer-stack recycling, stateful
-    PRNG, and object channel-flag predicates (`byte_range_compare`,
+11. **`core/`** (`integrated`): consolidates 42 first-party byte/UTF-16 buffer
+    utilities, fixed-stride opaque record copy/assign/init routines, 16-bit and
+    32-bit vector storage/growth/append/resize/copy-assign/cleanup lifecycle
+    and `vectorfast<T>` length-guard helpers, fixed-stride pool allocation,
+    global 512 MiB arena initialization & initial-block setup, 32-byte pool
+    table initialization & chain bitmap marking, 128 KiB string pool
+    allocation/commit/coalescing release, locked allocator statistics snapshots,
+    three-pointer record disposal, pointer-stack recycling, stateful PRNG, and
+    object channel-flag predicates (`byte_range_compare`,
     `byte_range_transform_callback`, `byte_widen_terminated`,
     `utf16_terminated_length`, `record40_copy_assign`, `record40_range_copy`,
     `copy_record520_range`, `construct_record520_range`,
@@ -293,16 +294,27 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `recycle_record_pointer_stack`, `random_range_inclusive`,
     `object_flags_channel_enabled`, `arena_build_initial_block`,
     `arena_initialize_once`, `pool32_table_initialize`,
-    `pool32_chain_set_bitmap`, `pool_block_commit`, `pool_string_allocate`, and
-    `pool_slot_release`; `source-419`..`source-2225` plus
-    `arena_build_initial_block.S`, `arena_initialize_once.S`,
-    `pool32_table_initialize.S`, `pool32_chain_set_bitmap.S`,
-    `pool_block_commit.S`, `pool_string_allocate.S`, and `pool_slot_release.S`;
-    completes `byte-*`, `utf16-*`, `record16-*`, `four-*`, `record32-*`,
-    `record36-*`, `record40-*`, `record52-*`, `block64-*`, `record88-*`,
-    `record513-*`, `record520-*`, `u32-*`, `fast-*`, `fixed-*`, `allocator-*`,
-    `three-*`, `record-*`, `random-*`, and `object-*` batch clusters plus all
-    `Decomp/native/{arena,pool,pool32}_*.S` routines).
+    `pool32_chain_set_bitmap`, `pool_block_commit`, `pool_string_allocate`,
+    `pool_slot_release`, `u16_vector_reallocate`, `u16_vector_ensure_spare`,
+    `u16_vector_append_one`, `u16_vector_resize`, `u32_allocate`,
+    `u32_vector_reallocate`, `u32_vector_initialize_capacity`,
+    `u32_range_memmove_end`, `u32_vector_copy_assign`,
+    `u32_vector_cleanup_element`, and `u32_vector_range_cleanup`;
+    `source-419`..`source-2225` plus `arena_build_initial_block.S`,
+    `arena_initialize_once.S`, `pool32_table_initialize.S`,
+    `pool32_chain_set_bitmap.S`, `pool_block_commit.S`,
+    `pool_string_allocate.S`, `pool_slot_release.S`,
+    `u16_vector_append_one.S`, `u16_vector_ensure_spare.S`,
+    `u16_vector_range_insert_41c300.S`, `u16_vector_reallocate.S`,
+    `u32_allocate.S`, `u32_range_memmove_end.S`,
+    `u32_vector_cleanup_element.S`, `u32_vector_copy_assign.S`,
+    `u32_vector_initialize_capacity.S`, `u32_vector_range_cleanup.S`, and
+    `u32_vector_reallocate.S`; completes `byte-*`, `utf16-*`, `record16-*`,
+    `four-*`, `record32-*`, `record36-*`, `record40-*`, `record52-*`,
+    `block64-*`, `record88-*`, `record513-*`, `record520-*`, `u32-*`, `fast-*`,
+    `fixed-*`, `allocator-*`, `three-*`, `record-*`, `random-*`, and `object-*`
+    batch clusters plus all `Decomp/native/{arena,pool,pool32,u16,u32}_*.S`
+    routines).
 12. **Conventions for new Tier-3 targets:** reuse types from `common/types.hpp`,
     prioritize first-party `ga*` / `el*` / `ws*` code over third-party libraries
     (Bullet, Lua, MSVC STL, mpg123), and require genuine `original_*` /

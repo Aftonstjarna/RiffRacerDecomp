@@ -1570,6 +1570,488 @@ void test_pool_slot_release_and_roundtrip() {
     assert(read_arena_u32(exact, 8u) == (kStringPoolTerminalBit | (1u << 15u) | 4u));
 }
 
+void test_u16_vector_reallocate() {
+    struct Trace {
+        std::vector<std::size_t> alloc_sizes;
+        std::vector<void*> freed_ptrs;
+        std::vector<std::size_t> move_sizes;
+        int bad_alloc_calls = 0;
+        bool fail_next_alloc = false;
+    } trace{};
+
+    U16VectorHooks hooks{};
+    hooks.allocate = [](std::size_t bytes, void* ud) -> void* {
+        auto* t = static_cast<Trace*>(ud);
+        t->alloc_sizes.push_back(bytes);
+        if (t->fail_next_alloc) {
+            return nullptr;
+        }
+        return ::operator new(bytes, std::nothrow);
+    };
+    hooks.deallocate = [](void* ptr, void* ud) {
+        auto* t = static_cast<Trace*>(ud);
+        t->freed_ptrs.push_back(ptr);
+        ::operator delete(ptr);
+    };
+    hooks.move_bytes = [](void* dst, const void* src, std::size_t bytes, void* ud) -> void* {
+        auto* t = static_cast<Trace*>(ud);
+        t->move_sizes.push_back(bytes);
+        if (bytes != 0u) {
+            return std::memmove(dst, src, bytes);
+        }
+        return dst;
+    };
+    hooks.on_bad_alloc = [](void* ud) { ++static_cast<Trace*>(ud)->bad_alloc_calls; };
+    hooks.user_data = &trace;
+
+    U16Vector vec{};
+
+    // Overflow (> 0x7fffffff) triggers on_bad_alloc without allocating or mutating.
+    assert(!u16_vector_reallocate(vec, 0x80000000u, hooks));
+    assert(trace.bad_alloc_calls == 1);
+    assert(trace.alloc_sizes.empty());
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+
+    // OOM triggers on_bad_alloc without mutating vector.
+    trace.fail_next_alloc = true;
+    assert(!u16_vector_reallocate(vec, 4u, hooks));
+    assert(trace.bad_alloc_calls == 2);
+    assert((trace.alloc_sizes == std::vector<std::size_t>{8u}));
+    assert(vec.begin == nullptr);
+
+    // Initial allocation from empty vector (old_begin == nullptr -> no deallocate).
+    trace.fail_next_alloc = false;
+    assert(u16_vector_reallocate(vec, 4u, hooks));
+    assert(vec.begin != nullptr);
+    assert(vec.end == vec.begin);
+    assert(vec.capacity_end == vec.begin + 4u);
+    assert(trace.freed_ptrs.empty());
+    assert((trace.move_sizes == std::vector<std::size_t>{0u}));
+
+    vec.begin[0] = 0x1111u;
+    vec.begin[1] = 0x2222u;
+    vec.begin[2] = 0x3333u;
+    vec.end = vec.begin + 3u;
+    void* const first_buf = vec.begin;
+
+    // Grow to 8 elements: copies 6 bytes, frees old buffer, preserves contents.
+    assert(u16_vector_reallocate(vec, 8u, hooks));
+    assert(vec.begin != nullptr && vec.begin != first_buf);
+    assert(vec.end == vec.begin + 3u);
+    assert(vec.capacity_end == vec.begin + 8u);
+    assert((trace.freed_ptrs == std::vector<void*>{first_buf}));
+    assert(trace.move_sizes.back() == 6u);
+    assert(vec.begin[0] == 0x1111u && vec.begin[1] == 0x2222u && vec.begin[2] == 0x3333u);
+
+    // Zero-capacity shrink of empty logical vector frees buffer and nulls all pointers.
+    void* const second_buf = vec.begin;
+    vec.end = vec.begin;
+    assert(u16_vector_reallocate(vec, 0u, hooks));
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+    assert((trace.freed_ptrs == std::vector<void*>{first_buf, second_buf}));
+    assert(trace.move_sizes.back() == 0u);
+}
+
+void test_u16_vector_ensure_spare() {
+    struct Spy {
+        std::vector<std::uint32_t> realloc_caps;
+        std::string length_err;
+    } spy{};
+
+    U16VectorHooks hooks{};
+    hooks.reallocate_override = [](U16Vector*, std::uint32_t cap, void* ud) -> bool {
+        static_cast<Spy*>(ud)->realloc_caps.push_back(cap);
+        return true;
+    };
+    hooks.on_length_error = [](const char* msg, void* ud) {
+        static_cast<Spy*>(ud)->length_err = msg;
+    };
+    hooks.user_data = &spy;
+
+    // Sufficient spare -> no reallocation.
+    std::uint16_t backing[10]{};
+    U16Vector vec{backing, backing + 3u, backing + 7u};
+    assert(u16_vector_ensure_spare(vec, 4u, hooks));
+    assert(spy.realloc_caps.empty());
+
+    // 1.5x growth: cap = 4, size = 4, count = 1 -> grown = 6 (4 + 2).
+    vec = {backing, backing + 4u, backing + 4u};
+    assert(u16_vector_ensure_spare(vec, 1u, hooks));
+    assert((spy.realloc_caps == std::vector<std::uint32_t>{6u}));
+
+    // Required exceeds 1.5x growth: cap = 4, size = 4, count = 10 -> grown = 14.
+    assert(u16_vector_ensure_spare(vec, 10u, hooks));
+    assert((spy.realloc_caps == std::vector<std::uint32_t>{6u, 14u}));
+
+    // Exceeding kU16VectorMaxSize (0x7fffffff) reports "vector<T> too long".
+    // Synthetic 32-bit addresses: begin = 0x1000, size = 0x30000000 (0x60000000 bytes).
+    U16Vector large{};
+    large.begin = reinterpret_cast<std::uint16_t*>(std::uintptr_t{0x1000u});
+    large.end = reinterpret_cast<std::uint16_t*>(std::uintptr_t{0x1000u} + std::uintptr_t{0x60000000u});
+    large.capacity_end = large.end;
+    assert(!u16_vector_ensure_spare(large, 0x50000000u, hooks));
+    assert(spy.length_err == kVectorTooLongErrorMessage);
+
+    // Wrapped SAR-1 capacity (0xc0000000 bytes -> 0xe0000000u elements) triggers
+    // the 1.5x growth overflow clamp to 0 and falls back to required = size + count.
+    U16Vector wrapped{};
+    wrapped.begin = reinterpret_cast<std::uint16_t*>(std::uintptr_t{0x1000u});
+    wrapped.end = reinterpret_cast<std::uint16_t*>(std::uintptr_t{0x1000u} + std::uintptr_t{0xc0000000u});
+    wrapped.capacity_end = wrapped.end;
+    assert(u16_vector_ensure_spare(wrapped, 5u, hooks));
+    assert(spy.realloc_caps.back() == 0xe0000005u);
+
+    // End-to-end real allocation through default hooks.
+    U16Vector live{};
+    assert(u16_vector_ensure_spare(live, 3u));
+    assert(live.begin != nullptr);
+    assert(live.end == live.begin);
+    assert(live.capacity_end == live.begin + 3u);
+    assert(u16_vector_reallocate(live, 0u));
+}
+
+void test_u16_vector_append_one_and_resize() {
+    // Custom allocator that poisons freed memory to catch stale aliased pointers.
+    struct PoisonAlloc {
+        int allocs = 0;
+        int frees = 0;
+        std::vector<std::pair<void*, std::size_t>> live;
+    } alloc{};
+
+    U16VectorHooks hooks{};
+    hooks.allocate = [](std::size_t bytes, void* ud) -> void* {
+        auto* a = static_cast<PoisonAlloc*>(ud);
+        ++a->allocs;
+        void* p = ::operator new(bytes, std::nothrow);
+        if (p != nullptr) {
+            a->live.push_back({p, bytes});
+        }
+        return p;
+    };
+    hooks.deallocate = [](void* ptr, void* ud) {
+        auto* a = static_cast<PoisonAlloc*>(ud);
+        ++a->frees;
+        for (auto it = a->live.begin(); it != a->live.end(); ++it) {
+            if (it->first == ptr) {
+                std::memset(ptr, 0xdd, it->second);
+                a->live.erase(it);
+                break;
+            }
+        }
+        ::operator delete(ptr);
+    };
+    hooks.user_data = &alloc;
+
+    U16Vector vec{};
+    const std::uint16_t v0 = 0x1001u;
+    const std::uint16_t v1 = 0x2002u;
+    assert(u16_vector_append_one(vec, &v0, hooks));
+    assert(vec.end - vec.begin == 1);
+    assert(vec.capacity_end - vec.begin == 1);
+    assert(vec.begin[0] == v0);
+
+    // Append aliased element &vec.begin[0] while at full capacity (triggers reallocation + poison).
+    assert(u16_vector_append_one(vec, &vec.begin[0], hooks));
+    assert(vec.end - vec.begin == 2);
+    assert(vec.begin[0] == v0 && vec.begin[1] == v0);
+
+    // Append external value, then aliased middle element across another growth.
+    assert(u16_vector_append_one(vec, &v1, hooks));
+    assert(vec.end - vec.begin == 3);
+    assert(vec.begin[2] == v1);
+    assert(u16_vector_append_one(vec, &vec.begin[2], hooks));
+    assert(vec.end - vec.begin == 4);
+    assert(vec.begin[3] == v1);
+
+    // Resize: equal size is a no-op (fill_value untouched/nullable).
+    const int allocs_before = alloc.allocs;
+    assert(u16_vector_resize(vec, 4u, nullptr, hooks));
+    assert(alloc.allocs == allocs_before);
+    assert(vec.end - vec.begin == 4);
+
+    // Resize: shrink drops trailing elements without reallocating.
+    assert(u16_vector_resize(vec, 2u, nullptr, hooks));
+    assert(alloc.allocs == allocs_before);
+    assert(vec.end - vec.begin == 2);
+
+    // Resize: grow with aliased element &vec.begin[0] forcing reallocation & old-buffer poison.
+    assert(u16_vector_resize(vec, 10u, &vec.begin[0], hooks));
+    assert(vec.end - vec.begin == 10);
+    for (std::size_t i = 0u; i < 10u; ++i) {
+        assert(vec.begin[i] == v0);
+    }
+
+    // Resize: grow with external fill_value.
+    const std::uint16_t ext_fill = 0xbeefu;
+    assert(u16_vector_resize(vec, 13u, &ext_fill, hooks));
+    assert(vec.end - vec.begin == 13);
+    assert(vec.begin[9] == v0);
+    assert(vec.begin[10] == ext_fill && vec.begin[11] == ext_fill && vec.begin[12] == ext_fill);
+
+    // Clean up via zero-capacity reallocate.
+    vec.end = vec.begin;
+    assert(u16_vector_reallocate(vec, 0u, hooks));
+    assert(alloc.live.empty());
+
+    // Null vector.end guard when ensure_spare_override leaves end == nullptr.
+    U16VectorHooks null_end_hooks{};
+    int ensure_calls = 0;
+    null_end_hooks.ensure_spare_override = [](U16Vector*, std::uint32_t count, void* ud) -> bool {
+        assert(count == 1u);
+        ++(*static_cast<int*>(ud));
+        return true;
+    };
+    null_end_hooks.user_data = &ensure_calls;
+    U16Vector null_vec{};
+    assert(u16_vector_append_one(null_vec, &v0, null_end_hooks));
+    assert(ensure_calls == 1);
+    assert(reinterpret_cast<std::uintptr_t>(null_vec.end) == sizeof(std::uint16_t));
+}
+
+void test_u32_allocate_and_reallocate() {
+    struct Trace {
+        std::vector<std::size_t> alloc_sizes;
+        std::vector<void*> freed_ptrs;
+        std::vector<std::size_t> move_sizes;
+        int bad_allocs = 0;
+        bool fail_alloc = false;
+    } trace{};
+
+    U32VectorHooks hooks{};
+    hooks.allocate = [](std::size_t bytes, void* ud) -> void* {
+        auto* t = static_cast<Trace*>(ud);
+        t->alloc_sizes.push_back(bytes);
+        return t->fail_alloc ? nullptr : ::operator new(bytes, std::nothrow);
+    };
+    hooks.deallocate = [](void* ptr, void* ud) {
+        auto* t = static_cast<Trace*>(ud);
+        t->freed_ptrs.push_back(ptr);
+        ::operator delete(ptr);
+    };
+    hooks.move_bytes = [](void* dst, const void* src, std::size_t bytes, void* ud) -> void* {
+        auto* t = static_cast<Trace*>(ud);
+        t->move_sizes.push_back(bytes);
+        return bytes != 0u ? std::memmove(dst, src, bytes) : dst;
+    };
+    hooks.on_bad_alloc = [](void* ud) { ++static_cast<Trace*>(ud)->bad_allocs; };
+    hooks.user_data = &trace;
+
+    // u32_allocate: count == 0 returns nullptr without calling allocate or on_bad_alloc.
+    assert(u32_allocate(0u, hooks) == nullptr);
+    assert(trace.alloc_sizes.empty());
+    assert(trace.bad_allocs == 0);
+
+    // u32_allocate: overflow (> 0x3fffffff) calls on_bad_alloc without allocating.
+    assert(u32_allocate(0x40000000u, hooks) == nullptr);
+    assert(trace.alloc_sizes.empty());
+    assert(trace.bad_allocs == 1);
+
+    // u32_allocate: OOM calls on_bad_alloc and returns nullptr.
+    trace.fail_alloc = true;
+    assert(u32_allocate(5u, hooks) == nullptr);
+    assert((trace.alloc_sizes == std::vector<std::size_t>{20u}));
+    assert(trace.bad_allocs == 2);
+
+    // u32_allocate: normal allocation.
+    trace.fail_alloc = false;
+    std::uint32_t* raw = u32_allocate(4u, hooks);
+    assert(raw != nullptr);
+    assert(trace.alloc_sizes.back() == 16u);
+    raw[0] = 0xdeadbeefu;
+    raw[3] = 0xcafebabeu;
+    ::operator delete(raw);
+
+    // u32_vector_reallocate: overflow & OOM leave vector unchanged.
+    U32Vector vec{};
+    assert(!u32_vector_reallocate(vec, 0x40000000u, hooks));
+    assert(trace.bad_allocs == 3);
+    trace.fail_alloc = true;
+    assert(!u32_vector_reallocate(vec, 3u, hooks));
+    assert(trace.bad_allocs == 4);
+    assert(vec.begin == nullptr);
+
+    // u32_vector_reallocate: grow from empty, populate, grow again, shrink to 0.
+    trace.fail_alloc = false;
+    assert(u32_vector_reallocate(vec, 3u, hooks));
+    assert(vec.begin != nullptr && vec.end == vec.begin && vec.capacity_end == vec.begin + 3u);
+    vec.begin[0] = 101u;
+    vec.begin[1] = 202u;
+    vec.end = vec.begin + 2u;
+    void* const old_buf = vec.begin;
+
+    assert(u32_vector_reallocate(vec, 6u, hooks));
+    assert(vec.begin != old_buf);
+    assert(vec.end == vec.begin + 2u);
+    assert(vec.capacity_end == vec.begin + 6u);
+    assert(vec.begin[0] == 101u && vec.begin[1] == 202u);
+    assert((trace.freed_ptrs == std::vector<void*>{old_buf}));
+    assert(trace.move_sizes.back() == 8u);
+
+    void* const second_buf = vec.begin;
+    vec.end = vec.begin;
+    assert(u32_vector_reallocate(vec, 0u, hooks));
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+    assert((trace.freed_ptrs == std::vector<void*>{old_buf, second_buf}));
+}
+
+void test_u32_vector_init_memmove_copy_assign_and_cleanup() {
+    struct Trace {
+        std::vector<std::size_t> move_sizes;
+        std::vector<void*> freed;
+        std::string length_err;
+        int bad_allocs = 0;
+        bool fail_alloc = false;
+    } trace{};
+
+    U32VectorHooks hooks{};
+    hooks.allocate = [](std::size_t bytes, void* ud) -> void* {
+        return static_cast<Trace*>(ud)->fail_alloc ? nullptr
+                                                   : ::operator new(bytes, std::nothrow);
+    };
+    hooks.deallocate = [](void* ptr, void* ud) {
+        static_cast<Trace*>(ud)->freed.push_back(ptr);
+        ::operator delete(ptr);
+    };
+    hooks.move_bytes = [](void* dst, const void* src, std::size_t bytes, void* ud) -> void* {
+        static_cast<Trace*>(ud)->move_sizes.push_back(bytes);
+        return bytes != 0u ? std::memmove(dst, src, bytes) : dst;
+    };
+    hooks.on_length_error = [](const char* msg, void* ud) {
+        static_cast<Trace*>(ud)->length_err = msg;
+    };
+    hooks.on_bad_alloc = [](void* ud) { ++static_cast<Trace*>(ud)->bad_allocs; };
+    hooks.user_data = &trace;
+
+    // 1) u32_vector_initialize_capacity: always zeroes fields first.
+    std::uint32_t sentinel[2]{};
+    U32Vector v{sentinel, sentinel + 1u, sentinel + 2u};
+    assert(!u32_vector_initialize_capacity(v, 0u, hooks));
+    assert(v.begin == nullptr && v.end == nullptr && v.capacity_end == nullptr);
+
+    v = {sentinel, sentinel + 1u, sentinel + 2u};
+    assert(!u32_vector_initialize_capacity(v, 0x40000000u, hooks));
+    assert(v.begin == nullptr && v.end == nullptr && v.capacity_end == nullptr);
+    assert(trace.length_err == kVectorTooLongErrorMessage);
+
+    trace.fail_alloc = true;
+    v = {sentinel, sentinel + 1u, sentinel + 2u};
+    assert(!u32_vector_initialize_capacity(v, 4u, hooks));
+    assert(v.begin == nullptr && v.end == nullptr && v.capacity_end == nullptr);
+    assert(trace.bad_allocs == 1);
+
+    trace.fail_alloc = false;
+    assert(u32_vector_initialize_capacity(v, 4u, hooks));
+    assert(v.begin != nullptr && v.end == v.begin && v.capacity_end == v.begin + 4u);
+
+    // 2) u32_range_memmove_end: copy + overlapping forward shift.
+    std::uint32_t src_arr[5] = {10u, 20u, 30u, 40u, 50u};
+    std::uint32_t* moved_end = u32_range_memmove_end(src_arr, src_arr + 4u, v.begin, hooks);
+    assert(moved_end == v.begin + 4u);
+    assert(v.begin[0] == 10u && v.begin[1] == 20u && v.begin[2] == 30u && v.begin[3] == 40u);
+    assert(trace.move_sizes.back() == 16u);
+    // Overlapping move within src_arr: shift [0..3) -> [1..4).
+    std::uint32_t* overlap_end = u32_range_memmove_end(src_arr, src_arr + 3u, src_arr + 1u, hooks);
+    assert(overlap_end == src_arr + 4u);
+    assert(src_arr[0] == 10u && src_arr[1] == 10u && src_arr[2] == 20u && src_arr[3] == 30u && src_arr[4] == 50u);
+    u32_vector_cleanup_element(&v, hooks);
+    assert(v.begin == nullptr && v.end == nullptr && v.capacity_end == nullptr);
+
+    // 3) u32_vector_copy_assign: all 5 branches.
+    std::uint32_t src_data[6] = {1u, 2u, 3u, 4u, 5u, 6u};
+    U32Vector src{src_data, src_data + 6u, src_data + 6u};
+    U32Vector dst{};
+
+    // Branch 1: self-assignment no-op.
+    assert(u32_vector_copy_assign(&src, &src, hooks) == &src);
+    assert(src.end == src_data + 6u);
+
+    // Branch C (src_size > dst_capacity): allocates 6, copies all 6.
+    trace.move_sizes.clear();
+    assert(u32_vector_copy_assign(&dst, &src, hooks) == &dst);
+    assert(dst.begin != nullptr && dst.end == dst.begin + 6u && dst.capacity_end == dst.begin + 6u);
+    for (std::size_t i = 0u; i < 6u; ++i) {
+        assert(dst.begin[i] == src_data[i]);
+    }
+    assert((trace.move_sizes == std::vector<std::size_t>{24u}));
+
+    // Branch A (src_size <= dst_size): shrinks dst->end with single memmove, keeps capacity.
+    U32Vector src2{src_data + 2u, src_data + 4u, src_data + 6u}; // {3, 4}
+    std::uint32_t* const retained_buf = dst.begin;
+    trace.move_sizes.clear();
+    assert(u32_vector_copy_assign(&dst, &src2, hooks) == &dst);
+    assert(dst.begin == retained_buf);
+    assert(dst.end == retained_buf + 2u);
+    assert(dst.capacity_end == retained_buf + 6u);
+    assert(dst.begin[0] == 3u && dst.begin[1] == 4u);
+    assert((trace.move_sizes == std::vector<std::size_t>{8u}));
+
+    // Branch B (dst_size < src_size <= dst_capacity): split 2-piece memmove (2 elems + 3 elems).
+    U32Vector src5{src_data, src_data + 5u, src_data + 6u}; // {1, 2, 3, 4, 5}
+    trace.move_sizes.clear();
+    assert(u32_vector_copy_assign(&dst, &src5, hooks) == &dst);
+    assert(dst.begin == retained_buf);
+    assert(dst.end == retained_buf + 5u);
+    assert(dst.capacity_end == retained_buf + 6u);
+    for (std::size_t i = 0u; i < 5u; ++i) {
+        assert(dst.begin[i] == src_data[i]);
+    }
+    assert((trace.move_sizes == std::vector<std::size_t>{8u, 12u}));
+
+    // Branch 2: empty source clears logical size while retaining allocation.
+    U32Vector empty_src{src_data, src_data, src_data + 6u};
+    assert(u32_vector_copy_assign(&dst, &empty_src, hooks) == &dst);
+    assert(dst.begin == retained_buf);
+    assert(dst.end == retained_buf);
+    assert(dst.capacity_end == retained_buf + 6u);
+
+    // Branch C with allocation failure: frees old buffer, zeroes dst, skips copy_elements.
+    std::uint32_t big_data[8] = {10u, 20u, 30u, 40u, 50u, 60u, 70u, 80u};
+    U32Vector big_src{big_data, big_data + 8u, big_data + 8u};
+    U32VectorHooks fail_hooks = hooks;
+    trace.fail_alloc = true;
+    trace.freed.clear();
+    fail_hooks.copy_elements_override = [](const std::uint32_t*,
+                                           const std::uint32_t*,
+                                           std::uint32_t*,
+                                           void*) -> std::uint32_t* {
+        assert(false && "copy_elements must not be called when initialize_capacity fails");
+        return nullptr;
+    };
+    assert(u32_vector_copy_assign(&dst, &big_src, fail_hooks) == &dst);
+    assert((trace.freed == std::vector<void*>{retained_buf}));
+    assert(dst.begin == nullptr && dst.end == nullptr && dst.capacity_end == nullptr);
+    trace.fail_alloc = false;
+
+    // 4) u32_vector_cleanup_element: null begin leaves end/capacity_end untouched.
+    U32Vector null_begin{nullptr, sentinel + 1u, sentinel + 2u};
+    trace.freed.clear();
+    u32_vector_cleanup_element(&null_begin, hooks);
+    assert(trace.freed.empty());
+    assert(null_begin.begin == nullptr);
+    assert(null_begin.end == sentinel + 1u);
+    assert(null_begin.capacity_end == sentinel + 2u);
+
+    // 5) u32_vector_range_cleanup: empty range and mixed live/null-begin array.
+    U32Vector arr[4]{};
+    assert(u32_vector_initialize_capacity(arr[0], 2u, hooks));
+    arr[1] = {nullptr, sentinel + 1u, sentinel + 2u};
+    assert(u32_vector_initialize_capacity(arr[2], 3u, hooks));
+    arr[3] = {nullptr, sentinel, sentinel + 1u};
+    void* const p0 = arr[0].begin;
+    void* const p2 = arr[2].begin;
+
+    trace.freed.clear();
+    u32_vector_range_cleanup(arr, arr, hooks, 0x1111u, 0x2222u);
+    assert(trace.freed.empty());
+
+    u32_vector_range_cleanup(arr, arr + 4u, hooks, 0x3333u, 0x4444u);
+    assert((trace.freed == std::vector<void*>{p0, p2}));
+    assert(arr[0].begin == nullptr && arr[0].end == nullptr && arr[0].capacity_end == nullptr);
+    assert(arr[1].begin == nullptr && arr[1].end == sentinel + 1u && arr[1].capacity_end == sentinel + 2u);
+    assert(arr[2].begin == nullptr && arr[2].end == nullptr && arr[2].capacity_end == nullptr);
+    assert(arr[3].begin == nullptr && arr[3].end == sentinel && arr[3].capacity_end == sentinel + 1u);
+}
+
 } // namespace
 
 int main() {
@@ -1603,6 +2085,11 @@ int main() {
     test_pool_block_commit();
     test_pool_string_allocate();
     test_pool_slot_release_and_roundtrip();
-    std::printf("test-core: all 31 consolidated core routines passed\n");
+    test_u16_vector_reallocate();
+    test_u16_vector_ensure_spare();
+    test_u16_vector_append_one_and_resize();
+    test_u32_allocate_and_reallocate();
+    test_u32_vector_init_memmove_copy_assign_and_cleanup();
+    std::printf("test-core: all 42 consolidated core routines passed\n");
     return 0;
 }

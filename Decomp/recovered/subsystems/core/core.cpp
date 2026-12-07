@@ -1,6 +1,7 @@
 #include "core.hpp"
 
 #include <cstring>
+#include <new>
 
 namespace rr::recovered::core {
 
@@ -22,6 +23,35 @@ inline void store_le32(std::uint8_t* ptr, std::uint32_t value) {
 
 inline std::uint32_t arithmetic_shift_right_2_u32(std::uint32_t value) {
     return (value >> 2u) | ((value & 0x80000000u) ? 0xc0000000u : 0u);
+}
+
+inline std::uint32_t u16_span_count(const std::uint16_t* first,
+                                    const std::uint16_t* last) {
+    const std::uint32_t byte_diff = static_cast<std::uint32_t>(
+        reinterpret_cast<std::uintptr_t>(last) -
+        reinterpret_cast<std::uintptr_t>(first));
+    return (byte_diff >> 1u) | (byte_diff & 0x80000000u);
+}
+
+inline std::uint32_t u32_span_count(const std::uint32_t* first,
+                                    const std::uint32_t* last) {
+    const std::uint32_t byte_diff = static_cast<std::uint32_t>(
+        reinterpret_cast<std::uintptr_t>(last) -
+        reinterpret_cast<std::uintptr_t>(first));
+    return arithmetic_shift_right_2_u32(byte_diff);
+}
+
+inline void* invoke_u32_memmove(void* dst,
+                                const void* src,
+                                std::size_t bytes,
+                                const U32VectorHooks& hooks) {
+    if (hooks.move_bytes != nullptr) {
+        return hooks.move_bytes(dst, src, bytes, hooks.user_data);
+    }
+    if (bytes != 0u) {
+        return std::memmove(dst, src, bytes);
+    }
+    return dst;
 }
 
 inline void copy_words_forward(const std::uint8_t* src,
@@ -849,6 +879,433 @@ void pool_slot_release(std::uint32_t* offset_slot, StringPoolArena& arena) {
     }
 
     *offset_slot = 0u;
+}
+
+// Original VA 0x41C560, RVA 0x1C560, Decomp/native/u16_vector_reallocate.S.
+bool u16_vector_reallocate(U16Vector& vector,
+                           std::uint32_t new_capacity,
+                           const U16VectorHooks& hooks) {
+    std::uint16_t* replacement = nullptr;
+    if (new_capacity != 0u) {
+        if (new_capacity > kU16VectorMaxSize) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        const std::size_t byte_size = static_cast<std::size_t>(new_capacity) * 2u;
+        void* const raw = hooks.allocate != nullptr
+                              ? hooks.allocate(byte_size, hooks.user_data)
+                              : ::operator new(byte_size, std::nothrow);
+        if (raw == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        replacement = static_cast<std::uint16_t*>(raw);
+    }
+
+    const std::size_t copy_bytes = static_cast<std::size_t>(
+        (reinterpret_cast<std::uintptr_t>(vector.end) -
+         reinterpret_cast<std::uintptr_t>(vector.begin)) &
+        ~std::uintptr_t{1u});
+    if (hooks.move_bytes != nullptr) {
+        // The original invokes memmove unconditionally, even for zero bytes.
+        (void)hooks.move_bytes(replacement, vector.begin, copy_bytes, hooks.user_data);
+    } else if (copy_bytes != 0u) {
+        std::memmove(replacement, vector.begin, copy_bytes);
+    }
+
+    // Reload begin and end after memmove, matching original VA 0x41C59F..0x41C5AF.
+    std::uint16_t* const old_begin = vector.begin;
+    const std::uintptr_t preserved_bytes =
+        (reinterpret_cast<std::uintptr_t>(vector.end) -
+         reinterpret_cast<std::uintptr_t>(old_begin)) &
+        ~std::uintptr_t{1u};
+    if (old_begin != nullptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(old_begin, hooks.user_data);
+        } else {
+            ::operator delete(old_begin);
+        }
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(replacement);
+    vector.begin = replacement;
+    vector.capacity_end = reinterpret_cast<std::uint16_t*>(
+        base + static_cast<std::uintptr_t>(new_capacity) * 2u);
+    vector.end = reinterpret_cast<std::uint16_t*>(base + preserved_bytes);
+    return true;
+}
+
+// Original VA 0x41C470, RVA 0x1C470, Decomp/native/u16_vector_ensure_spare.S.
+bool u16_vector_ensure_spare(U16Vector& vector,
+                             std::uint32_t count,
+                             const U16VectorHooks& hooks) {
+    const std::uint32_t spare = u16_span_count(vector.end, vector.capacity_end);
+    if (spare >= count) {
+        return true;
+    }
+
+    const std::uint32_t size = u16_span_count(vector.begin, vector.end);
+    if (kU16VectorMaxSize - size < count) {
+        if (hooks.on_length_error != nullptr) {
+            hooks.on_length_error(kVectorTooLongErrorMessage, hooks.user_data);
+        }
+        return false;
+    }
+
+    const std::uint32_t required = static_cast<std::uint32_t>(size + count);
+    const std::uint32_t capacity = u16_span_count(vector.begin, vector.capacity_end);
+    const std::uint32_t half = capacity >> 1u;
+    std::uint32_t grown =
+        (kU16VectorMaxSize - half < capacity)
+            ? 0u
+            : static_cast<std::uint32_t>(capacity + half);
+    if (grown < required) {
+        grown = required;
+    }
+
+    if (hooks.reallocate_override != nullptr) {
+        return hooks.reallocate_override(&vector, grown, hooks.user_data);
+    }
+    return u16_vector_reallocate(vector, grown, hooks);
+}
+
+// Original VA 0x41C290, RVA 0x1C290, Decomp/native/u16_vector_append_one.S.
+bool u16_vector_append_one(U16Vector& vector,
+                           const std::uint16_t* value,
+                           const U16VectorHooks& hooks) {
+    const std::uintptr_t val_addr = reinterpret_cast<std::uintptr_t>(value);
+    const std::uintptr_t begin_addr = reinterpret_cast<std::uintptr_t>(vector.begin);
+    const std::uintptr_t end_addr = reinterpret_cast<std::uintptr_t>(vector.end);
+    const bool aliased = (val_addr < end_addr) && (begin_addr <= val_addr);
+    const std::uintptr_t alias_offset_bytes =
+        (val_addr - begin_addr) & ~std::uintptr_t{1u};
+
+    if (vector.end == vector.capacity_end) {
+        const bool ok =
+            hooks.ensure_spare_override != nullptr
+                ? hooks.ensure_spare_override(&vector, 1u, hooks.user_data)
+                : u16_vector_ensure_spare(vector, 1u, hooks);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    if (vector.end != nullptr) {
+        const std::uint16_t* const src =
+            aliased ? reinterpret_cast<const std::uint16_t*>(
+                          reinterpret_cast<std::uintptr_t>(vector.begin) +
+                          alias_offset_bytes)
+                    : value;
+        *vector.end = *src;
+    }
+    // Preserve advancing even a null end pointer without UB pointer arithmetic.
+    vector.end = reinterpret_cast<std::uint16_t*>(
+        reinterpret_cast<std::uintptr_t>(vector.end) + sizeof(std::uint16_t));
+    return true;
+}
+
+// Original VA 0x41C300, RVA 0x1C300, Decomp/native/u16_vector_range_insert_41c300.S.
+bool u16_vector_resize(U16Vector& vector,
+                       std::uint32_t target_size,
+                       const std::uint16_t* fill_value,
+                       const U16VectorHooks& hooks) {
+    const std::uint32_t current_size = u16_span_count(vector.begin, vector.end);
+    if (current_size > target_size) {
+        const std::ptrdiff_t delta =
+            static_cast<std::ptrdiff_t>(static_cast<std::int32_t>(target_size - current_size));
+        vector.end = reinterpret_cast<std::uint16_t*>(
+            reinterpret_cast<std::uintptr_t>(vector.end) +
+            static_cast<std::uintptr_t>(delta) * sizeof(std::uint16_t));
+        return true;
+    }
+    if (current_size == target_size) {
+        return true;
+    }
+
+    const std::uintptr_t saved_begin_addr =
+        reinterpret_cast<std::uintptr_t>(vector.begin);
+    const std::uintptr_t val_addr = reinterpret_cast<std::uintptr_t>(fill_value);
+    const std::uintptr_t end_addr = reinterpret_cast<std::uintptr_t>(vector.end);
+    const bool aliased = (val_addr < end_addr) && (saved_begin_addr <= val_addr);
+    const std::uint32_t needed = static_cast<std::uint32_t>(target_size - current_size);
+
+    const bool ok =
+        hooks.ensure_spare_override != nullptr
+            ? hooks.ensure_spare_override(&vector, needed, hooks.user_data)
+            : u16_vector_ensure_spare(vector, needed, hooks);
+    if (!ok) {
+        return false;
+    }
+
+    const std::uint16_t* const fill_ptr =
+        aliased ? reinterpret_cast<const std::uint16_t*>(
+                      reinterpret_cast<std::uintptr_t>(vector.begin) +
+                      ((val_addr - saved_begin_addr) & ~std::uintptr_t{1u}))
+                : fill_value;
+
+    std::uint16_t* dst = vector.end;
+    const std::uint32_t size_after = u16_span_count(vector.begin, dst);
+    std::uint32_t fill_count = static_cast<std::uint32_t>(target_size - size_after);
+    while (fill_count != 0u) {
+        *dst = *fill_ptr;
+        ++dst;
+        --fill_count;
+    }
+
+    std::uint16_t* const end_before_commit = vector.end;
+    const std::uint32_t size_before_commit =
+        u16_span_count(vector.begin, end_before_commit);
+    const std::uint32_t advance_count =
+        static_cast<std::uint32_t>(target_size - size_before_commit);
+    vector.end = reinterpret_cast<std::uint16_t*>(
+        reinterpret_cast<std::uintptr_t>(end_before_commit) +
+        static_cast<std::uintptr_t>(advance_count) * sizeof(std::uint16_t));
+    return true;
+}
+
+// Original VA 0x426880, RVA 0x26880, Decomp/native/u32_allocate.S.
+std::uint32_t* u32_allocate(std::uint32_t count, const U32VectorHooks& hooks) {
+    if (count == 0u) {
+        return nullptr;
+    }
+    if (count > kU32VectorMaxSize) {
+        if (hooks.on_bad_alloc != nullptr) {
+            hooks.on_bad_alloc(hooks.user_data);
+        }
+        return nullptr;
+    }
+    const std::size_t byte_size = static_cast<std::size_t>(count) * 4u;
+    void* const raw = hooks.allocate != nullptr
+                          ? hooks.allocate(byte_size, hooks.user_data)
+                          : ::operator new(byte_size, std::nothrow);
+    if (raw == nullptr) {
+        if (hooks.on_bad_alloc != nullptr) {
+            hooks.on_bad_alloc(hooks.user_data);
+        }
+        return nullptr;
+    }
+    return static_cast<std::uint32_t*>(raw);
+}
+
+// Original VA 0x426800, RVA 0x26800, Decomp/native/u32_vector_reallocate.S.
+bool u32_vector_reallocate(U32Vector& vector,
+                           std::uint32_t new_capacity,
+                           const U32VectorHooks& hooks) {
+    std::uint32_t* replacement = nullptr;
+    if (new_capacity != 0u) {
+        if (new_capacity > kU32VectorMaxSize) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        const std::size_t byte_size = static_cast<std::size_t>(new_capacity) * 4u;
+        void* const raw = hooks.allocate != nullptr
+                              ? hooks.allocate(byte_size, hooks.user_data)
+                              : ::operator new(byte_size, std::nothrow);
+        if (raw == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        replacement = static_cast<std::uint32_t*>(raw);
+    }
+
+    const std::size_t copy_bytes = static_cast<std::size_t>(
+        (reinterpret_cast<std::uintptr_t>(vector.end) -
+         reinterpret_cast<std::uintptr_t>(vector.begin)) &
+        ~std::uintptr_t{3u});
+    (void)invoke_u32_memmove(replacement, vector.begin, copy_bytes, hooks);
+
+    // Reload begin and end after memmove, matching original VA 0x426846..0x426856.
+    std::uint32_t* const old_begin = vector.begin;
+    const std::uintptr_t preserved_bytes =
+        (reinterpret_cast<std::uintptr_t>(vector.end) -
+         reinterpret_cast<std::uintptr_t>(old_begin)) &
+        ~std::uintptr_t{3u};
+    if (old_begin != nullptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(old_begin, hooks.user_data);
+        } else {
+            ::operator delete(old_begin);
+        }
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(replacement);
+    vector.begin = replacement;
+    vector.capacity_end = reinterpret_cast<std::uint32_t*>(
+        base + static_cast<std::uintptr_t>(new_capacity) * 4u);
+    vector.end = reinterpret_cast<std::uint32_t*>(base + preserved_bytes);
+    return true;
+}
+
+// Original VA 0x43E630, RVA 0x3E630, Decomp/native/u32_vector_initialize_capacity.S.
+bool u32_vector_initialize_capacity(U32Vector& vector,
+                                    std::uint32_t count,
+                                    const U32VectorHooks& hooks) {
+    vector.begin = nullptr;
+    vector.end = nullptr;
+    vector.capacity_end = nullptr;
+    if (count == 0u) {
+        return false;
+    }
+    if (count > kU32VectorMaxSize) {
+        if (hooks.on_length_error != nullptr) {
+            hooks.on_length_error(kVectorTooLongErrorMessage, hooks.user_data);
+        }
+        return false;
+    }
+
+    const std::size_t byte_size = static_cast<std::size_t>(count) * 4u;
+    void* const raw = hooks.allocate != nullptr
+                          ? hooks.allocate(byte_size, hooks.user_data)
+                          : ::operator new(byte_size, std::nothrow);
+    if (raw == nullptr) {
+        if (hooks.on_bad_alloc != nullptr) {
+            hooks.on_bad_alloc(hooks.user_data);
+        }
+        return false;
+    }
+
+    auto* const ptr = static_cast<std::uint32_t*>(raw);
+    vector.begin = ptr;
+    vector.end = ptr;
+    vector.capacity_end = reinterpret_cast<std::uint32_t*>(
+        reinterpret_cast<std::uintptr_t>(ptr) + byte_size);
+    return true;
+}
+
+// Original VA 0x43E770, RVA 0x3E770, Decomp/native/u32_range_memmove_end.S.
+std::uint32_t* u32_range_memmove_end(const std::uint32_t* first,
+                                     const std::uint32_t* last,
+                                     std::uint32_t* destination,
+                                     const U32VectorHooks& hooks) {
+    const std::size_t byte_count = static_cast<std::size_t>(
+        (reinterpret_cast<std::uintptr_t>(last) -
+         reinterpret_cast<std::uintptr_t>(first)) &
+        ~std::uintptr_t{3u});
+    void* const moved_base = invoke_u32_memmove(destination, first, byte_count, hooks);
+    return reinterpret_cast<std::uint32_t*>(
+        reinterpret_cast<std::uintptr_t>(moved_base) + byte_count);
+}
+
+// Original VA 0x43E240, RVA 0x3E240, Decomp/native/u32_vector_copy_assign.S.
+U32Vector* u32_vector_copy_assign(U32Vector* destination,
+                                  const U32Vector* source,
+                                  const U32VectorHooks& hooks) {
+    if (destination == source) {
+        return destination;
+    }
+
+    const std::uint32_t* const src_begin = source->begin;
+    const std::uint32_t* const src_end = source->end;
+    if (src_begin == src_end) {
+        destination->end = destination->begin;
+        return destination;
+    }
+
+    const std::uint32_t src_count = u32_span_count(src_begin, src_end);
+    const std::uint32_t dst_count = u32_span_count(destination->begin, destination->end);
+    if (src_count <= dst_count) {
+        const std::size_t copy_bytes = static_cast<std::size_t>(
+            (reinterpret_cast<std::uintptr_t>(src_end) -
+             reinterpret_cast<std::uintptr_t>(src_begin)) &
+            ~std::uintptr_t{3u});
+        (void)invoke_u32_memmove(destination->begin, src_begin, copy_bytes, hooks);
+        const std::uint32_t refreshed_src_count =
+            u32_span_count(source->begin, source->end);
+        destination->end = reinterpret_cast<std::uint32_t*>(
+            reinterpret_cast<std::uintptr_t>(destination->begin) +
+            static_cast<std::uintptr_t>(refreshed_src_count) * 4u);
+        return destination;
+    }
+
+    const std::uint32_t dst_capacity =
+        u32_span_count(destination->begin, destination->capacity_end);
+    if (src_count <= dst_capacity) {
+        const auto* const mid = reinterpret_cast<const std::uint32_t*>(
+            reinterpret_cast<std::uintptr_t>(src_begin) +
+            static_cast<std::uintptr_t>(dst_count) * 4u);
+        const std::size_t head_bytes = static_cast<std::size_t>(
+            (reinterpret_cast<std::uintptr_t>(mid) -
+             reinterpret_cast<std::uintptr_t>(src_begin)) &
+            ~std::uintptr_t{3u});
+        (void)invoke_u32_memmove(destination->begin, src_begin, head_bytes, hooks);
+
+        const std::size_t tail_bytes = static_cast<std::size_t>(
+            (reinterpret_cast<std::uintptr_t>(source->end) -
+             reinterpret_cast<std::uintptr_t>(mid)) &
+            ~std::uintptr_t{3u});
+        void* const tail_base =
+            invoke_u32_memmove(destination->end, mid, tail_bytes, hooks);
+        destination->end = reinterpret_cast<std::uint32_t*>(
+            reinterpret_cast<std::uintptr_t>(tail_base) + tail_bytes);
+        return destination;
+    }
+
+    if (destination->begin != nullptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(destination->begin, hooks.user_data);
+        } else {
+            ::operator delete(destination->begin);
+        }
+    }
+
+    const std::uint32_t alloc_count = u32_span_count(source->begin, source->end);
+    const bool allocated =
+        hooks.initialize_capacity_override != nullptr
+            ? hooks.initialize_capacity_override(destination, alloc_count, hooks.user_data)
+            : u32_vector_initialize_capacity(*destination, alloc_count, hooks);
+    if (allocated) {
+        destination->end =
+            hooks.copy_elements_override != nullptr
+                ? hooks.copy_elements_override(
+                      source->begin, source->end, destination->begin, hooks.user_data)
+                : u32_range_memmove_end(
+                      source->begin, source->end, destination->begin, hooks);
+    }
+    return destination;
+}
+
+// Original VA 0x43E850, RVA 0x3E850, Decomp/native/u32_vector_cleanup_element.S.
+void u32_vector_cleanup_element(U32Vector* vector, const U32VectorHooks& hooks) {
+    if (vector->begin != nullptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(vector->begin, hooks.user_data);
+        } else {
+            ::operator delete(vector->begin);
+        }
+        vector->begin = nullptr;
+        vector->end = nullptr;
+        vector->capacity_end = nullptr;
+    }
+}
+
+// Original VA 0x43E800, RVA 0x3E800, Decomp/native/u32_vector_range_cleanup.S.
+void u32_vector_range_cleanup(U32Vector* first,
+                              U32Vector* last,
+                              const U32VectorHooks& hooks,
+                              std::uint32_t unused_arg2,
+                              std::uint32_t unused_arg3) {
+    (void)unused_arg2;
+    (void)unused_arg3;
+    for (U32Vector* cursor = first; cursor != last; ++cursor) {
+        if (cursor->begin != nullptr) {
+            if (hooks.deallocate != nullptr) {
+                hooks.deallocate(cursor->begin, hooks.user_data);
+            } else {
+                ::operator delete(cursor->begin);
+            }
+            cursor->begin = nullptr;
+            cursor->end = nullptr;
+            cursor->capacity_end = nullptr;
+        }
+    }
 }
 
 } // namespace rr::recovered::core

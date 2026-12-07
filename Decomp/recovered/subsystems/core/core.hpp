@@ -34,11 +34,22 @@
 //   - arena-initialize-once           (VA 0x452D30, RVA 0x52D30, arena_initialize_once.S)
 //   - pool32-chain-set-bitmap         (VA 0x453580, RVA 0x53580, pool32_chain_set_bitmap.S)
 //   - arena-build-initial-block       (VA 0x4B4380, RVA 0xB4380, arena_build_initial_block.S)
+//   - u16-vector-append-one           (VA 0x41C290, RVA 0x1C290, u16_vector_append_one.S)
+//   - u16-vector-resize               (VA 0x41C300, RVA 0x1C300, u16_vector_range_insert_41c300.S)
+//   - u16-vector-ensure-spare         (VA 0x41C470, RVA 0x1C470, u16_vector_ensure_spare.S)
+//   - u16-vector-reallocate           (VA 0x41C560, RVA 0x1C560, u16_vector_reallocate.S)
+//   - u32-vector-reallocate           (VA 0x426800, RVA 0x26800, u32_vector_reallocate.S)
+//   - u32-allocate                    (VA 0x426880, RVA 0x26880, u32_allocate.S)
+//   - u32-vector-copy-assign          (VA 0x43E240, RVA 0x3E240, u32_vector_copy_assign.S)
+//   - u32-vector-initialize-capacity  (VA 0x43E630, RVA 0x3E630, u32_vector_initialize_capacity.S)
+//   - u32-range-memmove-end           (VA 0x43E770, RVA 0x3E770, u32_range_memmove_end.S)
+//   - u32-vector-range-cleanup        (VA 0x43E800, RVA 0x3E800, u32_vector_range_cleanup.S)
+//   - u32-vector-cleanup-element      (VA 0x43E850, RVA 0x3E850, u32_vector_cleanup_element.S)
 //
 // Completes the byte-*, utf16-*, record16-*, four-*, record32-*, record36-*,
 // record40-*, record52-*, block64-*, record88-*, record513-*, record520-*,
 // u32-*, fast-*, fixed-*, allocator-*, three-*, record-*, random-*, and
-// object-* batch clusters, plus all Decomp/native/{arena,pool,pool32}_*.S
+// object-* batch clusters, plus all Decomp/native/{arena,pool,pool32,u16,u32}_*.S
 // routines.
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -58,7 +69,9 @@ inline constexpr std::size_t kBlock64Size = 64u;
 inline constexpr std::size_t kRecord88Stride = 88u;
 inline constexpr std::size_t kRecord513Stride = 513u;
 inline constexpr std::size_t kRecord520Stride = 520u;
+inline constexpr std::uint32_t kU16VectorMaxSize = 0x7fffffffu;
 inline constexpr std::uint32_t kU32VectorMaxSize = 0x3fffffffu;
+inline constexpr const char* kVectorTooLongErrorMessage = "vector<T> too long";
 inline constexpr const char* kFastVectorLengthErrorMessage = "vectorfast<T> too long";
 inline constexpr const char* kFixedStridePoolLengthErrorMessage = "vector<T> too long";
 inline constexpr std::uint32_t kGlobalArenaSize = 0x20000000u;
@@ -703,5 +716,184 @@ void pool_string_allocate(std::uint32_t* offset_slot,
 /// bits when non-terminal, and clears `*offset_slot = 0` (original VA 0x426BE0,
 /// RVA 0x26BE0, `Decomp/native/pool_slot_release.S`).
 void pool_slot_release(std::uint32_t* offset_slot, StringPoolArena& arena);
+
+/// Portable native-pointer 16-bit element vector header matching the 3-pointer
+/// begin/end/capacity_end layout of `VectorHeader32` (VAs 0x41C290, 0x41C300,
+/// 0x41C470, 0x41C560).
+struct U16Vector {
+    std::uint16_t* begin = nullptr;        // +0x00
+    std::uint16_t* end = nullptr;          // +0x04 (32-bit)
+    std::uint16_t* capacity_end = nullptr; // +0x08 (32-bit)
+};
+static_assert(sizeof(void*) != 4u || sizeof(U16Vector) == sizeof(VectorHeader32),
+              "U16Vector 32-bit size mismatch");
+
+/// Portable native-pointer 32-bit element vector header matching the 3-pointer
+/// begin/end/capacity_end layout of `VectorHeader32` (VAs 0x426800, 0x43E240,
+/// 0x43E630, 0x43E800, 0x43E850).
+struct U32Vector {
+    std::uint32_t* begin = nullptr;        // +0x00
+    std::uint32_t* end = nullptr;          // +0x04 (32-bit)
+    std::uint32_t* capacity_end = nullptr; // +0x08 (32-bit)
+};
+static_assert(sizeof(void*) != 4u || sizeof(U32Vector) == sizeof(VectorHeader32),
+              "U32Vector 32-bit size mismatch");
+
+/// Explicit allocation, copy, error, and internal-call hooks for `U16Vector`
+/// lifecycle routines (VAs 0x41C290..0x41C5DA). When hooks are null, standard
+/// `::operator new(..., std::nothrow)`, `::operator delete`, `std::memmove`,
+/// and direct sibling routines are used.
+struct U16VectorHooks {
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void* (*move_bytes)(void* dst,
+                        const void* src,
+                        std::size_t bytes,
+                        void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    bool (*reallocate_override)(U16Vector* vector,
+                                std::uint32_t new_capacity,
+                                void* user_data) = nullptr;
+    bool (*ensure_spare_override)(U16Vector* vector,
+                                  std::uint32_t count,
+                                  void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Explicit allocation, copy, error, and internal-call hooks for `u32_allocate`
+/// and `U32Vector` lifecycle routines (VAs 0x426800..0x4268B2,
+/// 0x43E240..0x43E880). When hooks are null, standard `::operator new(...,
+/// std::nothrow)`, `::operator delete`, `std::memmove`, and direct sibling
+/// routines are used.
+struct U32VectorHooks {
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void* (*move_bytes)(void* dst,
+                        const void* src,
+                        std::size_t bytes,
+                        void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    bool (*initialize_capacity_override)(U32Vector* vector,
+                                         std::uint32_t count,
+                                         void* user_data) = nullptr;
+    std::uint32_t* (*copy_elements_override)(const std::uint32_t* first,
+                                             const std::uint32_t* last,
+                                             std::uint32_t* destination,
+                                             void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Reallocates `vector` storage to `new_capacity` 16-bit elements: checks
+/// `new_capacity <= 0x7fffffff` and `operator new(new_capacity * 2)` when
+/// non-zero (invoking `on_bad_alloc` and returning false on overflow/OOM),
+/// transfers `(end - begin) & ~1` bytes via `memmove`, frees the previous
+/// non-null buffer, and publishes the updated `begin`, `end`, and
+/// `capacity_end` (original VA 0x41C560, RVA 0x1C560,
+/// `Decomp/native/u16_vector_reallocate.S`).
+bool u16_vector_reallocate(U16Vector& vector,
+                           std::uint32_t new_capacity,
+                           const U16VectorHooks& hooks = {});
+
+/// Ensures at least `count` spare 16-bit elements in `vector`: returns true
+/// immediately when `spare >= count`, enforces `0x7fffffff - size >= count`
+/// (reporting `"vector<T> too long"` via `on_length_error` and returning false
+/// on overflow), computes saturating 1.5x growth capacity (`max(grown,
+/// size + count)`), and delegates to `u16_vector_reallocate` (or
+/// `hooks.reallocate_override`) (original VA 0x41C470, RVA 0x1C470,
+/// `Decomp/native/u16_vector_ensure_spare.S`).
+bool u16_vector_ensure_spare(U16Vector& vector,
+                             std::uint32_t count,
+                             const U16VectorHooks& hooks = {});
+
+/// Appends one `uint16_t` referenced by `value` to `vector`, preserving an
+/// aliased element index inside `[begin, end)` across growth via
+/// `u16_vector_ensure_spare(vector, 1)` (or `hooks.ensure_spare_override`),
+/// skipping the element store when `vector.end == nullptr`, and advancing
+/// `vector.end` by one element (original VA 0x41C290, RVA 0x1C290,
+/// `Decomp/native/u16_vector_append_one.S`).
+bool u16_vector_append_one(U16Vector& vector,
+                           const std::uint16_t* value,
+                           const U16VectorHooks& hooks = {});
+
+/// Resizes `vector` to `target_size` 16-bit elements: shrinks `vector.end`
+/// when `size > target_size`, no-ops when `size == target_size`, and otherwise
+/// ensures `target_size - size` spare elements (rebasing `fill_value` if
+/// aliased inside `[begin, end)` before growth), fills the newly appended
+/// slots by reading `*fill_value` on each iteration, and advances `vector.end`
+/// (original VA 0x41C300, RVA 0x1C300,
+/// `Decomp/native/u16_vector_range_insert_41c300.S`).
+bool u16_vector_resize(U16Vector& vector,
+                       std::uint32_t target_size,
+                       const std::uint16_t* fill_value,
+                       const U16VectorHooks& hooks = {});
+
+/// Allocates raw storage for `count` 32-bit words: returns `nullptr` when
+/// `count == 0`, reports `on_bad_alloc` and returns `nullptr` when
+/// `count > 0x3fffffff` or `allocate(count * 4)` returns null, and returns the
+/// allocated `uint32_t*` otherwise (original VA 0x426880, RVA 0x26880,
+/// `Decomp/native/u32_allocate.S`).
+std::uint32_t* u32_allocate(std::uint32_t count,
+                            const U32VectorHooks& hooks = {});
+
+/// Reallocates `vector` storage to `new_capacity` 32-bit elements: checks
+/// `new_capacity <= 0x3fffffff` and `operator new(new_capacity * 4)` when
+/// non-zero (invoking `on_bad_alloc` and returning false on overflow/OOM),
+/// transfers `(end - begin) & ~3` bytes via `memmove`, frees the previous
+/// non-null buffer, and publishes `begin`, `end`, and `capacity_end` (original
+/// VA 0x426800, RVA 0x26800, `Decomp/native/u32_vector_reallocate.S`).
+bool u32_vector_reallocate(U32Vector& vector,
+                           std::uint32_t new_capacity,
+                           const U32VectorHooks& hooks = {});
+
+/// Zeroes `vector.begin`, `vector.end`, and `vector.capacity_end`, returns
+/// false when `count == 0`, enforces `count <= 0x3fffffff` (reporting
+/// `"vector<T> too long"` via `on_length_error` and returning false), allocates
+/// `count * 4` bytes (reporting `on_bad_alloc` and returning false on null),
+/// publishes `begin = end = ptr` and `capacity_end = ptr + count`, and returns
+/// true (original VA 0x43E630, RVA 0x3E630,
+/// `Decomp/native/u32_vector_initialize_capacity.S`).
+bool u32_vector_initialize_capacity(U32Vector& vector,
+                                    std::uint32_t count,
+                                    const U32VectorHooks& hooks = {});
+
+/// Moves the 32-bit element range `[first, last)` (`(last - first) & ~3`
+/// bytes) into `destination` via `memmove` (or `hooks.move_bytes`) and returns
+/// `memmove_result + byte_count` (original VA 0x43E770, RVA 0x3E770,
+/// `Decomp/native/u32_range_memmove_end.S`).
+std::uint32_t* u32_range_memmove_end(const std::uint32_t* first,
+                                     const std::uint32_t* last,
+                                     std::uint32_t* destination,
+                                     const U32VectorHooks& hooks = {});
+
+/// Copy-assigns `source` into `destination` preserving all five original
+/// branches: self-assignment no-op, empty-source logical clear retaining
+/// allocation, single `memmove` when `src_size <= dst_size`, split two-piece
+/// `memmove` when `dst_size < src_size <= dst_capacity`, and old-buffer delete
+/// followed by `u32_vector_initialize_capacity` + `u32_range_memmove_end` when
+/// `src_size > dst_capacity`, returning `destination` (original VA 0x43E240,
+/// RVA 0x3E240, `Decomp/native/u32_vector_copy_assign.S`).
+U32Vector* u32_vector_copy_assign(U32Vector* destination,
+                                  const U32Vector* source,
+                                  const U32VectorHooks& hooks = {});
+
+/// Releases `vector->begin` via `deallocate` (or `::operator delete`) and
+/// zeroes `begin`, `end`, and `capacity_end` when `vector->begin != nullptr`;
+/// leaves all three fields untouched when `vector->begin == nullptr` (original
+/// VA 0x43E850, RVA 0x3E850, `Decomp/native/u32_vector_cleanup_element.S`).
+void u32_vector_cleanup_element(U32Vector* vector,
+                                const U32VectorHooks& hooks = {});
+
+/// Iterates over `[first, last)` of `U32Vector` elements, releasing each
+/// non-null `begin` pointer and zeroing that element's three header pointers
+/// while leaving null-`begin` elements untouched (`unused_arg2` and
+/// `unused_arg3` model the two unread caller-supplied stack words) (original
+/// VA 0x43E800, RVA 0x3E800, `Decomp/native/u32_vector_range_cleanup.S`).
+void u32_vector_range_cleanup(U32Vector* first,
+                              U32Vector* last,
+                              const U32VectorHooks& hooks = {},
+                              std::uint32_t unused_arg2 = 0u,
+                              std::uint32_t unused_arg3 = 0u);
 
 } // namespace rr::recovered::core
