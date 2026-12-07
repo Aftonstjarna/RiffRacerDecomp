@@ -4417,6 +4417,882 @@ void test_application_worker_lifecycle() {
     }
 }
 
+void test_worker_frame_step() {
+    // 1. Active/disabled flag (+0xd1 != 0) returns 1 immediately without side effects.
+    {
+        WorkerQueueContext ctx{};
+        ctx.active = 1u;
+        ctx.flags_0c = 0x08u;
+        std::uint8_t global_flag = 0x7fu;
+        int qpc_calls = 0;
+        WorkerFrameStepHooks hooks{};
+        hooks.query_performance_counter = [](std::int64_t* out, void* ud) {
+            ++(*static_cast<int*>(ud));
+            *out = 100;
+        };
+        hooks.global_flag = &global_flag;
+        hooks.user_data = &qpc_calls;
+        assert(worker_frame_step(ctx, hooks) == 1u);
+        assert(qpc_calls == 0);
+        assert(global_flag == 0x7fu);
+        assert(ctx.frame_state_90 == 0u);
+    }
+
+    // 2. Active path with linked collect_slot (returns 0 -> clamped to 1) & linked flush_slot.
+    {
+        WorkerQueueContext ctx{};
+        ctx.active = 0u;
+        ctx.flags_0c = 0x08u; // bit 3 set -> global_flag = 1
+        ctx.last_counter_ms_98 = 950u;
+        ctx.current_slot = &ctx.slots[0];
+        ctx.slot_index = 0u;
+
+        WorkerThreadState state{};
+        state.shutting_down = 1u; // skip waits inside collect_slot
+        state.results[0] = 0u;    // triggers 0 -> 1 substitution
+
+        WorkerClock clock{};
+        std::uint8_t global_flag = 0u;
+
+        struct StepEnv {
+            std::int64_t ticks[3] = {1000000, 1020000, 1070000}; // freq=1000 -> 1000, 1020, 1070
+            int tick_idx = 0;
+            int update_calls = 0;
+            std::uint32_t update_arg = 99u;
+        } env{};
+
+        WorkerFrameStepHooks hooks{};
+        hooks.frequency = 1000.0;
+        hooks.query_performance_counter = [](std::int64_t* out, void* ud) {
+            auto* e = static_cast<StepEnv*>(ud);
+            *out = e->ticks[e->tick_idx++];
+        };
+        hooks.update_worker = [](WorkerQueueContext*, std::uint32_t arg, void* ud) {
+            auto* e = static_cast<StepEnv*>(ud);
+            ++e->update_calls;
+            e->update_arg = arg;
+        };
+        hooks.global_flag = &global_flag;
+        hooks.thread_state = &state;
+        hooks.clock = &clock;
+        hooks.user_data = &env;
+
+        const std::uint32_t res = worker_frame_step(ctx, hooks);
+        assert(res == 1u);
+        assert(ctx.frame_result_24 == 1u);
+        assert(env.tick_idx == 3);
+        assert(env.update_calls == 1);
+        assert(env.update_arg == 0u);
+        // delta_ms = 1070 - 950 - 1020 + 1000 = 100 -> 100.0f / 1000.0f = 0.1f
+        assert(ctx.last_counter_ms_98 == 1070u);
+        assert(std::fabs(ctx.frame_delta_seconds_9c - 0.1f) < 1e-6f);
+        assert(ctx.frame_state_90 == kWorkerFrameStepDoneState);
+        assert(global_flag == 1u);
+        assert(ctx.flush_count == 1u);
+    }
+
+    // 3. Nonzero collect return preserved, bit 3 clear -> global_flag = 0.
+    {
+        WorkerQueueContext ctx{};
+        ctx.flags_0c = 0x17u; // bit 3 is 0
+        ctx.last_counter_ms_98 = 500u;
+        std::uint8_t global_flag = 1u;
+
+        struct StepEnv2 {
+            std::int64_t ticks[3] = {500, 500, 750};
+            int idx = 0;
+            int flush_calls = 0;
+        } env{};
+
+        WorkerFrameStepHooks hooks{};
+        hooks.frequency = 1.0;
+        hooks.query_performance_counter = [](std::int64_t* out, void* ud) {
+            auto* e = static_cast<StepEnv2*>(ud);
+            *out = e->ticks[e->idx++];
+        };
+        hooks.collect_override = [](WorkerQueueContext*, void*) -> std::uint32_t { return 7u; };
+        hooks.flush_override = [](WorkerQueueContext*, std::uint8_t flag, void* ud) {
+            assert(flag == 0u);
+            ++static_cast<StepEnv2*>(ud)->flush_calls;
+        };
+        hooks.global_flag = &global_flag;
+        hooks.user_data = &env;
+
+        assert(worker_frame_step(ctx, hooks) == 7u);
+        assert(ctx.frame_result_24 == 7u);
+        assert(std::fabs(ctx.frame_delta_seconds_9c - 0.25f) < 1e-6f);
+        assert(global_flag == 0u);
+        assert(env.flush_calls == 1);
+    }
+}
+
+void test_process_worker_queue() {
+    // 1. Index 0 short-circuit via check_skip_index0 before bucket allocation.
+    {
+        WorkerQueueContext ctx{};
+        WorkerQueueBucket* buckets = nullptr;
+        std::uint8_t gflag = 1u;
+        int alloc_calls = 0;
+
+        WorkerQueueProcessHooks hooks{};
+        hooks.context = &ctx;
+        hooks.buckets_slot = &buckets;
+        hooks.global_flag = &gflag;
+        hooks.check_skip_index0 = [](WorkerQueueContext*, void*) -> std::uint8_t { return 1u; };
+        hooks.allocate_buckets = [](void* ud) -> WorkerQueueBucket* {
+            ++(*static_cast<int*>(ud));
+            return new WorkerQueueBucket[3]{};
+        };
+        hooks.user_data = &alloc_calls;
+
+        process_worker_queue(0u, hooks);
+        assert(alloc_calls == 0);
+        assert(buckets == nullptr);
+    }
+
+    // 2. Lazy allocation, disabled clear path (global_flag == 0), then enabled linked dispatch.
+    {
+        WorkerQueueContext ctx{};
+        char ring_buf[256]{};
+        ctx.text_buffers[0].data = ring_buf;
+        ctx.text_buffers[0].used = 0u;
+        ctx.record_index = 0u;
+
+        std::vector<WorkerQueueRecord> dispatched_vec;
+        WorkerDispatchHooks dhooks{};
+        dhooks.append_queue_record = [](WorkerQueueRecordVector*,
+                                        const WorkerQueueRecord* rec,
+                                        void* ud) {
+            static_cast<std::vector<WorkerQueueRecord>*>(ud)->push_back(*rec);
+        };
+        dhooks.user_data = &dispatched_vec;
+
+        WorkerQueueBucket* buckets = nullptr;
+        std::uint8_t gflag = 0u;
+        int freed_heap_count = 0;
+
+        WorkerQueueProcessHooks hooks{};
+        hooks.context = &ctx;
+        hooks.buckets_slot = &buckets;
+        hooks.global_flag = &gflag;
+        hooks.deallocate_text = [](void* p, void* ud) {
+            ++(*static_cast<int*>(ud));
+            ::operator delete(p);
+        };
+        hooks.dispatch_hooks = dhooks;
+        hooks.user_data = &freed_heap_count;
+
+        // First call lazily allocates 3 buckets on index 1.
+        process_worker_queue(1u, hooks);
+        assert(buckets != nullptr);
+
+        // Populate bucket 1 with 1 inline entry + 1 heap entry, run disabled -> clears without dispatch.
+        WorkerQueuedRecord40 storage[2]{};
+        std::memcpy(storage[0].text.buffer, "inline", 7u);
+        storage[0].text.length = 6u;
+        storage[0].text.capacity = 15u;
+        storage[0].first_20 = 11u;
+        storage[0].second_1c = 22u;
+
+        char* heap_str1 = static_cast<char*>(::operator new(32u));
+        std::memcpy(heap_str1, "heap_disabled_entry", 20u);
+        std::memcpy(storage[1].text.buffer, &heap_str1, sizeof(heap_str1));
+        storage[1].text.length = 19u;
+        storage[1].text.capacity = 31u;
+        storage[1].first_20 = 33u;
+        storage[1].second_1c = 44u;
+
+        buckets[1].counter_04 = 9u;
+        buckets[1].counter_08 = 10u;
+        buckets[1].begin = storage;
+        buckets[1].end = storage + 2;
+        buckets[1].capacity_end = storage + 2;
+
+        gflag = 0u;
+        process_worker_queue(1u, hooks);
+        assert(buckets[1].enabled == 0u);
+        assert(buckets[1].counter_04 == 0u);
+        assert(buckets[1].counter_08 == 0u);
+        assert(buckets[1].end == buckets[1].begin);
+        assert(freed_heap_count == 1);
+        assert(storage[1].text.capacity == 15u);
+        assert(storage[1].text.length == 0u);
+        assert(dispatched_vec.empty());
+
+        // Now populate bucket 2 with inline + heap entries and run enabled -> linked dispatch_queue_record.
+        WorkerQueuedRecord40 storage2[2]{};
+        std::memcpy(storage2[0].text.buffer, "short", 6u);
+        storage2[0].text.length = 5u;
+        storage2[0].text.capacity = 15u;
+        storage2[0].first_20 = 101u;
+        storage2[0].second_1c = 202u;
+
+        char* heap_str2 = static_cast<char*>(::operator new(32u));
+        std::memcpy(heap_str2, "long_heap_queued_text", 22u);
+        std::memcpy(storage2[1].text.buffer, &heap_str2, sizeof(heap_str2));
+        storage2[1].text.length = 21u;
+        storage2[1].text.capacity = 31u;
+        storage2[1].first_20 = 303u;
+        storage2[1].second_1c = 404u;
+
+        buckets[2].counter_04 = 5u;
+        buckets[2].counter_08 = 6u;
+        buckets[2].begin = storage2;
+        buckets[2].end = storage2 + 2;
+        buckets[2].capacity_end = storage2 + 2;
+
+        gflag = 1u;
+        process_worker_queue(2u, hooks);
+        assert(buckets[2].enabled == 1u);
+        assert(buckets[2].counter_04 == 0u);
+        assert(buckets[2].counter_08 == 0u);
+        assert(buckets[2].end == buckets[2].begin);
+        assert(freed_heap_count == 2);
+        assert(storage2[1].text.capacity == 15u);
+        assert(dispatched_vec.size() == 2u);
+        assert(dispatched_vec[0].first == 101u);
+        assert(dispatched_vec[0].second == 202u);
+        assert(std::strcmp(dispatched_vec[0].text, "short") == 0);
+        assert(dispatched_vec[1].first == 303u);
+        assert(dispatched_vec[1].second == 404u);
+        assert(std::strcmp(dispatched_vec[1].text, "long_heap_queued_text") == 0);
+
+        delete[] buckets;
+    }
+}
+
+void test_create_secondary_worker_thread() {
+    struct SecEnv {
+        std::uint32_t seen_spin = 0u;
+        int event_calls = 0;
+        std::uint32_t seen_entry = 0u;
+        std::uint32_t inject_priority = 0u;
+        std::uint32_t return_handle = 0x5555u;
+        int prio_calls = 0;
+        int seen_win32_prio = 99;
+    };
+
+    auto run_case = [](std::uint32_t prio, std::uint32_t handle, int expected_calls,
+                       int expected_win32_prio) {
+        SecondaryWorkerThread worker{};
+        worker.field_38 = 123u;
+        worker.flag_104c = 9u;
+        SecEnv env{};
+        env.inject_priority = prio;
+        env.return_handle = handle;
+
+        SecondaryWorkerThreadHooks hooks{};
+        hooks.initialize_critical_section_and_spin_count = [](void*, std::uint32_t spin,
+                                                              void* ud) -> int {
+            static_cast<SecEnv*>(ud)->seen_spin = spin;
+            return 1;
+        };
+        hooks.create_event = [](void*, int manual, int initial, const char* name,
+                                void* ud) -> std::uint32_t {
+            assert(manual == 0);
+            assert(initial == 0);
+            assert(name == nullptr);
+            auto* e = static_cast<SecEnv*>(ud);
+            return 0x100u + static_cast<std::uint32_t>(++e->event_calls);
+        };
+        hooks.begin_thread = [](void*, std::uint32_t stack, std::uint32_t entry,
+                                SecondaryWorkerThread* w, std::uint32_t flags,
+                                std::uint32_t* out_tid, void* ud) -> std::uint32_t {
+            assert(stack == 0u);
+            assert(flags == 0u);
+            auto* e = static_cast<SecEnv*>(ud);
+            e->seen_entry = entry;
+            w->priority = e->inject_priority;
+            *out_tid = 0x999u;
+            return e->return_handle;
+        };
+        hooks.set_thread_priority = [](std::uint32_t h, int p, void* ud) -> int {
+            auto* e = static_cast<SecEnv*>(ud);
+            assert(h == e->return_handle);
+            ++e->prio_calls;
+            e->seen_win32_prio = p;
+            return 1;
+        };
+        hooks.user_data = &env;
+
+        SecondaryWorkerThread* ret = create_secondary_worker_thread(worker, hooks);
+        assert(ret == &worker);
+        assert(worker.vtable_address == kSecondaryWorkerThreadVtable);
+        assert(env.seen_spin == kSecondaryWorkerSpinCount);
+        assert(env.event_calls == 2);
+        assert(worker.event_28 == 0x101u);
+        assert(worker.event_2c == 0x102u);
+        assert(worker.field_30 == 0xffffffffu);
+        assert(worker.field_34 == 0xffffffffu);
+        assert(worker.field_38 == 0u);
+        assert(worker.flag_104c == 0u);
+        assert(worker.flag_104d == 0u);
+        assert(env.seen_entry == 0x0048dc50u);
+        assert(worker.thread_id == 0x999u);
+        assert(worker.thread_handle == handle);
+        assert(env.prio_calls == expected_calls);
+        if (expected_calls > 0) {
+            assert(env.seen_win32_prio == expected_win32_prio);
+        }
+    };
+
+    run_case(0u, 0x5555u, 1, -1);
+    run_case(1u, 0x5555u, 1, 0);
+    run_case(2u, 0x5555u, 1, 1);
+    run_case(77u, 0x5555u, 1, 0);
+    run_case(0u, kInvalidThreadHandle, 0, 0);
+}
+
+void test_show_worker_wide_service_error() {
+    struct WideEnv {
+        void* service_token = reinterpret_cast<void*>(0x1234u);
+        const char16_t* raw_title = nullptr;
+        std::uint32_t seen_service_flag = 0u;
+        std::u16string seen_text;
+        std::u16string seen_caption;
+        std::uint32_t seen_mb_flags = 0u;
+        int dealloc_calls = 0;
+    };
+
+    // 1. Short inline message + short inline caption (< 8 chars -> no heap delete).
+    {
+        WorkerWideText msg{};
+        const char16_t kMsg[] = u"Fail";
+        std::memcpy(msg.inline_buf, kMsg, sizeof(kMsg));
+        msg.length = 4u;
+        msg.capacity = 7u;
+
+        WideEnv env{};
+        env.raw_title = u"Err";
+        WorkerWideServiceErrorHooks hooks{};
+        hooks.get_service = [](void* ud) { return static_cast<WideEnv*>(ud)->service_token; };
+        hooks.get_service_title = [](void* svc, std::uint32_t flag, void* ud) {
+            auto* e = static_cast<WideEnv*>(ud);
+            assert(svc == e->service_token);
+            e->seen_service_flag = flag;
+            return e->raw_title;
+        };
+        hooks.message_box_w = [](void* hwnd, const char16_t* text, const char16_t* cap,
+                                 std::uint32_t flags, void* ud) -> int {
+            assert(hwnd == nullptr);
+            auto* e = static_cast<WideEnv*>(ud);
+            e->seen_text = text;
+            e->seen_caption = cap;
+            e->seen_mb_flags = flags;
+            return 1;
+        };
+        hooks.deallocate_wide = [](void* ptr, void* ud) {
+            ++static_cast<WideEnv*>(ud)->dealloc_calls;
+            delete[] static_cast<char16_t*>(ptr);
+        };
+        hooks.user_data = &env;
+
+        show_worker_wide_service_error(msg, hooks);
+        assert(env.seen_service_flag == 1u);
+        assert(env.seen_text == u"Fail");
+        assert(env.seen_caption == u"Err");
+        assert(env.seen_mb_flags == kMessageBoxIconError);
+        assert(env.dealloc_calls == 0);
+    }
+
+    // 2. Heap message + long heap caption (>= 8 chars -> frees caption buffer).
+    {
+        char16_t heap_msg[] = u"LongHeapMessageText";
+        WorkerWideText msg{};
+        msg.heap_buf = heap_msg;
+        msg.length = 19u;
+        msg.capacity = 19u;
+
+        WideEnv env{};
+        env.raw_title = u"RiffRacerServiceError";
+        WorkerWideServiceErrorHooks hooks{};
+        hooks.get_service = [](void* ud) { return static_cast<WideEnv*>(ud)->service_token; };
+        hooks.get_service_title = [](void*, std::uint32_t, void* ud) {
+            return static_cast<WideEnv*>(ud)->raw_title;
+        };
+        hooks.message_box_w = [](void*, const char16_t* text, const char16_t* cap,
+                                 std::uint32_t flags, void* ud) -> int {
+            auto* e = static_cast<WideEnv*>(ud);
+            e->seen_text = text;
+            e->seen_caption = cap;
+            e->seen_mb_flags = flags;
+            return 1;
+        };
+        hooks.deallocate_wide = [](void* ptr, void* ud) {
+            ++static_cast<WideEnv*>(ud)->dealloc_calls;
+            delete[] static_cast<char16_t*>(ptr);
+        };
+        hooks.user_data = &env;
+
+        show_worker_wide_service_error(msg, hooks);
+        assert(env.seen_text == u"LongHeapMessageText");
+        assert(env.seen_caption == u"RiffRacerServiceError");
+        assert(env.seen_mb_flags == kMessageBoxIconError);
+        assert(env.dealloc_calls == 1);
+    }
+}
+
+void test_append_opaque_record12() {
+    OpaqueRecord12Vector vec{};
+    const OpaqueRecord12 r0{{0x11111111u, 0x22222222u, 0x33333333u}};
+    const OpaqueRecord12 r1{{0x44444444u, 0x55555555u, 0x66666666u}};
+
+    // 1. External append onto empty vector -> grows to capacity 1.
+    assert(append_opaque_record12(vec, &r0));
+    assert(vec.begin != nullptr);
+    assert(vec.end - vec.begin == 12);
+    assert(vec.capacity_end - vec.begin == 12);
+
+    // 2. Aliased append (value points to element 0 inside vector) while full -> reallocates safely!
+    const OpaqueRecord12* alias0 = reinterpret_cast<const OpaqueRecord12*>(vec.begin);
+    std::uint8_t* old_begin = vec.begin;
+    assert(append_opaque_record12(vec, alias0));
+    assert(vec.begin != old_begin);
+    assert(vec.end - vec.begin == 24);
+    const auto* elems = reinterpret_cast<const OpaqueRecord12*>(vec.begin);
+    assert(elems[0].words[0] == 0x11111111u && elems[0].words[2] == 0x33333333u);
+    assert(elems[1].words[0] == 0x11111111u && elems[1].words[2] == 0x33333333u);
+
+    // 3. External append with another reallocation and verify failure propagation.
+    assert(append_opaque_record12(vec, &r1));
+    assert(vec.end - vec.begin == 36);
+    elems = reinterpret_cast<const OpaqueRecord12*>(vec.begin);
+    assert(elems[2].words[0] == 0x44444444u && elems[2].words[1] == 0x55555555u &&
+           elems[2].words[2] == 0x66666666u);
+
+    // Force failure on next growth when full.
+    vec.capacity_end = vec.end;
+    int bad_alloc_calls = 0;
+    OpaqueRecord12VectorHooks fail_hooks{};
+    fail_hooks.allocate = [](std::uint32_t, void*) -> void* { return nullptr; };
+    fail_hooks.on_bad_alloc = [](void* ud) { ++(*static_cast<int*>(ud)); };
+    fail_hooks.user_data = &bad_alloc_calls;
+    assert(!append_opaque_record12(vec, &r0, fail_hooks));
+    assert(bad_alloc_calls == 1);
+
+    ::operator delete(vec.begin);
+}
+
+void test_record68_reallocate_and_request_buffers_ensure() {
+    // 1. reallocate_request_record68_vector: overflow, alloc failure, normal copy, capacity 0.
+    {
+        RequestRecord68Vector vec{};
+        int bad_allocs = 0;
+        RequestRecord68VectorHooks hooks{};
+        hooks.on_bad_alloc = [](void* ud) { ++(*static_cast<int*>(ud)); };
+        hooks.user_data = &bad_allocs;
+
+        assert(!reallocate_request_record68_vector(vec, kRequestRecord68MaxCapacity + 1u, hooks));
+        assert(bad_allocs == 1);
+
+        assert(reallocate_request_record68_vector(vec, 2u, hooks));
+        assert(vec.begin != nullptr);
+        assert(vec.capacity_end - vec.begin == 2 * 68);
+        assert(vec.end == vec.begin);
+
+        // Populate 2 records and grow to 4.
+        for (std::size_t i = 0u; i < 68u; ++i) {
+            vec.begin[i] = static_cast<std::uint8_t>(i + 1u);
+            vec.begin[68u + i] = static_cast<std::uint8_t>(0xf0u - i);
+        }
+        vec.end = vec.begin + 2 * 68;
+
+        assert(reallocate_request_record68_vector(vec, 4u, hooks));
+        assert(vec.end - vec.begin == 2 * 68);
+        assert(vec.capacity_end - vec.begin == 4 * 68);
+        for (std::size_t i = 0u; i < 68u; ++i) {
+            assert(vec.begin[i] == static_cast<std::uint8_t>(i + 1u));
+            assert(vec.begin[68u + i] == static_cast<std::uint8_t>(0xf0u - i));
+        }
+
+        // Capacity 0 frees and clears.
+        vec.end = vec.begin;
+        assert(reallocate_request_record68_vector(vec, 0u, hooks));
+        assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+    }
+
+    // 2. ensure_request_buffers_capacity: exact order & skip when already sufficient.
+    {
+        RequestBufferSet buffers{};
+        assert(ensure_request_buffers_capacity(buffers));
+        assert(static_cast<std::size_t>(buffers.records68_0c.capacity_end -
+                                        buffers.records68_0c.begin) ==
+               kRequestBufferMinRecord68 * sizeof(RequestRecord68));
+        assert(static_cast<std::size_t>(buffers.secondary_u32_18.capacity_end -
+                                        buffers.secondary_u32_18.begin) ==
+               kRequestBufferMinSecondaryU32);
+        assert(static_cast<std::size_t>(buffers.primary_u32_00.capacity_end -
+                                        buffers.primary_u32_00.begin) ==
+               kRequestBufferMinPrimaryU32);
+
+        // Second call must skip all reallocations.
+        int realloc_calls = 0;
+        RequestBufferEnsureHooks check_hooks{};
+        check_hooks.reallocate_record68_override = [](RequestRecord68Vector*, std::uint32_t,
+                                                      void* ud) -> bool {
+            ++(*static_cast<int*>(ud));
+            return true;
+        };
+        check_hooks.reallocate_u32 = [](RequestU32Vector*, std::uint32_t, void* ud) -> bool {
+            ++(*static_cast<int*>(ud));
+            return true;
+        };
+        check_hooks.user_data = &realloc_calls;
+        assert(ensure_request_buffers_capacity(buffers, check_hooks));
+        assert(realloc_calls == 0);
+
+        ::operator delete(buffers.records68_0c.begin);
+        ::operator delete(buffers.secondary_u32_18.begin);
+        ::operator delete(buffers.primary_u32_00.begin);
+    }
+}
+
+void test_prepare_and_resize_request_resources() {
+    // 1. count <= 0 returns true without side effects; count > max triggers length_error.
+    {
+        RequestResourcePool pool{};
+        pool.dirty_flag_44 = 1u;
+        assert(prepare_request_resources(pool, 0));
+        assert(prepare_request_resources(pool, -5));
+        assert(pool.dirty_flag_44 == 1u);
+        assert(pool.entries_0c.begin == nullptr);
+
+        int len_errors = 0;
+        RequestResourcePrepareHooks lhooks{};
+        lhooks.on_length_error = [](const char* msg, void* ud) {
+            assert(std::strcmp(msg, "vector<T> too long") == 0);
+            ++(*static_cast<int*>(ud));
+        };
+        lhooks.user_data = &len_errors;
+        assert(!prepare_request_resources(
+            pool, static_cast<std::int32_t>(kRequestTextureEntryMaxCapacity + 1u), lhooks));
+        assert(len_errors == 1);
+    }
+
+    // 2. Normal prepare (with 1 failing texture skipped) + resize (normal, fallback, retry).
+    {
+        RequestResourcePool pool{};
+        pool.texture_scale_40 = 0.5f;
+        pool.dirty_flag_44 = 1u;
+
+        struct TexEnv {
+            int create_attempt = 0;
+            std::vector<std::uint32_t> created_sizes;
+            std::vector<void*> released;
+            int fail_next_create = 0;
+        } env{};
+
+        RequestResourcePrepareHooks phooks{};
+        phooks.device = reinterpret_cast<void*>(0xd3d9u);
+        phooks.base_texture_size_a06800 = 512.0f;
+        phooks.create_texture = [](void* dev, std::uint32_t w, std::uint32_t h,
+                                   std::uint32_t levels, std::uint32_t usage, std::uint32_t fmt,
+                                   std::uint32_t mem_pool, void** out_tex, void* shared,
+                                   void* ud) -> std::int32_t {
+            assert(dev == reinterpret_cast<void*>(0xd3d9u));
+            assert(w == h);
+            assert(levels == 1u);
+            assert(usage == kRequestTextureUsageRenderTarget);
+            assert(fmt == kRequestTextureFormatA8R8G8B8);
+            assert(mem_pool == kRequestTexturePoolDefault);
+            assert(shared == nullptr);
+            auto* e = static_cast<TexEnv*>(ud);
+            ++e->create_attempt;
+            e->created_sizes.push_back(w);
+            if (e->create_attempt == 2) {
+                return -1; // skip slot 2 in prepare
+            }
+            *out_tex = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x1000u + e->create_attempt));
+            return 0;
+        };
+        phooks.user_data = &env;
+
+        assert(prepare_request_resources(pool, 3, phooks));
+        assert(pool.dirty_flag_44 == 0u);
+        assert(pool.entries_0c.end - pool.entries_0c.begin == 2); // 2 succeeded, 1 failed
+        assert(pool.entries_0c.begin[0].texture == reinterpret_cast<void*>(0x1001u));
+        assert(pool.entries_0c.begin[0].field_10 == 0xffffffffu);
+        assert(pool.entries_0c.begin[1].texture == reinterpret_cast<void*>(0x1003u));
+        assert(env.created_sizes.size() == 3u && env.created_sizes[0] == 256u);
+
+        // Resize normal success (0.5 -> 1.0 -> size 512).
+        env.created_sizes.clear();
+        env.released.clear();
+        RequestResourceResizeHooks rhooks{};
+        rhooks.device = reinterpret_cast<void*>(0xd3d9u);
+        rhooks.base_texture_size_a06800 = 512.0f;
+        rhooks.release_texture = [](void* tex, void* ud) {
+            static_cast<TexEnv*>(ud)->released.push_back(tex);
+        };
+        rhooks.create_texture = [](void*, std::uint32_t w, std::uint32_t h, std::uint32_t,
+                                   std::uint32_t, std::uint32_t, std::uint32_t, void** out_tex,
+                                   void*, void* ud) -> std::int32_t {
+            assert(w == h);
+            auto* e = static_cast<TexEnv*>(ud);
+            e->created_sizes.push_back(w);
+            if (e->fail_next_create > 0) {
+                --e->fail_next_create;
+                return -1;
+            }
+            ++e->create_attempt;
+            *out_tex = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x2000u + e->create_attempt));
+            return 0;
+        };
+        rhooks.user_data = &env;
+
+        assert(resize_request_resources(pool, 1.0f, 1u, rhooks) == 1u);
+        assert(pool.texture_scale_40 == 1.0f);
+        assert(env.released.size() == 2u);
+        assert(env.created_sizes.size() == 2u && env.created_sizes[0] == 512u);
+
+        // Resize failure with allow_fallback == 1 -> falls back to 1.0f and returns 0.
+        env.created_sizes.clear();
+        env.fail_next_create = 1;
+        assert(resize_request_resources(pool, 2.0f, 1u, rhooks) == 0u);
+        assert(pool.texture_scale_40 == 1.0f);
+        assert(env.created_sizes.size() == 3u); // 1 failed at 1024 + 2 fallback at 512
+        assert(env.created_sizes[0] == 1024u);
+        assert(env.created_sizes[1] == 512u && env.created_sizes[2] == 512u);
+
+        // Resize transient failure with allow_fallback == 0 -> retries same slot until success.
+        env.created_sizes.clear();
+        env.fail_next_create = 2;
+        assert(resize_request_resources(pool, 0.25f, 0u, rhooks) == 1u);
+        assert(pool.texture_scale_40 == 0.25f);
+        assert(env.created_sizes.size() == 4u); // 2 retries + 2 successes at 128
+        for (std::uint32_t sz : env.created_sizes) {
+            assert(sz == 128u);
+        }
+
+        delete[] pool.entries_0c.begin;
+        ::operator delete(pool.records40_18.begin);
+        ::operator delete(pool.words_24.begin);
+        ::operator delete(pool.records40_30.begin);
+    }
+}
+
+void test_cleanup_and_dispatch_worker_request() {
+    // 1. cleanup_request_aux_targets exact order (+0x440, +0x43c, +0x448, +0x444).
+    {
+        RequestDispatchState st{};
+        st.aux_a_texture_43c = reinterpret_cast<void*>(0x43cu);
+        st.aux_a_surface_440 = reinterpret_cast<void*>(0x440u);
+        st.aux_b_texture_444 = reinterpret_cast<void*>(0x444u);
+        st.aux_b_surface_448 = reinterpret_cast<void*>(0x448u);
+
+        std::vector<void*> order;
+        RequestCleanupHooks chooks{};
+        chooks.release_com = [](void* r, void* ud) {
+            static_cast<std::vector<void*>*>(ud)->push_back(r);
+        };
+        chooks.user_data = &order;
+
+        assert(cleanup_request_aux_targets(st, chooks) == 1u);
+        assert(order.size() == 4u);
+        assert(order[0] == reinterpret_cast<void*>(0x440u));
+        assert(order[1] == reinterpret_cast<void*>(0x43cu));
+        assert(order[2] == reinterpret_cast<void*>(0x448u));
+        assert(order[3] == reinterpret_cast<void*>(0x444u));
+        assert(st.aux_a_surface_440 == nullptr && st.aux_a_texture_43c == nullptr);
+        assert(st.aux_b_surface_448 == nullptr && st.aux_b_texture_444 == nullptr);
+    }
+
+    // 2. dispatch_worker_request: invalid opcode, cases 0..7.
+    {
+        RequestDispatchState st{};
+        st.width_1b8 = 1280u;
+        st.height_1bc = 720u;
+        st.max_anisotropy_ec = 8u;
+
+        WorkerRequestPayload bad{};
+        bad.opcode = 8u;
+        assert(dispatch_worker_request(st, bad) == 0u);
+
+        // Case 0: aux_b forces aux_a = 1; aux_a failure with effect_enabled=0 returns 0,
+        // and with effect_enabled=1 calls effect target and returns 1!
+        struct DispEnv {
+            int init_5367c0 = 0;
+            int init_52f560 = 0;
+            int init_540a00 = 0;
+            int aux_a_calls = 0;
+            int aux_b_calls = 0;
+            int effect_calls = 0;
+            std::uint8_t aux_a_ret = 0u;
+            std::vector<std::uint32_t> sampler_stages;
+            float seen_case5_scale = -1.0f;
+            std::uint8_t seen_case5_fallback = 0u;
+            std::vector<std::string> case1_log;
+        } env{};
+
+        RequestResourcePool pool{};
+        RequestBufferSet buffers{};
+        RequestDispatchHooks hooks{};
+        hooks.resource_pool = &pool;
+        hooks.buffer_set = &buffers;
+        hooks.init_subsystem_5367c0 = [](std::uint32_t w, std::uint32_t h, std::uint8_t a16,
+                                         RequestDispatchState*, std::uint8_t, std::uint8_t,
+                                         std::uint8_t, std::uint32_t, std::uint32_t, void* ud) {
+            assert(w == 1280u && h == 720u && a16 == 3u);
+            ++static_cast<DispEnv*>(ud)->init_5367c0;
+        };
+        hooks.init_subsystem_52f560 = [](void* ud) { ++static_cast<DispEnv*>(ud)->init_52f560; };
+        hooks.init_subsystem_540a00 = [](std::uint32_t a10, void* ud) {
+            assert(a10 == 42u);
+            ++static_cast<DispEnv*>(ud)->init_540a00;
+        };
+        hooks.create_aux_target_a = [](RequestDispatchState*, void* ud) -> std::uint8_t {
+            auto* e = static_cast<DispEnv*>(ud);
+            ++e->aux_a_calls;
+            return e->aux_a_ret;
+        };
+        hooks.create_aux_target_b = [](RequestDispatchState*, void* ud) -> std::uint8_t {
+            ++static_cast<DispEnv*>(ud)->aux_b_calls;
+            return 1u;
+        };
+        hooks.create_effect_target = [](RequestDispatchState*, void* ud) -> std::uint8_t {
+            ++static_cast<DispEnv*>(ud)->effect_calls;
+            return 1u;
+        };
+        hooks.user_data = &env;
+
+        WorkerRequestPayload p0{};
+        p0.opcode = 0u;
+        p0.flag_08 = 1u;
+        p0.resource_count_0c = 0; // skip D3D texture create
+        p0.arg_10 = 42u;
+        p0.arg_16 = 3u;
+        p0.arg_19 = 0u; // aux_a requested 0
+        p0.arg_1a = 1u; // aux_b requested 1 -> forces aux_a = 1
+        p0.arg_1b = 1u;
+        st.counter_4cc = 99u;
+        st.effect_enabled_a74 = 0u;
+        env.aux_a_ret = 0u;
+
+        assert(dispatch_worker_request(st, p0, hooks) == 0u);
+        assert(st.aux_a_enabled_a5e == 1u && st.aux_b_enabled_a5f == 1u);
+        assert(st.counter_4cc == 0u);
+        assert(env.aux_a_calls == 1 && env.aux_b_calls == 0 && env.effect_calls == 0);
+        // Verify linked ensure_request_buffers_capacity populated buffers!
+        assert(buffers.records68_0c.begin != nullptr);
+
+        // Repeat with effect_enabled_a74 = 1 -> returns 1 even though aux_a returned 0.
+        st.effect_enabled_a74 = 1u;
+        assert(dispatch_worker_request(st, p0, hooks) == 1u);
+        assert(env.effect_calls == 1);
+
+        // Case 1: conditional subsystem cleanups + linked cleanup_request_aux_targets.
+        st.aux_a_surface_440 = reinterpret_cast<void*>(0xaa0u);
+        hooks.release_buffers_509c50 = [](RequestBufferSet*, void* ud) {
+            static_cast<DispEnv*>(ud)->case1_log.push_back("509c50");
+        };
+        hooks.cleanup_subsystem_540bc0 = [](void* ud) {
+            static_cast<DispEnv*>(ud)->case1_log.push_back("540bc0");
+        };
+        hooks.cleanup_subsystem_528e40 = [](RequestResourcePool*, void* ud) {
+            static_cast<DispEnv*>(ud)->case1_log.push_back("528e40");
+        };
+        hooks.cleanup_subsystem_52f5b0 = [](void* ud) {
+            static_cast<DispEnv*>(ud)->case1_log.push_back("52f5b0");
+        };
+        hooks.cleanup_subsystem_537530 = [](void* ud) {
+            static_cast<DispEnv*>(ud)->case1_log.push_back("537530");
+        };
+        WorkerRequestPayload p1{};
+        p1.opcode = 1u;
+        p1.case1_flag_06 = 1u;
+        p1.case1_flag_05 = 0u;
+        p1.case1_flag_04 = 1u;
+        assert(dispatch_worker_request(st, p1, hooks) == 1u);
+        assert(st.flag_a5c == 0u && st.aux_a_enabled_a5e == 0u && st.aux_b_enabled_a5f == 0u);
+        assert(st.aux_a_surface_440 == nullptr);
+        assert(env.case1_log.size() == 4u);
+        assert(env.case1_log[0] == "509c50" && env.case1_log[1] == "540bc0" &&
+               env.case1_log[2] == "52f5b0" && env.case1_log[3] == "537530");
+
+        // Case 2 & Case 3.
+        hooks.handle_case2 = [](RequestDispatchState*, const WorkerRequestPayload*, void*) -> std::uint8_t {
+            return 1u;
+        };
+        hooks.handle_case3 = [](RequestDispatchState*, const WorkerRequestPayload*, void*) -> std::uint8_t {
+            return 1u;
+        };
+        WorkerRequestPayload p2{};
+        p2.opcode = 2u;
+        assert(dispatch_worker_request(st, p2, hooks) == 1u);
+        WorkerRequestPayload p3{};
+        p3.opcode = 3u;
+        assert(dispatch_worker_request(st, p3, hooks) == 1u);
+
+        // Case 4: anisotropy clamp + 16-stage sampler clear loop when filter == 0.
+        std::uint32_t mgr_260 = 0u;
+        hooks.manager_setting_260 = &mgr_260;
+        hooks.apply_sampler_state = [](RequestDispatchState* s, std::uint32_t stage,
+                                       std::uint32_t, std::uint32_t arg3, void* ud) {
+            assert(s->sampler_filter_9a8 == 1u);
+            assert(arg3 == 0u);
+            static_cast<DispEnv*>(ud)->sampler_stages.push_back(stage);
+        };
+        WorkerRequestPayload p4{};
+        p4.opcode = 4u;
+        p4.dword_04 = 77u;
+        p4.flag_08 = 1u;
+        p4.resource_count_0c = 16; // clamped to max_anisotropy_ec == 8
+        p4.arg_10 = 0u;
+        assert(dispatch_worker_request(st, p4, hooks) == 1u);
+        assert(mgr_260 == 77u);
+        assert(st.flag_a5d == 1u);
+        assert(st.anisotropy_9a4 == 8u);
+        assert(st.sampler_filter_9a8 == 0u);
+        assert(env.sampler_stages.size() == 16u);
+        assert(env.sampler_stages[0] == 0u && env.sampler_stages[15] == 15u);
+
+        // Case 5: all 6 scale indices (0, 1, 2, 3, 4, >4).
+        hooks.case5_scales.scale_0_a064e0 = 0.25f;
+        hooks.case5_scales.scale_4_a066f8 = 4.0f;
+        hooks.resize_resources_override = [](RequestResourcePool*, float scale,
+                                             std::uint8_t allow_fb, void* ud) -> std::uint8_t {
+            auto* e = static_cast<DispEnv*>(ud);
+            e->seen_case5_scale = scale;
+            e->seen_case5_fallback = allow_fb;
+            return 1u;
+        };
+        const std::uint32_t indices[6] = {0u, 1u, 2u, 3u, 4u, 99u};
+        const float expected_scales[6] = {0.25f, 0.5f, 1.0f, 2.0f, 4.0f, 1.0f};
+        for (int i = 0; i < 6; ++i) {
+            WorkerRequestPayload p5{};
+            p5.opcode = 5u;
+            p5.dword_04 = indices[i];
+            assert(dispatch_worker_request(st, p5, hooks) == 1u);
+            assert(env.seen_case5_scale == expected_scales[i]);
+            assert(env.seen_case5_fallback == 1u);
+        }
+
+        // Case 6: shutdown flag.
+        WorkerRequestPayload p6{};
+        p6.opcode = 6u;
+        assert(dispatch_worker_request(st, p6, hooks) == 1u);
+        assert(st.shutting_down_ba0 == 1u);
+
+        // Case 7: target byte writes + forward return.
+        WorkerRequestTarget7 tgt{};
+        hooks.handle_case7 = [](WorkerRequestTarget7* t, void*) -> std::uint8_t {
+            assert(t->byte_1e == 0x11u && t->byte_1f == 0x22u && t->byte_20 == 0x33u);
+            return 1u;
+        };
+        WorkerRequestPayload p7{};
+        p7.opcode = 7u;
+        p7.target_04 = &tgt;
+        p7.flag_08 = 0x11u;
+        p7.byte_09 = 0x22u;
+        p7.byte_0a = 0x33u;
+        assert(dispatch_worker_request(st, p7, hooks) == 1u);
+
+        ::operator delete(buffers.records68_0c.begin);
+        ::operator delete(buffers.secondary_u32_18.begin);
+        ::operator delete(buffers.primary_u32_00.begin);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4459,6 +5335,14 @@ int main() {
     test_update_worker_resource_parameter();
     test_initialize_worker_view_owner();
     test_application_worker_lifecycle();
-    std::printf("test-worker: all 73 consolidated worker routines passed\n");
+    test_worker_frame_step();
+    test_process_worker_queue();
+    test_create_secondary_worker_thread();
+    test_show_worker_wide_service_error();
+    test_append_opaque_record12();
+    test_record68_reallocate_and_request_buffers_ensure();
+    test_prepare_and_resize_request_resources();
+    test_cleanup_and_dispatch_worker_request();
+    std::printf("test-worker: all 84 consolidated worker routines passed\n");
     return 0;
 }

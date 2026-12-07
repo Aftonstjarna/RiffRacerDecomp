@@ -218,29 +218,32 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
 9. **`input_font/`** (`integrated`): consolidates `get_input_pointer`,
    `deactivate_input`, `get_controller_indexed_float`, `lookup_font_glyph`,
    `measure_utf16_advance`, and `unicode_scalar_cp1252_map`.
-10. **`worker/`** (`integrated`): consolidates 73 first-party worker thread
-    lifecycle, application/embedded/state construction, singleton setup, stop
-    orchestration, resource handle & parameter/async state-machine update,
-    request handoff, slot/record/reference lifecycle, queue dispatch, cleanup,
-    worker-view lifecycle/initialization/storage/sort, byte-vector
+10. **`worker/`** (`integrated`): consolidates 84 first-party worker thread
+    lifecycle, secondary thread setup, wide service error action, application/
+    embedded/state construction, singleton setup, stop orchestration, resource
+    handle & parameter/async state-machine update, request handoff, frame step,
+    deferred queue processing, slot/record/reference lifecycle, queue dispatch,
+    cleanup, worker-view lifecycle/initialization/storage/sort, byte-vector
     growth/append/reallocation, narrow-string helpers, 12-byte record
-    initialization/destruction/range-copy/growth/reallocation, nested 12-byte
-    vector/pair helpers, pooled pair/pointer/quad vector helpers, and
+    initialization/destruction/range-copy/growth/reallocation/append, nested
+    12-byte vector/pair helpers, pooled pair/pointer/quad vector helpers,
     fixed-stride opaque record (32/40/56/64/84-byte) range-transfer,
-    vector-reallocation, and 4-bucket bank reservation routines
+    vector-reallocation, and 4-bucket bank reservation routines, and the request
+    buffer/resource/resize/cleanup/opcode-0..7 dispatch pipeline
     (`worker_dispatch`, `destroy_worker_thread`, `delete_worker_thread`,
     `start_worker_thread`, `create_application_worker`,
+    `create_secondary_worker_thread`, `show_worker_wide_service_error`,
     `construct_application_worker_object`,
     `initialize_application_worker_singleton`, `stop_application_worker`,
     `construct_worker_state`, `construct_worker_embedded`,
     `construct_resource_name_handle`, `set_worker_resource_handle`,
     `update_worker_resource_states`, `update_worker_resource_parameter`,
-    `worker_request`, `clear_record_range`, `reset_worker_slot`,
-    `clear_reference_range`, `reset_worker_record`, `dispatch_queue_record`,
-    `collect_slot`, `flush_slot`, `prepare_cleanup`, `stop_cleanup`,
-    `construct_worker_view`, `release_worker_view`,
-    `initialize_worker_view_owner`, `copy_worker_view_pointer_range`,
-    `destroy_worker_view_pointer_range`,
+    `worker_request`, `worker_frame_step`, `process_worker_queue`,
+    `clear_record_range`, `reset_worker_slot`, `clear_reference_range`,
+    `reset_worker_record`, `dispatch_queue_record`, `collect_slot`,
+    `flush_slot`, `prepare_cleanup`, `stop_cleanup`, `construct_worker_view`,
+    `release_worker_view`, `initialize_worker_view_owner`,
+    `copy_worker_view_pointer_range`, `destroy_worker_view_pointer_range`,
     `reallocate_worker_view_pointer_vector`,
     `release_worker_view_pointer_vector_storage`, `worker_view_pivot_order`,
     `worker_view_heap_push`, `worker_view_heap_sift`,
@@ -262,17 +265,27 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `record12_zero_initialize`, `copy_assign_record12_range`,
     `copy_construct_record12_range`, `copy_record12_range`,
     `select_record12_growth_capacity`, `reallocate_opaque_record12_vector`,
-    `ensure_opaque_record12_vector_spare`, `assign_nested_vector12_range`, and
-    `copy_nested_record12_pair`; `source-237`..`source-2223` plus
+    `ensure_opaque_record12_vector_spare`, `append_opaque_record12`,
+    `assign_nested_vector12_range`, `copy_nested_record12_pair`,
+    `reallocate_request_record68_vector`, `ensure_request_buffers_capacity`,
+    `prepare_request_resources`, `resize_request_resources`,
+    `cleanup_request_aux_targets`, and `dispatch_worker_request`;
+    `source-237`..`source-2223` plus
     `Decomp/native/worker_record64_reallocate.S`,
     `worker_reserve_record_vectors.S`, `worker_pair_copy_construct_range.S`,
     `worker_pair_vector_construct.S`, `worker_pointer_ensure_spare.S`,
     `worker_pointer_vector_append.S`, `worker_quad_vector_reserve.S`,
     `worker_resource_parameter_update.S`, `worker_view_initialize.S`,
     `application_worker_construct.S`,
-    `application_worker_initialize_singleton.S`, and
-    `application_worker_stop.S`; completes `record12-*`, `nested-*`, and all 5
-    worker record vector reallocators).
+    `application_worker_initialize_singleton.S`, `application_worker_stop.S`,
+    `worker_frame_step.S`, `worker_queue.S`, `worker_thread_create_b.S`,
+    `worker_wide_service_action.S`, `record12_vector_append.S`,
+    `record68_reallocate.S`, `request_buffers_ensure_capacity.S`,
+    `request_resource_prepare.S`, `resize_resources.S`, `request_cleanup.S`,
+    and `request_dispatch.S`; completes all `Decomp/native/record12_*.S` and
+    `record68_*.S` routines, `nested-*`, all 5 worker record vector
+    reallocators, and the request buffer/resource/resize/cleanup/dispatch
+    pipeline).
 11. **`core/`** (`integrated`): consolidates 54 first-party byte/UTF-16 buffer
     and big-endian stream utilities, fixed-stride opaque record
     copy/assign/init/compare/reallocate/growth routines, 16-bit and 32-bit

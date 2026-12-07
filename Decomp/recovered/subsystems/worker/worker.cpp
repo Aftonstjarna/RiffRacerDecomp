@@ -2560,4 +2560,870 @@ void stop_application_worker(WorkerQueueContext& ctx,
     }
 }
 
+namespace {
+
+constexpr std::uint32_t kWorkerThreadEntryAddress = 0x0048dc50u;
+
+void destroy_queued_record40_text(WorkerQueuedRecord40& entry,
+                                  const WorkerQueueProcessHooks& hooks) {
+    if (entry.text.capacity >= 16u) {
+        void* heap_ptr = nullptr;
+        std::memcpy(&heap_ptr, entry.text.buffer, sizeof(heap_ptr));
+        if (hooks.deallocate_text != nullptr) {
+            hooks.deallocate_text(heap_ptr, hooks.user_data);
+        } else {
+            ::operator delete(heap_ptr);
+        }
+    }
+    entry.text.capacity = 15u;
+    entry.text.length = 0u;
+    entry.text.buffer[0] = 0u;
+}
+
+bool default_reallocate_request_u32_vector(RequestU32Vector& vec, std::uint32_t capacity) {
+    std::uint32_t* new_storage = nullptr;
+    if (capacity != 0u) {
+        if (capacity > 0x3fffffffu) {
+            return false;
+        }
+        new_storage = static_cast<std::uint32_t*>(
+            ::operator new(static_cast<std::size_t>(capacity) * sizeof(std::uint32_t),
+                           std::nothrow));
+        if (new_storage == nullptr) {
+            return false;
+        }
+    }
+    const std::size_t count =
+        (vec.begin != nullptr && vec.end != nullptr)
+            ? static_cast<std::size_t>(vec.end - vec.begin)
+            : 0u;
+    if (count != 0u && new_storage != nullptr) {
+        std::memcpy(new_storage, vec.begin, count * sizeof(std::uint32_t));
+    }
+    if (vec.begin != nullptr) {
+        ::operator delete(vec.begin);
+    }
+    vec.begin = new_storage;
+    vec.end = new_storage != nullptr ? new_storage + count : nullptr;
+    vec.capacity_end = new_storage != nullptr ? new_storage + capacity : nullptr;
+    return true;
+}
+
+bool default_reallocate_request_texture_entries(RequestTextureEntryVector& vec,
+                                                std::uint32_t capacity) {
+    RequestTextureEntry* new_storage = nullptr;
+    if (capacity != 0u) {
+        if (capacity > kRequestTextureEntryMaxCapacity) {
+            return false;
+        }
+        new_storage = new (std::nothrow) RequestTextureEntry[capacity]{};
+        if (new_storage == nullptr) {
+            return false;
+        }
+    }
+    const std::size_t count =
+        (vec.begin != nullptr && vec.end != nullptr)
+            ? static_cast<std::size_t>(vec.end - vec.begin)
+            : 0u;
+    for (std::size_t i = 0u; i < count && new_storage != nullptr; ++i) {
+        new_storage[i] = vec.begin[i];
+    }
+    delete[] vec.begin;
+    vec.begin = new_storage;
+    vec.end = new_storage != nullptr ? new_storage + count : nullptr;
+    vec.capacity_end = new_storage != nullptr ? new_storage + capacity : nullptr;
+    return true;
+}
+
+bool default_reallocate_request_record40_vector(WorkerRecord40Vector& vec,
+                                                std::uint32_t capacity) {
+    return reallocate_worker_record40_vector(vec, capacity);
+}
+
+std::uint8_t* default_copy_record68_range(const std::uint8_t* first,
+                                          const std::uint8_t* last,
+                                          std::uint8_t* destination) {
+    const std::uint8_t* src = first;
+    std::uint8_t* dst = destination;
+    while (src != last) {
+        if (dst != nullptr) {
+            std::memcpy(dst, src, sizeof(RequestRecord68));
+        }
+        src += sizeof(RequestRecord68);
+        dst = reinterpret_cast<std::uint8_t*>(
+            reinterpret_cast<std::uintptr_t>(dst) + sizeof(RequestRecord68));
+    }
+    return dst;
+}
+
+} // namespace
+
+// Original VA 0x492860, RVA 0x92860, Decomp/native/worker_frame_step.S.
+std::uint32_t worker_frame_step(WorkerQueueContext& ctx,
+                                const WorkerFrameStepHooks& hooks) {
+    if (ctx.active != 0u) {
+        return 1u;
+    }
+
+    auto sample_counter_ms = [&hooks]() -> std::uint32_t {
+        std::int64_t counter = 0;
+        if (hooks.query_performance_counter != nullptr) {
+            hooks.query_performance_counter(&counter, hooks.user_data);
+        }
+        const double scaled = static_cast<double>(counter) / hooks.frequency;
+        return static_cast<std::uint32_t>(static_cast<std::int64_t>(scaled));
+    };
+
+    const std::uint32_t t0 = sample_counter_ms();
+
+    std::uint32_t collected = 0u;
+    if (hooks.collect_override != nullptr) {
+        collected = hooks.collect_override(&ctx, hooks.user_data);
+    } else if (hooks.thread_state != nullptr) {
+        collected = collect_slot(ctx, *hooks.thread_state, hooks.collect_hooks);
+    }
+    if (collected == 0u) {
+        collected = 1u;
+    }
+    ctx.frame_result_24 = collected;
+
+    const std::uint32_t t1 = sample_counter_ms();
+
+    if (hooks.update_worker != nullptr) {
+        hooks.update_worker(&ctx, 0u, hooks.user_data);
+    }
+
+    const std::uint32_t t2 = sample_counter_ms();
+
+    const std::uint32_t delta_ms =
+        static_cast<std::uint32_t>(t2 - ctx.last_counter_ms_98 - t1 + t0);
+    ctx.last_counter_ms_98 = t2;
+    const double delta_double = static_cast<double>(delta_ms);
+    ctx.frame_delta_seconds_9c = static_cast<float>(delta_double) / kWorkerFrameStepDivisorMs;
+
+    if (hooks.flush_override != nullptr) {
+        hooks.flush_override(&ctx, 0u, hooks.user_data);
+    } else if (hooks.thread_state != nullptr && hooks.clock != nullptr) {
+        flush_slot(ctx, *hooks.thread_state, *hooks.clock, 0u, hooks.flush_hooks);
+    }
+
+    ctx.frame_state_90 = kWorkerFrameStepDoneState;
+    if (hooks.global_flag != nullptr) {
+        *hooks.global_flag = static_cast<std::uint8_t>((ctx.flags_0c >> 3u) & 1u);
+    }
+    return ctx.frame_result_24;
+}
+
+// Original VA 0x528930, RVA 0x127930, Decomp/native/worker_queue.S.
+void process_worker_queue(std::uint32_t bucket_index,
+                          const WorkerQueueProcessHooks& hooks) {
+    if (bucket_index == 0u && hooks.check_skip_index0 != nullptr) {
+        if (hooks.check_skip_index0(hooks.context, hooks.user_data) != 0u) {
+            return;
+        }
+    }
+
+    if (hooks.buckets_slot == nullptr) {
+        return;
+    }
+
+    WorkerQueueBucket* buckets = *hooks.buckets_slot;
+    if (buckets == nullptr) {
+        buckets = hooks.allocate_buckets != nullptr
+                      ? hooks.allocate_buckets(hooks.user_data)
+                      : new (std::nothrow) WorkerQueueBucket[3]{};
+        *hooks.buckets_slot = buckets;
+        if (buckets == nullptr) {
+            return;
+        }
+    }
+
+    WorkerQueueBucket& bucket = buckets[bucket_index];
+    const std::uint8_t enabled = hooks.global_flag != nullptr ? *hooks.global_flag : 0u;
+    bucket.enabled = enabled;
+
+    if (enabled == 0u) {
+        bucket.counter_04 = 0u;
+        bucket.counter_08 = 0u;
+        if (hooks.destroy_entry_range != nullptr) {
+            hooks.destroy_entry_range(bucket.begin, bucket.end, hooks.user_data);
+        } else if (bucket.begin != nullptr && bucket.end != nullptr) {
+            for (WorkerQueuedRecord40* it = bucket.begin; it != bucket.end; ++it) {
+                destroy_queued_record40_text(*it, hooks);
+            }
+        }
+        bucket.end = bucket.begin;
+    }
+
+    if (bucket.enabled == 0u) {
+        return;
+    }
+
+    std::size_t index = 0u;
+    while (bucket.begin != nullptr && bucket.end != nullptr &&
+           index < static_cast<std::size_t>(bucket.end - bucket.begin)) {
+        WorkerQueuedRecord40& entry = bucket.begin[index];
+        const char* const text = narrow_text_c_str(entry.text);
+        if (hooks.dispatch_override != nullptr) {
+            hooks.dispatch_override(hooks.context, entry.first_20, text, entry.second_1c,
+                                    bucket_index, hooks.user_data);
+        } else if (hooks.context != nullptr) {
+            dispatch_queue_record(*hooks.context, entry.first_20, text, entry.second_1c,
+                                  bucket_index, hooks.dispatch_hooks);
+        }
+        ++index;
+    }
+
+    bucket.counter_04 = 0u;
+    bucket.counter_08 = 0u;
+    if (bucket.begin != nullptr && bucket.end != nullptr) {
+        for (WorkerQueuedRecord40* it = bucket.begin; it != bucket.end; ++it) {
+            destroy_queued_record40_text(*it, hooks);
+        }
+    }
+    bucket.end = bucket.begin;
+}
+
+// Original VA 0x5a1850, RVA 0x1a0850, Decomp/native/worker_thread_create_b.S.
+SecondaryWorkerThread* create_secondary_worker_thread(
+    SecondaryWorkerThread& worker,
+    const SecondaryWorkerThreadHooks& hooks) {
+    worker.thread_id = 0u;
+    worker.priority = 0u;
+    worker.thread_handle = 0u;
+    worker.vtable_address = kSecondaryWorkerThreadVtable;
+
+    if (hooks.initialize_critical_section_and_spin_count != nullptr) {
+        (void)hooks.initialize_critical_section_and_spin_count(
+            worker.critical_section, kSecondaryWorkerSpinCount, hooks.user_data);
+    }
+
+    worker.field_30 = 0xffffffffu;
+    worker.field_34 = 0xffffffffu;
+    worker.field_38 = 0u;
+    worker.field_3c = 0u;
+    worker.field_40 = 0u;
+    worker.field_44 = 0u;
+    worker.field_1048 = 0u;
+    worker.flag_104c = 0u;
+    worker.flag_104d = 0u;
+
+    worker.event_28 = hooks.create_event != nullptr
+                          ? hooks.create_event(nullptr, 0, 0, nullptr, hooks.user_data)
+                          : 0u;
+    worker.event_2c = hooks.create_event != nullptr
+                          ? hooks.create_event(nullptr, 0, 0, nullptr, hooks.user_data)
+                          : 0u;
+
+    const std::uint32_t handle =
+        hooks.begin_thread != nullptr
+            ? hooks.begin_thread(nullptr, 0u, kWorkerThreadEntryAddress, &worker, 0u,
+                                 &worker.thread_id, hooks.user_data)
+            : kInvalidThreadHandle;
+    worker.thread_handle = handle;
+
+    if (handle != kInvalidThreadHandle && hooks.set_thread_priority != nullptr) {
+        int win32_priority = 0;
+        switch (worker.priority) {
+        case 0u:
+            win32_priority = -1;
+            break;
+        case 1u:
+            win32_priority = 0;
+            break;
+        case 2u:
+            win32_priority = 1;
+            break;
+        default:
+            win32_priority = 0;
+            break;
+        }
+        (void)hooks.set_thread_priority(handle, win32_priority, hooks.user_data);
+    }
+
+    return &worker;
+}
+
+// Original VA 0x44f5b0, RVA 0x4f5b0, Decomp/native/worker_wide_service_action.S.
+void show_worker_wide_service_error(const WorkerWideText& message,
+                                    const WorkerWideServiceErrorHooks& hooks) {
+    void* const service =
+        hooks.get_service != nullptr ? hooks.get_service(hooks.user_data) : nullptr;
+    const char16_t* const raw_title =
+        hooks.get_service_title != nullptr
+            ? hooks.get_service_title(service, 1u, hooks.user_data)
+            : u"";
+
+    WorkerWideText title_str{};
+    if (hooks.construct_wide_string != nullptr) {
+        hooks.construct_wide_string(&title_str, raw_title, hooks.user_data);
+    } else if (raw_title != nullptr) {
+        std::size_t len = 0u;
+        while (raw_title[len] != u'\0') {
+            ++len;
+        }
+        if (len < 8u) {
+            for (std::size_t i = 0u; i <= len; ++i) {
+                title_str.inline_buf[i] = raw_title[i];
+            }
+            title_str.length = static_cast<std::uint32_t>(len);
+            title_str.capacity = 7u;
+        } else {
+            title_str.heap_buf = new char16_t[len + 1u];
+            for (std::size_t i = 0u; i <= len; ++i) {
+                title_str.heap_buf[i] = raw_title[i];
+            }
+            title_str.length = static_cast<std::uint32_t>(len);
+            title_str.capacity = static_cast<std::uint32_t>(len);
+        }
+    }
+
+    const char16_t* const title_ptr =
+        title_str.capacity >= 8u ? title_str.heap_buf : title_str.inline_buf;
+    const char16_t* const message_ptr =
+        message.capacity >= 8u ? message.heap_buf : message.inline_buf;
+
+    if (hooks.message_box_w != nullptr) {
+        (void)hooks.message_box_w(nullptr, message_ptr, title_ptr, kMessageBoxIconError,
+                                  hooks.user_data);
+    }
+
+    if (title_str.capacity >= 8u) {
+        if (hooks.deallocate_wide != nullptr) {
+            hooks.deallocate_wide(title_str.heap_buf, hooks.user_data);
+        } else {
+            delete[] title_str.heap_buf;
+        }
+    }
+}
+
+// Original VA 0x4295d0, RVA 0x295d0, Decomp/native/record12_vector_append.S.
+bool append_opaque_record12(OpaqueRecord12Vector& vector,
+                            const OpaqueRecord12* value,
+                            const OpaqueRecord12VectorHooks& hooks) {
+    const std::uintptr_t val_addr = reinterpret_cast<std::uintptr_t>(value);
+    const std::uintptr_t begin_addr = reinterpret_cast<std::uintptr_t>(vector.begin);
+    const std::uintptr_t end_addr = reinterpret_cast<std::uintptr_t>(vector.end);
+
+    const bool aliased = (val_addr < end_addr && begin_addr <= val_addr);
+    const std::ptrdiff_t index =
+        aliased ? (static_cast<std::ptrdiff_t>(val_addr - begin_addr) / 12) : 0;
+
+    if (vector.end == vector.capacity_end) {
+        if (!ensure_opaque_record12_vector_spare(vector, vector.end, hooks)) {
+            return false;
+        }
+    }
+
+    const std::uint8_t* const src =
+        aliased ? (vector.begin + index * 12) : reinterpret_cast<const std::uint8_t*>(value);
+    if (vector.end != nullptr && src != nullptr) {
+        std::memcpy(vector.end, src, 8u);
+        std::memcpy(vector.end + 8, src + 8, 4u);
+    }
+    vector.end = reinterpret_cast<std::uint8_t*>(
+        reinterpret_cast<std::uintptr_t>(vector.end) + 12u);
+    return true;
+}
+
+// Original VA 0x509dc0, RVA 0x109dc0, Decomp/native/record68_reallocate.S.
+bool reallocate_request_record68_vector(RequestRecord68Vector& vector,
+                                        std::uint32_t capacity,
+                                        const RequestRecord68VectorHooks& hooks) {
+    std::uint8_t* new_storage = nullptr;
+    if (capacity != 0u) {
+        if (capacity > kRequestRecord68MaxCapacity) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        const std::uint32_t bytes = capacity * static_cast<std::uint32_t>(sizeof(RequestRecord68));
+        void* const raw = hooks.allocate != nullptr
+                              ? hooks.allocate(bytes, hooks.user_data)
+                              : ::operator new(bytes, std::nothrow);
+        if (raw == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        new_storage = static_cast<std::uint8_t*>(raw);
+    }
+
+    if (hooks.copy_range != nullptr) {
+        (void)hooks.copy_range(vector.begin, vector.end, new_storage, hooks.user_data);
+    } else {
+        (void)default_copy_record68_range(vector.begin, vector.end, new_storage);
+    }
+
+    const std::ptrdiff_t count =
+        (vector.end - vector.begin) / static_cast<std::ptrdiff_t>(sizeof(RequestRecord68));
+    if (vector.begin != nullptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(vector.begin, hooks.user_data);
+        } else {
+            ::operator delete(vector.begin);
+        }
+    }
+
+    vector.begin = new_storage;
+    vector.capacity_end =
+        new_storage != nullptr
+            ? new_storage + static_cast<std::size_t>(capacity) * sizeof(RequestRecord68)
+            : nullptr;
+    vector.end =
+        new_storage != nullptr
+            ? new_storage + count * static_cast<std::ptrdiff_t>(sizeof(RequestRecord68))
+            : nullptr;
+    return true;
+}
+
+// Original VA 0x509be0, RVA 0x109be0, Decomp/native/request_buffers_ensure_capacity.S.
+bool ensure_request_buffers_capacity(RequestBufferSet& buffers,
+                                     const RequestBufferEnsureHooks& hooks) {
+    const std::size_t cap68 =
+        (buffers.records68_0c.begin != nullptr && buffers.records68_0c.capacity_end != nullptr)
+            ? static_cast<std::size_t>(buffers.records68_0c.capacity_end -
+                                       buffers.records68_0c.begin) /
+                  sizeof(RequestRecord68)
+            : 0u;
+    if (cap68 < kRequestBufferMinRecord68) {
+        const bool ok =
+            hooks.reallocate_record68_override != nullptr
+                ? hooks.reallocate_record68_override(&buffers.records68_0c,
+                                                     kRequestBufferMinRecord68,
+                                                     hooks.user_data)
+                : reallocate_request_record68_vector(buffers.records68_0c,
+                                                     kRequestBufferMinRecord68,
+                                                     hooks.record68_hooks);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    const std::size_t cap_secondary =
+        (buffers.secondary_u32_18.begin != nullptr &&
+         buffers.secondary_u32_18.capacity_end != nullptr)
+            ? static_cast<std::size_t>(buffers.secondary_u32_18.capacity_end -
+                                       buffers.secondary_u32_18.begin)
+            : 0u;
+    if (cap_secondary < kRequestBufferMinSecondaryU32) {
+        const bool ok =
+            hooks.reallocate_u32 != nullptr
+                ? hooks.reallocate_u32(&buffers.secondary_u32_18,
+                                       kRequestBufferMinSecondaryU32,
+                                       hooks.user_data)
+                : default_reallocate_request_u32_vector(buffers.secondary_u32_18,
+                                                        kRequestBufferMinSecondaryU32);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    const std::size_t cap_primary =
+        (buffers.primary_u32_00.begin != nullptr &&
+         buffers.primary_u32_00.capacity_end != nullptr)
+            ? static_cast<std::size_t>(buffers.primary_u32_00.capacity_end -
+                                       buffers.primary_u32_00.begin)
+            : 0u;
+    if (cap_primary < kRequestBufferMinPrimaryU32) {
+        const bool ok =
+            hooks.reallocate_u32 != nullptr
+                ? hooks.reallocate_u32(&buffers.primary_u32_00,
+                                       kRequestBufferMinPrimaryU32,
+                                       hooks.user_data)
+                : default_reallocate_request_u32_vector(buffers.primary_u32_00,
+                                                        kRequestBufferMinPrimaryU32);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Original VA 0x528d10, RVA 0x127d10, Decomp/native/request_resource_prepare.S.
+bool prepare_request_resources(RequestResourcePool& pool,
+                               std::int32_t count,
+                               const RequestResourcePrepareHooks& hooks) {
+    if (count <= 0) {
+        return true;
+    }
+
+    const std::uint32_t ucount = static_cast<std::uint32_t>(count);
+
+    const std::size_t entries_cap =
+        (pool.entries_0c.begin != nullptr && pool.entries_0c.capacity_end != nullptr)
+            ? static_cast<std::size_t>(pool.entries_0c.capacity_end - pool.entries_0c.begin)
+            : 0u;
+    if (entries_cap < ucount) {
+        if (ucount > kRequestTextureEntryMaxCapacity) {
+            if (hooks.on_length_error != nullptr) {
+                hooks.on_length_error("vector<T> too long", hooks.user_data);
+            }
+            return false;
+        }
+        const bool ok =
+            hooks.reallocate_entries != nullptr
+                ? hooks.reallocate_entries(&pool.entries_0c, ucount, hooks.user_data)
+                : default_reallocate_request_texture_entries(pool.entries_0c, ucount);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    const std::size_t cap40_18 =
+        (pool.records40_18.begin != nullptr && pool.records40_18.capacity_end != nullptr)
+            ? static_cast<std::size_t>(pool.records40_18.capacity_end - pool.records40_18.begin) /
+                  sizeof(WorkerRecord40)
+            : 0u;
+    if (cap40_18 < kRequestResourceMinRecords40Primary) {
+        const bool ok =
+            hooks.reallocate_records40_18 != nullptr
+                ? hooks.reallocate_records40_18(&pool.records40_18,
+                                                kRequestResourceMinRecords40Primary,
+                                                hooks.user_data)
+                : default_reallocate_request_record40_vector(pool.records40_18,
+                                                             kRequestResourceMinRecords40Primary);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    const std::size_t cap_u32 =
+        (pool.words_24.begin != nullptr && pool.words_24.capacity_end != nullptr)
+            ? static_cast<std::size_t>(pool.words_24.capacity_end - pool.words_24.begin)
+            : 0u;
+    if (cap_u32 < kRequestResourceMinU32) {
+        const bool ok =
+            hooks.reallocate_u32 != nullptr
+                ? hooks.reallocate_u32(&pool.words_24, kRequestResourceMinU32, hooks.user_data)
+                : default_reallocate_request_u32_vector(pool.words_24, kRequestResourceMinU32);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    const std::size_t cap40_30 =
+        (pool.records40_30.begin != nullptr && pool.records40_30.capacity_end != nullptr)
+            ? static_cast<std::size_t>(pool.records40_30.capacity_end - pool.records40_30.begin) /
+                  sizeof(WorkerRecord40)
+            : 0u;
+    if (cap40_30 < kRequestResourceMinRecords40Secondary) {
+        const bool ok =
+            hooks.reallocate_records40_30 != nullptr
+                ? hooks.reallocate_records40_30(&pool.records40_30,
+                                                kRequestResourceMinRecords40Secondary,
+                                                hooks.user_data)
+                : default_reallocate_request_record40_vector(pool.records40_30,
+                                                             kRequestResourceMinRecords40Secondary);
+        if (!ok) {
+            return false;
+        }
+    }
+
+    const float scaled = pool.texture_scale_40 * hooks.base_texture_size_a06800;
+    pool.dirty_flag_44 = 0u;
+    const std::uint32_t tex_size =
+        hooks.convert_size != nullptr
+            ? hooks.convert_size(scaled, hooks.user_data)
+            : static_cast<std::uint32_t>(static_cast<std::int32_t>(scaled));
+
+    for (std::int32_t remaining = count; remaining > 0; --remaining) {
+        void* created = nullptr;
+        const std::int32_t hr =
+            hooks.create_texture != nullptr
+                ? hooks.create_texture(hooks.device,
+                                       tex_size,
+                                       tex_size,
+                                       1u,
+                                       kRequestTextureUsageRenderTarget,
+                                       kRequestTextureFormatA8R8G8B8,
+                                       kRequestTexturePoolDefault,
+                                       &created,
+                                       nullptr,
+                                       hooks.user_data)
+                : -1;
+        if (hr >= 0) {
+            RequestTextureEntry entry{};
+            entry.texture = created;
+            entry.field_04 = 0u;
+            entry.field_08 = 0u;
+            entry.field_0c = 0u;
+            entry.field_10 = 0xffffffffu;
+            if (hooks.append_entry != nullptr) {
+                hooks.append_entry(&pool.entries_0c, &entry, hooks.user_data);
+            } else if (pool.entries_0c.end != nullptr &&
+                       pool.entries_0c.end < pool.entries_0c.capacity_end) {
+                *pool.entries_0c.end = entry;
+                ++pool.entries_0c.end;
+            }
+        }
+    }
+
+    return true;
+}
+
+// Original VA 0x528f80, RVA 0x127f80, Decomp/native/resize_resources.S.
+std::uint8_t resize_request_resources(RequestResourcePool& pool,
+                                      float new_scale,
+                                      std::uint8_t allow_fallback,
+                                      const RequestResourceResizeHooks& hooks) {
+    auto entry_count = [&pool]() -> std::size_t {
+        if (pool.entries_0c.begin == nullptr || pool.entries_0c.end == nullptr) {
+            return 0u;
+        }
+        return static_cast<std::size_t>(pool.entries_0c.end - pool.entries_0c.begin);
+    };
+
+    for (std::size_t i = 0u; i < entry_count(); ++i) {
+        void* const tex = pool.entries_0c.begin[i].texture;
+        if (tex != nullptr && hooks.release_texture != nullptr) {
+            hooks.release_texture(tex, hooks.user_data);
+        }
+        pool.entries_0c.begin[i].texture = nullptr;
+    }
+
+    const float old_scale = pool.texture_scale_40;
+    pool.texture_scale_40 = new_scale;
+    const float scaled = new_scale * hooks.base_texture_size_a06800;
+    const std::uint32_t tex_size =
+        hooks.convert_size != nullptr
+            ? hooks.convert_size(scaled, hooks.user_data)
+            : static_cast<std::uint32_t>(static_cast<std::int32_t>(scaled));
+
+    std::size_t i = 0u;
+    while (i < entry_count()) {
+        const std::int32_t hr =
+            hooks.create_texture != nullptr
+                ? hooks.create_texture(hooks.device,
+                                       tex_size,
+                                       tex_size,
+                                       1u,
+                                       kRequestTextureUsageRenderTarget,
+                                       kRequestTextureFormatA8R8G8B8,
+                                       kRequestTexturePoolDefault,
+                                       &pool.entries_0c.begin[i].texture,
+                                       nullptr,
+                                       hooks.user_data)
+                : -1;
+        if (hr >= 0) {
+            ++i;
+        } else if (allow_fallback != 0u) {
+            (void)resize_request_resources(pool, old_scale, 0u, hooks);
+            return 0u;
+        }
+        // When allow_fallback == 0 and create_texture fails, original does not
+        // advance `i` and retries the same slot.
+    }
+
+    return 1u;
+}
+
+// Original VA 0x4a1bc0, RVA 0xa1bc0, Decomp/native/request_cleanup.S.
+std::uint8_t cleanup_request_aux_targets(RequestDispatchState& state,
+                                         const RequestCleanupHooks& hooks) {
+    if (state.aux_a_surface_440 != nullptr && hooks.release_com != nullptr) {
+        hooks.release_com(state.aux_a_surface_440, hooks.user_data);
+    }
+    state.aux_a_surface_440 = nullptr;
+
+    if (state.aux_a_texture_43c != nullptr && hooks.release_com != nullptr) {
+        hooks.release_com(state.aux_a_texture_43c, hooks.user_data);
+    }
+    state.aux_a_texture_43c = nullptr;
+
+    if (state.aux_b_surface_448 != nullptr && hooks.release_com != nullptr) {
+        hooks.release_com(state.aux_b_surface_448, hooks.user_data);
+    }
+    state.aux_b_surface_448 = nullptr;
+
+    if (state.aux_b_texture_444 != nullptr && hooks.release_com != nullptr) {
+        hooks.release_com(state.aux_b_texture_444, hooks.user_data);
+    }
+    state.aux_b_texture_444 = nullptr;
+
+    return 1u;
+}
+
+// Original VA 0x4a1900, RVA 0xa1900, Decomp/native/request_dispatch.S.
+std::uint8_t dispatch_worker_request(RequestDispatchState& state,
+                                     const WorkerRequestPayload& payload,
+                                     const RequestDispatchHooks& hooks) {
+    switch (payload.opcode) {
+    case 0u: {
+        if (hooks.init_subsystem_5367c0 != nullptr) {
+            hooks.init_subsystem_5367c0(state.width_1b8,
+                                        state.height_1bc,
+                                        payload.arg_16,
+                                        &state,
+                                        payload.arg_17,
+                                        payload.arg_18,
+                                        payload.arg_19,
+                                        payload.arg_1c,
+                                        payload.arg_20,
+                                        hooks.user_data);
+        }
+        if (hooks.init_subsystem_52f560 != nullptr) {
+            hooks.init_subsystem_52f560(hooks.user_data);
+        }
+        if (hooks.prepare_resources_override != nullptr) {
+            hooks.prepare_resources_override(hooks.resource_pool,
+                                             payload.resource_count_0c,
+                                             hooks.user_data);
+        } else if (hooks.resource_pool != nullptr) {
+            (void)prepare_request_resources(*hooks.resource_pool,
+                                            payload.resource_count_0c,
+                                            hooks.resource_prepare_hooks);
+        }
+        if (hooks.init_subsystem_540a00 != nullptr) {
+            hooks.init_subsystem_540a00(payload.arg_10, hooks.user_data);
+        }
+        if (hooks.ensure_buffers_override != nullptr) {
+            hooks.ensure_buffers_override(hooks.buffer_set, hooks.user_data);
+        } else if (hooks.buffer_set != nullptr) {
+            (void)ensure_request_buffers_capacity(*hooks.buffer_set, hooks.buffer_ensure_hooks);
+        }
+
+        state.flag_a5c = payload.flag_08;
+        state.aux_a_enabled_a5e = payload.arg_19;
+        state.aux_b_enabled_a5f = payload.arg_1a;
+        state.flag_a60 = payload.arg_1b;
+        if (state.aux_b_enabled_a5f != 0u) {
+            state.aux_a_enabled_a5e = 1u;
+        }
+        state.counter_4cc = 0u;
+
+        std::uint8_t result = 1u;
+        if (state.aux_a_enabled_a5e != 0u) {
+            result = hooks.create_aux_target_a != nullptr
+                         ? hooks.create_aux_target_a(&state, hooks.user_data)
+                         : 0u;
+        }
+        if (result != 0u && state.aux_b_enabled_a5f != 0u) {
+            result = hooks.create_aux_target_b != nullptr
+                         ? hooks.create_aux_target_b(&state, hooks.user_data)
+                         : 0u;
+        }
+        if (state.effect_enabled_a74 != 0u) {
+            if (hooks.create_effect_target != nullptr) {
+                (void)hooks.create_effect_target(&state, hooks.user_data);
+            }
+            return 1u;
+        }
+        return result;
+    }
+
+    case 1u: {
+        if (hooks.release_buffers_509c50 != nullptr) {
+            hooks.release_buffers_509c50(hooks.buffer_set, hooks.user_data);
+        }
+        if (payload.case1_flag_06 != 0u && hooks.cleanup_subsystem_540bc0 != nullptr) {
+            hooks.cleanup_subsystem_540bc0(hooks.user_data);
+        }
+        if (payload.case1_flag_05 != 0u && hooks.cleanup_subsystem_528e40 != nullptr) {
+            hooks.cleanup_subsystem_528e40(hooks.resource_pool, hooks.user_data);
+        }
+        if (payload.case1_flag_04 != 0u && hooks.cleanup_subsystem_52f5b0 != nullptr) {
+            hooks.cleanup_subsystem_52f5b0(hooks.user_data);
+        }
+        if (hooks.cleanup_subsystem_537530 != nullptr) {
+            hooks.cleanup_subsystem_537530(hooks.user_data);
+        }
+        state.flag_a5c = 0u;
+        state.aux_a_enabled_a5e = 0u;
+        state.aux_b_enabled_a5f = 0u;
+        if (hooks.cleanup_override != nullptr) {
+            return hooks.cleanup_override(&state, hooks.user_data);
+        }
+        return cleanup_request_aux_targets(state, hooks.cleanup_hooks);
+    }
+
+    case 2u:
+        return hooks.handle_case2 != nullptr
+                   ? hooks.handle_case2(&state, &payload, hooks.user_data)
+                   : 0u;
+
+    case 3u:
+        return hooks.handle_case3 != nullptr
+                   ? hooks.handle_case3(&state, &payload, hooks.user_data)
+                   : 0u;
+
+    case 4u: {
+        if (hooks.manager_setting_260 != nullptr) {
+            *hooks.manager_setting_260 = payload.dword_04;
+        }
+        state.flag_a5d = payload.flag_08;
+        const std::uint32_t requested = static_cast<std::uint32_t>(payload.resource_count_0c);
+        const std::uint32_t clamped =
+            requested > state.max_anisotropy_ec ? state.max_anisotropy_ec : requested;
+        state.anisotropy_9a4 = clamped;
+        const std::uint8_t filter = static_cast<std::uint8_t>(payload.arg_10 & 0xffu);
+        state.sampler_filter_9a8 = filter;
+        if (filter == 0u) {
+            state.sampler_filter_9a8 = 1u;
+            for (std::uint32_t stage = 0u; stage < kRequestDispatchSamplerStageCount; ++stage) {
+                if (hooks.apply_sampler_state != nullptr) {
+                    hooks.apply_sampler_state(&state, stage, clamped, 0u, hooks.user_data);
+                }
+            }
+            state.sampler_filter_9a8 = 0u;
+        }
+        return 1u;
+    }
+
+    case 5u: {
+        float selected = hooks.case5_scales.scale_default_a06558;
+        switch (payload.dword_04) {
+        case 0u:
+            selected = hooks.case5_scales.scale_0_a064e0;
+            break;
+        case 1u:
+            selected = hooks.case5_scales.scale_1_a06508;
+            break;
+        case 2u:
+            selected = hooks.case5_scales.scale_default_a06558;
+            break;
+        case 3u:
+            selected = hooks.case5_scales.scale_3_a06618;
+            break;
+        case 4u:
+            selected = hooks.case5_scales.scale_4_a066f8;
+            break;
+        default:
+            selected = hooks.case5_scales.scale_default_a06558;
+            break;
+        }
+        if (hooks.resize_resources_override != nullptr) {
+            return hooks.resize_resources_override(hooks.resource_pool, selected, 1u,
+                                                   hooks.user_data);
+        }
+        if (hooks.resource_pool != nullptr) {
+            return resize_request_resources(*hooks.resource_pool, selected, 1u,
+                                            hooks.resource_resize_hooks);
+        }
+        return 0u;
+    }
+
+    case 6u:
+        state.shutting_down_ba0 = 1u;
+        return 1u;
+
+    case 7u: {
+        if (payload.target_04 != nullptr) {
+            payload.target_04->byte_1e = payload.flag_08;
+            payload.target_04->byte_1f = payload.byte_09;
+            payload.target_04->byte_20 = payload.byte_0a;
+        }
+        return hooks.handle_case7 != nullptr
+                   ? hooks.handle_case7(payload.target_04, hooks.user_data)
+                   : 0u;
+    }
+
+    default:
+        return 0u;
+    }
+}
+
 } // namespace rr::recovered::worker

@@ -78,6 +78,17 @@
 //   - worker-byte-vector-append             (VA 0x5C20E0, RVA 0x1C20E0, source-1210)
 //   - worker-narrow-range-replace           (VA 0x5C2140, RVA 0x1C2140, source-1292)
 //   - worker-string-compose                 (VA 0x5C21D0, RVA 0x1C21D0, source-1268)
+//   - worker-frame-step                     (VA 0x492860, RVA 0x92860, worker_frame_step.S)
+//   - worker-queue                          (VA 0x528930, RVA 0x127930, worker_queue.S)
+//   - worker-thread-create-b                (VA 0x5A1850, RVA 0x1A0850, worker_thread_create_b.S)
+//   - worker-wide-service-action            (VA 0x44F5B0, RVA 0x4F5B0, worker_wide_service_action.S)
+//   - record12-vector-append                (VA 0x4295D0, RVA 0x295D0, record12_vector_append.S)
+//   - record68-reallocate                   (VA 0x509DC0, RVA 0x109DC0, record68_reallocate.S)
+//   - request-buffers-ensure-capacity       (VA 0x509BE0, RVA 0x109BE0, request_buffers_ensure_capacity.S)
+//   - request-resource-prepare              (VA 0x528D10, RVA 0x127D10, request_resource_prepare.S)
+//   - resize-resources                      (VA 0x528F80, RVA 0x127F80, resize_resources.S)
+//   - request-cleanup                       (VA 0x4A1BC0, RVA 0xA1BC0, request_cleanup.S)
+//   - request-dispatch                      (VA 0x4A1900, RVA 0xA1900, request_dispatch.S)
 //
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -96,6 +107,26 @@ inline constexpr std::uint32_t kAppWorkerOuterVtable = 0x009fe654u;
 inline constexpr std::uint32_t kAppWorkerInnerVtable = 0x009fe644u;
 inline constexpr std::uint32_t kWorkerEmbeddedVtable = 0x009fb588u;
 inline constexpr std::uint32_t kWorkerResourceListVtable = 0x00a05a40u;
+inline constexpr std::uint32_t kSecondaryWorkerThreadVtable = 0x00a05a8cu;
+inline constexpr std::uint32_t kSecondaryWorkerSpinCount = 0x80001000u;
+inline constexpr std::uint32_t kMessageBoxIconError = 0x00000010u;
+inline constexpr float kWorkerFrameStepDivisorMs = 1000.0f; // rodata 0xa0680c
+inline constexpr std::uint32_t kWorkerFrameStepDoneState = 4u;
+inline constexpr std::uint32_t kRequestRecord68MaxCapacity = 0x03c3c3c3u;
+inline constexpr std::uint32_t kRequestBufferMinRecord68 = 0x400u;
+inline constexpr std::uint32_t kRequestBufferMinSecondaryU32 = 0x1000u;
+inline constexpr std::uint32_t kRequestBufferMinPrimaryU32 = 0x200u;
+inline constexpr std::uint32_t kRequestTextureEntryMaxCapacity = 0x0cccccccu;
+inline constexpr std::uint32_t kRequestResourceMinRecords40Primary = 0x4000u;
+inline constexpr std::uint32_t kRequestResourceMinU32 = 0x4000u;
+inline constexpr std::uint32_t kRequestResourceMinRecords40Secondary = 0x40u;
+inline constexpr std::uint32_t kRequestTextureUsageRenderTarget = 1u;
+inline constexpr std::uint32_t kRequestTextureFormatA8R8G8B8 = 0x15u;
+inline constexpr std::uint32_t kRequestTexturePoolDefault = 0u;
+inline constexpr float kRequestDispatchCase5Scale1 = 0.5f;       // rodata 0xa06508
+inline constexpr float kRequestDispatchCase5ScaleDefault = 1.0f; // rodata 0xa06558
+inline constexpr float kRequestDispatchCase5Scale3 = 2.0f;       // rodata 0xa06618
+inline constexpr std::uint32_t kRequestDispatchSamplerStageCount = 16u;
 inline constexpr std::uint32_t kWorkerViewDefaultVbtableAddr = 0x009fa5a0u;
 inline constexpr std::uint32_t kWorkerViewVirtualBaseInitVtable = 0x00ba20bcu;
 inline constexpr std::uint32_t kWorkerViewVirtualVtable = 0x009fa59cu;
@@ -384,6 +415,11 @@ struct WorkerQueueContext {
     std::uint8_t cleaning = 0;                                         // original +0x2d10
     std::uint8_t flag1 = 0;                                            // original +0x2d11
     std::uint8_t flag2 = 0;                                            // original +0x2d12
+    std::uint32_t flags_0c = 0;                                        // original +0x000c
+    std::uint32_t frame_result_24 = 0;                                 // original +0x0024
+    std::uint32_t frame_state_90 = 0;                                  // original +0x0090
+    std::uint32_t last_counter_ms_98 = 0;                              // original +0x0098
+    float frame_delta_seconds_9c = 0.0f;                               // original +0x009c
 };
 
 /// Explicit OS synchronization hooks for worker_request (VA 0x4a1870).
@@ -1878,5 +1914,514 @@ ApplicationWorkerObject* initialize_application_worker_singleton(
 /// (opcode 6) via linked `worker_request`.
 void stop_application_worker(WorkerQueueContext& ctx,
                              const ApplicationWorkerStopHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Worker frame step, deferred queue processing, secondary worker thread
+// creation, wide service error action, OpaqueRecord12 append, RequestRecord68
+// reallocation, request buffer reservation, request texture pool prepare and
+// resize, aux-target cleanup, and request opcode 0..7 dispatch
+// (Decomp/native/{worker_frame_step,worker_queue,worker_thread_create_b,
+//  worker_wide_service_action,record12_vector_append,record68_reallocate,
+//  request_buffers_ensure_capacity,request_resource_prepare,resize_resources,
+//  request_cleanup,request_dispatch}.S).
+// ---------------------------------------------------------------------------
+
+/// Explicit hooks for worker_frame_step (VA 0x492860, Decomp/native/worker_frame_step.S).
+/// When collect_override / flush_override are null, linked collect_slot / flush_slot
+/// are called directly using `thread_state` (and `clock` for flush).
+struct WorkerFrameStepHooks {
+    void (*query_performance_counter)(std::int64_t* out_counter, void* user_data) = nullptr;
+    double frequency = 1.0; // original global 0xc00b50
+    std::uint32_t (*collect_override)(WorkerQueueContext* ctx, void* user_data) = nullptr;
+    void (*update_worker)(WorkerQueueContext* ctx, std::uint32_t arg, void* user_data) = nullptr; // VA 0x4987c0
+    void (*flush_override)(WorkerQueueContext* ctx, std::uint8_t flag, void* user_data) = nullptr;
+    std::uint8_t* global_flag = nullptr; // original global 0xbfcbbb
+    WorkerThreadState* thread_state = nullptr;
+    WorkerClock* clock = nullptr;
+    WorkerCollectHooks collect_hooks{};
+    WorkerFlushHooks flush_hooks{};
+    void* user_data = nullptr;
+};
+
+/// One 40-byte (0x28) queued record entry processed by process_worker_queue
+/// (VA 0x528930, Decomp/native/worker_queue.S).
+/// Uses InlineNarrowText (+0x00..+0x17) from common/types.hpp; when capacity >= 16,
+/// text.buffer holds a heap `char*` via narrow_text_c_str().
+struct WorkerQueuedRecord40 {
+    InlineNarrowText text{};     // original +0x00..+0x17
+    std::uint32_t field_18 = 0;  // original +0x18
+    std::uint32_t second_1c = 0; // original +0x1c (3rd arg to dispatch_queue_record)
+    std::uint32_t first_20 = 0;  // original +0x20 (1st arg to dispatch_queue_record)
+    std::uint32_t field_24 = 0;  // original +0x24
+};
+static_assert(sizeof(WorkerQueuedRecord40) == 0x28u, "WorkerQueuedRecord40 size mismatch");
+
+/// One 24-byte (0x18 on x86) deferred queue bucket in the lazily allocated
+/// 3-bucket array at 0xbfcc6c (VA 0x528930, Decomp/native/worker_queue.S).
+struct WorkerQueueBucket {
+    std::uint8_t enabled = 0;              // original +0x00
+    std::uint32_t counter_04 = 0;          // original +0x04
+    std::uint32_t counter_08 = 0;          // original +0x08
+    WorkerQueuedRecord40* begin = nullptr; // original +0x0c
+    WorkerQueuedRecord40* end = nullptr;   // original +0x10
+    WorkerQueuedRecord40* capacity_end = nullptr; // original +0x14
+};
+
+/// Explicit hooks for process_worker_queue (VA 0x528930, Decomp/native/worker_queue.S).
+struct WorkerQueueProcessHooks {
+    WorkerQueueContext* context = nullptr;               // original global 0xbfcc40
+    WorkerQueueBucket** buckets_slot = nullptr;          // original global 0xbfcc6c
+    const std::uint8_t* global_flag = nullptr;           // original global 0xbfcbbb
+    std::uint8_t (*check_skip_index0)(WorkerQueueContext* ctx, void* user_data) = nullptr; // vtable +0x168
+    WorkerQueueBucket* (*allocate_buckets)(void* user_data) = nullptr;                     // 3 buckets (0x48 bytes)
+    void (*destroy_entry_range)(WorkerQueuedRecord40* first,
+                                WorkerQueuedRecord40* last,
+                                void* user_data) = nullptr; // VA 0x507f60
+    void (*deallocate_text)(void* ptr, void* user_data) = nullptr; // operator delete 0x92d4b0
+    void (*dispatch_override)(WorkerQueueContext* ctx,
+                              std::uint32_t first,
+                              const char* text,
+                              std::uint32_t second,
+                              std::uint32_t bucket_index,
+                              void* user_data) = nullptr;
+    WorkerDispatchHooks dispatch_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Portable representation of the secondary worker thread object initialized by
+/// create_secondary_worker_thread (VA 0x5a1850, Decomp/native/worker_thread_create_b.S).
+struct SecondaryWorkerThread {
+    std::uint32_t vtable_address = 0; // original +0x00 (set to 0xa05a8c)
+    std::uint32_t priority = 0;       // original +0x04
+    std::uint32_t thread_handle = 0;  // original +0x08
+    std::uint32_t thread_id = 0;      // original +0x0c
+    std::uint8_t critical_section[0x18]{}; // original +0x10..+0x27
+    std::uint32_t event_28 = 0;       // original +0x28
+    std::uint32_t event_2c = 0;       // original +0x2c
+    std::uint32_t field_30 = 0;       // original +0x30 (set to 0xffffffff)
+    std::uint32_t field_34 = 0;       // original +0x34 (set to 0xffffffff)
+    std::uint32_t field_38 = 0;       // original +0x38
+    std::uint32_t field_3c = 0;       // original +0x3c
+    std::uint32_t field_40 = 0;       // original +0x40
+    std::uint32_t field_44 = 0;       // original +0x44
+    std::uint32_t field_1048 = 0;     // original +0x1048
+    std::uint8_t flag_104c = 0;       // original +0x104c
+    std::uint8_t flag_104d = 0;       // original +0x104d
+};
+
+/// Explicit hooks for create_secondary_worker_thread (VA 0x5a1850).
+struct SecondaryWorkerThreadHooks {
+    int (*initialize_critical_section_and_spin_count)(void* cs,
+                                                      std::uint32_t spin_count,
+                                                      void* user_data) = nullptr;
+    std::uint32_t (*create_event)(void* security_attributes,
+                                  int manual_reset,
+                                  int initial_state,
+                                  const char* name,
+                                  void* user_data) = nullptr;
+    std::uint32_t (*begin_thread)(void* security_attributes,
+                                  std::uint32_t stack_size,
+                                  std::uint32_t entry_address,
+                                  SecondaryWorkerThread* worker,
+                                  std::uint32_t init_flags,
+                                  std::uint32_t* out_thread_id,
+                                  void* user_data) = nullptr;
+    int (*set_thread_priority)(std::uint32_t thread_handle,
+                               int win32_priority,
+                               void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Portable MSVC-style UTF-16 SSO string (threshold capacity < 8 inline, >= 8 heap;
+/// VA 0x44f5b0, Decomp/native/worker_wide_service_action.S).
+struct WorkerWideText {
+    char16_t inline_buf[8]{};
+    char16_t* heap_buf = nullptr;
+    std::uint32_t length = 0;
+    std::uint32_t capacity = 7;
+};
+
+/// Explicit hooks for show_worker_wide_service_error (VA 0x44f5b0).
+struct WorkerWideServiceErrorHooks {
+    void* (*get_service)(void* user_data) = nullptr; // VA 0x6d86bb
+    const char16_t* (*get_service_title)(void* service,
+                                         std::uint32_t flag,
+                                         void* user_data) = nullptr; // vtable +0xc
+    void (*construct_wide_string)(WorkerWideText* out,
+                                  const char16_t* source,
+                                  void* user_data) = nullptr; // VA 0x44f490
+    int (*message_box_w)(void* hwnd,
+                         const char16_t* text,
+                         const char16_t* caption,
+                         std::uint32_t flags,
+                         void* user_data) = nullptr; // MessageBoxW 0x92d594
+    void (*deallocate_wide)(void* ptr, void* user_data) = nullptr; // operator delete 0x92d4b0
+    void* user_data = nullptr;
+};
+
+/// Opaque 68-byte (0x44) request buffer record (VA 0x509dc0,
+/// Decomp/native/record68_reallocate.S).
+struct RequestRecord68 {
+    std::uint8_t bytes[68]{};
+};
+static_assert(sizeof(RequestRecord68) == 68u, "RequestRecord68 size mismatch");
+
+/// Three-pointer dynamic vector of 68-byte request records (VA 0x509dc0).
+struct RequestRecord68Vector {
+    std::uint8_t* begin = nullptr;
+    std::uint8_t* end = nullptr;
+    std::uint8_t* capacity_end = nullptr;
+};
+
+/// Three-pointer dynamic vector of 32-bit request buffer indices (VAs 0x509be0, 0x528d10).
+struct RequestU32Vector {
+    std::uint32_t* begin = nullptr;
+    std::uint32_t* end = nullptr;
+    std::uint32_t* capacity_end = nullptr;
+};
+
+/// Explicit hooks for reallocate_request_record68_vector (VA 0x509dc0).
+struct RequestRecord68VectorHooks {
+    void* (*allocate)(std::uint32_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    std::uint8_t* (*copy_range)(const std::uint8_t* first,
+                                const std::uint8_t* last,
+                                std::uint8_t* destination,
+                                void* user_data) = nullptr; // VA 0x509e60
+    void* user_data = nullptr;
+};
+
+/// Three-vector request buffer set managed by ensure_request_buffers_capacity
+/// (VA 0x509be0, Decomp/native/request_buffers_ensure_capacity.S; global 0xbfcc70).
+struct RequestBufferSet {
+    RequestU32Vector primary_u32_00{};     // original +0x00..+0x0b (min 0x200)
+    RequestRecord68Vector records68_0c{};  // original +0x0c..+0x17 (min 0x400)
+    RequestU32Vector secondary_u32_18{};   // original +0x18..+0x23 (min 0x1000)
+};
+
+/// Explicit hooks for ensure_request_buffers_capacity (VA 0x509be0).
+struct RequestBufferEnsureHooks {
+    bool (*reallocate_record68_override)(RequestRecord68Vector* vec,
+                                         std::uint32_t capacity,
+                                         void* user_data) = nullptr;
+    bool (*reallocate_u32)(RequestU32Vector* vec,
+                           std::uint32_t capacity,
+                           void* user_data) = nullptr; // VA 0x426800
+    RequestRecord68VectorHooks record68_hooks{};
+    void* user_data = nullptr;
+};
+
+/// One 20-byte (on x86) render-target texture slot in RequestResourcePool
+/// (VAs 0x528d10, 0x528f80; Decomp/native/request_resource_prepare.S, resize_resources.S).
+struct RequestTextureEntry {
+    void* texture = nullptr;              // original +0x00 (COM pointer)
+    std::uint32_t field_04 = 0;           // original +0x04 (cleared to 0)
+    std::uint32_t field_08 = 0;           // original +0x08 (cleared to 0)
+    std::uint32_t field_0c = 0;           // original +0x0c
+    std::uint32_t field_10 = 0xffffffffu; // original +0x10 (set to -1)
+};
+
+/// Three-pointer dynamic vector of RequestTextureEntry slots (VAs 0x528d10, 0x528f80).
+struct RequestTextureEntryVector {
+    RequestTextureEntry* begin = nullptr;
+    RequestTextureEntry* end = nullptr;
+    RequestTextureEntry* capacity_end = nullptr;
+};
+
+/// Request resource pool object at global 0xbfcd00 (VAs 0x528d10, 0x528f80).
+struct RequestResourcePool {
+    RequestTextureEntryVector entries_0c{};  // original +0x0c..+0x17
+    WorkerRecord40Vector records40_18{};     // original +0x18..+0x23 (min 0x4000)
+    RequestU32Vector words_24{};             // original +0x24..+0x2f (min 0x4000)
+    WorkerRecord40Vector records40_30{};     // original +0x30..+0x3b (min 0x40)
+    float texture_scale_40 = 1.0f;           // original +0x40
+    std::uint8_t dirty_flag_44 = 0;          // original +0x44
+};
+
+/// Explicit hooks for prepare_request_resources (VA 0x528d10).
+struct RequestResourcePrepareHooks {
+    void* device = nullptr;                // original [0xbfcc44]+0x78
+    float base_texture_size_a06800 = 1.0f; // external rodata 0xa06800 (not guessed)
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    bool (*reallocate_entries)(RequestTextureEntryVector* vec,
+                               std::uint32_t capacity,
+                               void* user_data) = nullptr; // VA 0x52c750
+    bool (*reallocate_records40_18)(WorkerRecord40Vector* vec,
+                                    std::uint32_t capacity,
+                                    void* user_data) = nullptr; // VA 0x429850
+    bool (*reallocate_u32)(RequestU32Vector* vec,
+                           std::uint32_t capacity,
+                           void* user_data) = nullptr; // VA 0x426800
+    bool (*reallocate_records40_30)(WorkerRecord40Vector* vec,
+                                    std::uint32_t capacity,
+                                    void* user_data) = nullptr; // VA 0x52c880
+    std::uint32_t (*convert_size)(float scaled, void* user_data) = nullptr; // VA 0x8f8f50
+    std::int32_t (*create_texture)(void* device,
+                                   std::uint32_t width,
+                                   std::uint32_t height,
+                                   std::uint32_t levels,
+                                   std::uint32_t usage,
+                                   std::uint32_t format,
+                                   std::uint32_t pool,
+                                   void** out_texture,
+                                   void* shared_handle,
+                                   void* user_data) = nullptr; // device vtable +0x5c
+    void (*append_entry)(RequestTextureEntryVector* vec,
+                         const RequestTextureEntry* entry,
+                         void* user_data) = nullptr; // VA 0x52c610
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for resize_request_resources (VA 0x528f80).
+struct RequestResourceResizeHooks {
+    void* device = nullptr;                // original [0xbfcc44]+0x78
+    float base_texture_size_a06800 = 1.0f; // external rodata 0xa06800 (not guessed)
+    void (*release_texture)(void* texture, void* user_data) = nullptr; // COM vtable +0x08
+    std::uint32_t (*convert_size)(float scaled, void* user_data) = nullptr; // VA 0x8f8f50
+    std::int32_t (*create_texture)(void* device,
+                                   std::uint32_t width,
+                                   std::uint32_t height,
+                                   std::uint32_t levels,
+                                   std::uint32_t usage,
+                                   std::uint32_t format,
+                                   std::uint32_t pool,
+                                   void** out_texture,
+                                   void* shared_handle,
+                                   void* user_data) = nullptr; // device vtable +0x5c
+    void* user_data = nullptr;
+};
+
+/// State fields accessed by cleanup_request_aux_targets (VA 0x4a1bc0) and
+/// dispatch_worker_request (VA 0x4a1900) on the main graphics/request owner.
+struct RequestDispatchState {
+    std::uint32_t max_anisotropy_ec = 0;  // original +0x0ec
+    std::uint32_t width_1b8 = 0;          // original +0x1b8
+    std::uint32_t height_1bc = 0;         // original +0x1bc
+    void* aux_a_texture_43c = nullptr;    // original +0x43c
+    void* aux_a_surface_440 = nullptr;    // original +0x440
+    void* aux_b_texture_444 = nullptr;    // original +0x444
+    void* aux_b_surface_448 = nullptr;    // original +0x448
+    std::uint32_t counter_4cc = 0;        // original +0x4cc
+    std::uint32_t anisotropy_9a4 = 0;     // original +0x9a4
+    std::uint8_t sampler_filter_9a8 = 0;  // original +0x9a8
+    std::uint8_t flag_a5c = 0;            // original +0xa5c
+    std::uint8_t flag_a5d = 0;            // original +0xa5d
+    std::uint8_t aux_a_enabled_a5e = 0;   // original +0xa5e
+    std::uint8_t aux_b_enabled_a5f = 0;   // original +0xa5f
+    std::uint8_t flag_a60 = 0;            // original +0xa60
+    std::uint8_t effect_enabled_a74 = 0;  // original +0xa74
+    std::uint8_t shutting_down_ba0 = 0;   // original +0xba0
+};
+
+/// Target object mutated by dispatch_worker_request opcode 7 (VA 0x4a1900).
+struct WorkerRequestTarget7 {
+    std::uint8_t byte_1e = 0; // original +0x1e
+    std::uint8_t byte_1f = 0; // original +0x1f
+    std::uint8_t byte_20 = 0; // original +0x20
+};
+
+/// Unified payload structure for dispatch_worker_request opcodes 0..7
+/// (VA 0x4a1900, Decomp/native/request_dispatch.S).
+struct WorkerRequestPayload {
+    std::uint32_t opcode = 0; // +0x00 (0..7)
+    // Case 0 fields:
+    std::uint8_t flag_08 = 0;              // +0x08 (also case 4 flag_a5d, case 7 byte_1e)
+    std::int32_t resource_count_0c = 0;    // +0x0c (also case 4 requested anisotropy)
+    std::uint32_t arg_10 = 0;              // +0x10 (also case 4 sampler_filter_10 in low byte)
+    std::uint8_t arg_16 = 0;               // +0x16
+    std::uint8_t arg_17 = 0;               // +0x17
+    std::uint8_t arg_18 = 0;               // +0x18
+    std::uint8_t arg_19 = 0;               // +0x19
+    std::uint8_t arg_1a = 0;               // +0x1a
+    std::uint8_t arg_1b = 0;               // +0x1b
+    std::uint32_t arg_1c = 0;              // +0x1c
+    std::uint32_t arg_20 = 0;              // +0x20
+    // Case 1 fields:
+    std::uint8_t case1_flag_04 = 0;        // +0x04
+    std::uint8_t case1_flag_05 = 0;        // +0x05
+    std::uint8_t case1_flag_06 = 0;        // +0x06
+    // Case 4 / Case 5 dword at +0x04:
+    std::uint32_t dword_04 = 0;            // +0x04 (case 4 manager_setting, case 5 scale_index)
+    // Case 7 fields:
+    WorkerRequestTarget7* target_04 = nullptr; // +0x04
+    std::uint8_t byte_09 = 0;              // +0x09
+    std::uint8_t byte_0a = 0;              // +0x0a
+};
+
+/// External rodata scale table for dispatch_worker_request case 5 (VA 0x4a1900).
+/// Known constants: scale_1 = 0.5f (0xa06508), scale_default = 1.0f (0xa06558),
+/// scale_3 = 2.0f (0xa06618). Unresolved rodata slots 0xa064e0 and 0xa066f8 are
+/// parameterized explicitly rather than guessed.
+struct RequestDispatchCase5Scales {
+    float scale_0_a064e0 = 0.0f;
+    float scale_1_a06508 = kRequestDispatchCase5Scale1;
+    float scale_default_a06558 = kRequestDispatchCase5ScaleDefault;
+    float scale_3_a06618 = kRequestDispatchCase5Scale3;
+    float scale_4_a066f8 = 0.0f;
+};
+
+/// Explicit hooks for cleanup_request_aux_targets (VA 0x4a1bc0).
+struct RequestCleanupHooks {
+    void (*release_com)(void* resource, void* user_data) = nullptr; // COM vtable +0x08
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for dispatch_worker_request (VA 0x4a1900).
+struct RequestDispatchHooks {
+    // Linked subsystem objects:
+    RequestResourcePool* resource_pool = nullptr; // original global 0xbfcd00
+    RequestBufferSet* buffer_set = nullptr;       // original global 0xbfcc70
+    std::uint32_t* manager_setting_260 = nullptr; // original [0xbfcd0c]+0x260
+    RequestDispatchCase5Scales case5_scales{};
+    // Case 0 callbacks:
+    void (*init_subsystem_5367c0)(std::uint32_t width,
+                                  std::uint32_t height,
+                                  std::uint8_t arg_16,
+                                  RequestDispatchState* state,
+                                  std::uint8_t arg_17,
+                                  std::uint8_t arg_18,
+                                  std::uint8_t arg_19,
+                                  std::uint32_t arg_1c,
+                                  std::uint32_t arg_20,
+                                  void* user_data) = nullptr;
+    void (*init_subsystem_52f560)(void* user_data) = nullptr;
+    void (*prepare_resources_override)(RequestResourcePool* pool,
+                                       std::int32_t count,
+                                       void* user_data) = nullptr;
+    void (*init_subsystem_540a00)(std::uint32_t arg_10, void* user_data) = nullptr;
+    void (*ensure_buffers_override)(RequestBufferSet* buffers, void* user_data) = nullptr;
+    std::uint8_t (*create_aux_target_a)(RequestDispatchState* state, void* user_data) = nullptr; // VA 0x4a56c0
+    std::uint8_t (*create_aux_target_b)(RequestDispatchState* state, void* user_data) = nullptr; // VA 0x4a5850
+    std::uint8_t (*create_effect_target)(RequestDispatchState* state, void* user_data) = nullptr; // VA 0x4a6330
+    // Case 1 callbacks:
+    void (*release_buffers_509c50)(RequestBufferSet* buffers, void* user_data) = nullptr;
+    void (*cleanup_subsystem_540bc0)(void* user_data) = nullptr;
+    void (*cleanup_subsystem_528e40)(RequestResourcePool* pool, void* user_data) = nullptr;
+    void (*cleanup_subsystem_52f5b0)(void* user_data) = nullptr;
+    void (*cleanup_subsystem_537530)(void* user_data) = nullptr;
+    std::uint8_t (*cleanup_override)(RequestDispatchState* state, void* user_data) = nullptr;
+    // Case 2 / Case 3 callbacks:
+    std::uint8_t (*handle_case2)(RequestDispatchState* state,
+                                 const WorkerRequestPayload* payload,
+                                 void* user_data) = nullptr; // VA 0x4a1cd0
+    std::uint8_t (*handle_case3)(RequestDispatchState* state,
+                                 const WorkerRequestPayload* payload,
+                                 void* user_data) = nullptr; // VA 0x4a2130
+    // Case 4 callback:
+    void (*apply_sampler_state)(RequestDispatchState* state,
+                                std::uint32_t stage,
+                                std::uint32_t arg2,
+                                std::uint32_t arg3,
+                                void* user_data) = nullptr; // VA 0x4adb10
+    // Case 5 callback:
+    std::uint8_t (*resize_resources_override)(RequestResourcePool* pool,
+                                              float scale,
+                                              std::uint8_t allow_fallback,
+                                              void* user_data) = nullptr;
+    // Case 7 callback:
+    std::uint8_t (*handle_case7)(WorkerRequestTarget7* target, void* user_data) = nullptr; // VA 0x525560
+    // Linked sub-hooks:
+    RequestResourcePrepareHooks resource_prepare_hooks{};
+    RequestBufferEnsureHooks buffer_ensure_hooks{};
+    RequestCleanupHooks cleanup_hooks{};
+    RequestResourceResizeHooks resource_resize_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Executes one worker frame timing/collect/update/flush step (original VA 0x492860,
+/// RVA 0x92860, Decomp/native/worker_frame_step.S): returns 1 immediately when
+/// `ctx.active != 0`; otherwise samples QPC three times around linked `collect_slot`,
+/// `update_worker(0)`, and linked `flush_slot(0)`, updates `frame_result_24`,
+/// `last_counter_ms_98`, `frame_delta_seconds_9c` (divided by 1000.0f), sets
+/// `frame_state_90 = 4`, publishes `(flags_0c >> 3) & 1` to `*hooks.global_flag`,
+/// and returns `frame_result_24`.
+std::uint32_t worker_frame_step(WorkerQueueContext& ctx,
+                                const WorkerFrameStepHooks& hooks = {});
+
+/// Processes one deferred queue bucket (original VA 0x528930, RVA 0x127930,
+/// Decomp/native/worker_queue.S): skips bucket 0 when `check_skip_index0` returns
+/// nonzero, lazily allocates the 3-bucket array, copies `*hooks.global_flag` to
+/// `bucket.enabled`, clears when disabled, or dispatches every 40-byte entry via
+/// linked `dispatch_queue_record` (re-reading begin/end each step) and releases
+/// heap strings before resetting counters and `end = begin`.
+void process_worker_queue(std::uint32_t bucket_index,
+                          const WorkerQueueProcessHooks& hooks = {});
+
+/// Initializes a SecondaryWorkerThread (original VA 0x5a1850, RVA 0x1a0850,
+/// Decomp/native/worker_thread_create_b.S): sets vtable 0xa05a8c, initializes the
+/// critical section with spin count 0x80001000, sets sentinel fields, creates two
+/// auto-reset events, launches `_beginthreadex` with entry 0x48dc50, and maps
+/// priority {0,1,2,other} -> {-1,0,1,0} when handle != 0xffffffff, returning `&worker`.
+SecondaryWorkerThread* create_secondary_worker_thread(
+    SecondaryWorkerThread& worker,
+    const SecondaryWorkerThreadHooks& hooks = {});
+
+/// Displays a wide error message box for a worker service error (original VA 0x44f5b0,
+/// RVA 0x4f5b0, Decomp/native/worker_wide_service_action.S): queries the service and
+/// vtable slot +0xc with flag 1, constructs a local WorkerWideText caption, calls
+/// MessageBoxW(nullptr, message, caption, 0x10), and frees the caption buffer if heap.
+void show_worker_wide_service_error(const WorkerWideText& message,
+                                    const WorkerWideServiceErrorHooks& hooks = {});
+
+/// Alias-aware append of one OpaqueRecord12 into an OpaqueRecord12Vector (original
+/// VA 0x4295d0, RVA 0x295d0, Decomp/native/record12_vector_append.S): preserves
+/// element index when `value` aliases `[begin, end)`, grows via linked
+/// `ensure_opaque_record12_vector_spare`, copies 8+4 bytes when `end` is non-null,
+/// and advances `end` by 12. Completes all `Decomp/native/record12_*.S` routines.
+bool append_opaque_record12(OpaqueRecord12Vector& vector,
+                            const OpaqueRecord12* value,
+                            const OpaqueRecord12VectorHooks& hooks = {});
+
+/// Reallocates a RequestRecord68Vector to `capacity` 68-byte records (original
+/// VA 0x509dc0, RVA 0x109dc0, Decomp/native/record68_reallocate.S): guards
+/// `capacity > 0x03c3c3c3`, allocates `capacity * 68` bytes, copies existing records,
+/// frees old storage, and updates `begin`/`capacity_end`/`end`. Completes all
+/// `Decomp/native/record68_*.S` routines.
+bool reallocate_request_record68_vector(RequestRecord68Vector& vector,
+                                        std::uint32_t capacity,
+                                        const RequestRecord68VectorHooks& hooks = {});
+
+/// Ensures minimum capacities across a RequestBufferSet (original VA 0x509be0,
+/// RVA 0x109be0, Decomp/native/request_buffers_ensure_capacity.S) in exact order:
+/// `records68_0c` >= 0x400 via linked `reallocate_request_record68_vector`,
+/// `secondary_u32_18` >= 0x1000, and `primary_u32_00` >= 0x200.
+bool ensure_request_buffers_capacity(RequestBufferSet& buffers,
+                                     const RequestBufferEnsureHooks& hooks = {});
+
+/// Reserves request resource vectors and creates `count` square render-target
+/// textures (original VA 0x528d10, RVA 0x127d10,
+/// Decomp/native/request_resource_prepare.S): returns immediately for `count <= 0`,
+/// reserves `entries_0c` (guarding `> 0x0ccccccc`), `records40_18` (0x4000),
+/// `words_24` (0x4000), and `records40_30` (0x40), clears `dirty_flag_44`, and
+/// appends each succeeded A8R8G8B8 render-target texture entry.
+bool prepare_request_resources(RequestResourcePool& pool,
+                               std::int32_t count,
+                               const RequestResourcePrepareHooks& hooks = {});
+
+/// Releases and recreates all render-target textures in `pool.entries_0c` at a new
+/// scale (original VA 0x528f80, RVA 0x127f80, Decomp/native/resize_resources.S):
+/// recursively restores the previous scale with `allow_fallback = 0` and returns 0
+/// on failure when `allow_fallback != 0`, and retries the current slot without
+/// advancing when `allow_fallback == 0`.
+std::uint8_t resize_request_resources(RequestResourcePool& pool,
+                                      float new_scale,
+                                      std::uint8_t allow_fallback,
+                                      const RequestResourceResizeHooks& hooks = {});
+
+/// Releases and zeroes the four auxiliary render-target COM pointers on
+/// RequestDispatchState in exact original order (+0x440, +0x43c, +0x448, +0x444;
+/// original VA 0x4a1bc0, RVA 0xa1bc0, Decomp/native/request_cleanup.S), returning 1.
+std::uint8_t cleanup_request_aux_targets(RequestDispatchState& state,
+                                         const RequestCleanupHooks& hooks = {});
+
+/// Dispatches synchronous worker request opcodes 0..7 on RequestDispatchState
+/// (original VA 0x4a1900, RVA 0xa1900, Decomp/native/request_dispatch.S), linking
+/// `prepare_request_resources`, `ensure_request_buffers_capacity`,
+/// `cleanup_request_aux_targets`, and `resize_request_resources`, and returning 0
+/// for out-of-range opcodes (> 7).
+std::uint8_t dispatch_worker_request(RequestDispatchState& state,
+                                     const WorkerRequestPayload& payload,
+                                     const RequestDispatchHooks& hooks = {});
 
 } // namespace rr::recovered::worker
