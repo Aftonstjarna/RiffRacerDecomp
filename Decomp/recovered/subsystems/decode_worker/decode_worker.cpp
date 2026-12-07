@@ -60,6 +60,39 @@ void write_u32_le(std::uint8_t* dst, std::uint32_t value) {
     dst[3] = static_cast<std::uint8_t>((value >> 24u) & 0xffu);
 }
 
+std::uint32_t read_u32_le(const std::uint8_t* src) {
+    return static_cast<std::uint32_t>(src[0]) |
+           (static_cast<std::uint32_t>(src[1]) << 8u) |
+           (static_cast<std::uint32_t>(src[2]) << 16u) |
+           (static_cast<std::uint32_t>(src[3]) << 24u);
+}
+
+void write_f64(std::uint8_t* dst, double value) {
+    std::memcpy(dst, &value, sizeof(value));
+}
+
+void* alloc_audio_block(std::size_t bytes, const AudioAllocatorHooks& hooks) {
+    if (hooks.allocate_block != nullptr) {
+        return hooks.allocate_block(bytes, hooks.user_data);
+    }
+    return std::malloc(bytes);
+}
+
+void* realloc_audio_block(void* block, std::size_t bytes, const AudioAllocatorHooks& hooks) {
+    if (hooks.reallocate_block != nullptr) {
+        return hooks.reallocate_block(block, bytes, hooks.user_data);
+    }
+    return std::realloc(block, bytes);
+}
+
+void free_audio_block(void* block, const AudioAllocatorHooks& hooks) {
+    if (hooks.free_block != nullptr) {
+        hooks.free_block(block, hooks.user_data);
+        return;
+    }
+    std::free(block);
+}
+
 } // namespace
 
 DecodeWorkerThread* scalar_deleting_destructor(DecodeWorkerThread* worker,
@@ -927,6 +960,8 @@ std::int32_t audio_decoder_reset_state(AudioDecoder* decoder,
     }
     if (hooks.reset_stream != nullptr) {
         hooks.reset_stream(decoder, hooks.user_data);
+    } else {
+        audio_decoder_reset_stream(decoder, hooks.reset_stream_hooks);
     }
     if (hooks.heap_buffer_4d40 != nullptr) {
         if (*hooks.heap_buffer_4d40 != nullptr) {
@@ -1122,6 +1157,455 @@ std::int32_t audio_callback_backend_select(AudioDecoder* decoder,
     }
     const std::int32_t init_result = init_cb(decoder, hooks.user_data);
     return init_result >= 0 ? 0 : -1;
+}
+
+int audio_storage_resize(AudioStorage* storage,
+                         std::uint32_t new_size,
+                         const AudioAllocatorHooks& hooks) {
+    if (storage == nullptr) {
+        return 0;
+    }
+    if (new_size == 0u) {
+        if (storage->size != 0u && storage->data != nullptr) {
+            free_audio_block(storage->data, hooks);
+        }
+        storage->data = nullptr;
+        storage->size = 0u;
+        storage->fill = 0u;
+        return 1;
+    }
+    if (storage->size == new_size) {
+        return 1;
+    }
+    void* const resized =
+        storage->data != nullptr
+            ? realloc_audio_block(storage->data, static_cast<std::size_t>(new_size), hooks)
+            : alloc_audio_block(static_cast<std::size_t>(new_size), hooks);
+    if (resized == nullptr) {
+        return 0;
+    }
+    storage->size = new_size;
+    storage->data = static_cast<std::uint8_t*>(resized);
+    return 1;
+}
+
+void audio_record32_dispose_buffers(AudioRecord32* record,
+                                    const AudioAllocatorHooks& hooks) {
+    if (record == nullptr) {
+        return;
+    }
+    // Original frees second (+0x14) before first (+0x08).
+    if (record->second.data != nullptr) {
+        free_audio_block(record->second.data, hooks);
+    }
+    record->second.data = nullptr;
+    record->second.size = 0u;
+    record->second.fill = 0u;
+    if (record->first.data != nullptr) {
+        free_audio_block(record->first.data, hooks);
+    }
+    record->first.data = nullptr;
+    record->first.size = 0u;
+    record->first.fill = 0u;
+}
+
+void audio_record32_array_clear(AudioRecord32** records,
+                                std::uint32_t* count,
+                                const AudioAllocatorHooks& hooks) {
+    if (records == nullptr || count == nullptr) {
+        return;
+    }
+    for (std::uint32_t i = 0u; i < *count; ++i) {
+        if (*records == nullptr) {
+            break;
+        }
+        audio_record32_dispose_buffers(&(*records)[i], hooks);
+    }
+    // Original unconditionally passes *records to free before clearing both outputs.
+    free_audio_block(*records, hooks);
+    *records = nullptr;
+    *count = 0u;
+}
+
+AudioRecord32* audio_record32_append(AudioRecord32** records,
+                                     std::uint32_t* count,
+                                     const AudioAllocatorHooks& hooks) {
+    if (records == nullptr || count == nullptr) {
+        return nullptr;
+    }
+    const std::uint32_t new_count = *count + 1u;
+    const std::size_t bytes = static_cast<std::size_t>(new_count) * sizeof(AudioRecord32);
+    void* const raw =
+        *records != nullptr
+            ? realloc_audio_block(*records, bytes, hooks)
+            : alloc_audio_block(bytes, hooks);
+    if (raw == nullptr) {
+        return nullptr;
+    }
+    *records = static_cast<AudioRecord32*>(raw);
+    *count = new_count;
+    AudioRecord32* const elem = &(*records)[new_count - 1u];
+    // Preserve exact original initialization order; byte +0x07 (preserved_07) is untouched.
+    elem->second.data = nullptr;
+    elem->second.size = 0u;
+    elem->second.fill = 0u;
+    elem->first.data = nullptr;
+    elem->first.size = 0u;
+    elem->first.fill = 0u;
+    std::memset(elem->field_03, 0, sizeof(elem->field_03));
+    elem->field_00 = 0u;
+    elem->field_02 = 0u;
+    return elem;
+}
+
+void audio_record32_remove_last(AudioRecord32** records,
+                                std::uint32_t* count,
+                                const AudioRecord32RemoveHooks& hooks) {
+    if (records == nullptr || count == nullptr || *count < 1u) {
+        return;
+    }
+    if (*records != nullptr) {
+        AudioRecord32* const last = &(*records)[*count - 1u];
+        if (hooks.dispose_record != nullptr) {
+            hooks.dispose_record(last, hooks.user_data);
+        } else {
+            audio_record32_dispose_buffers(last, hooks.allocator_hooks);
+        }
+    }
+    const std::uint32_t current = *count;
+    if (current <= 1u) {
+        free_audio_block(*records, hooks.allocator_hooks);
+        *records = nullptr;
+        *count = 0u;
+        return;
+    }
+    const std::uint32_t reduced = current - 1u;
+    const std::size_t bytes = static_cast<std::size_t>(reduced) * sizeof(AudioRecord32);
+    void* const raw =
+        *records != nullptr
+            ? realloc_audio_block(*records, bytes, hooks.allocator_hooks)
+            : alloc_audio_block(bytes, hooks.allocator_hooks);
+    if (raw == nullptr) {
+        return;
+    }
+    *records = static_cast<AudioRecord32*>(raw);
+    *count = reduced;
+}
+
+void audio_record36_dispose_buffers(AudioRecord36* record,
+                                    const AudioAllocatorHooks& hooks) {
+    if (record == nullptr) {
+        return;
+    }
+    // Original frees second (+0x10), first (+0x04), then data (+0x20) without clearing data/data_size.
+    if (record->second.data != nullptr) {
+        free_audio_block(record->second.data, hooks);
+    }
+    record->second.data = nullptr;
+    record->second.size = 0u;
+    record->second.fill = 0u;
+    if (record->first.data != nullptr) {
+        free_audio_block(record->first.data, hooks);
+    }
+    record->first.data = nullptr;
+    record->first.size = 0u;
+    record->first.fill = 0u;
+    if (record->data != nullptr) {
+        free_audio_block(record->data, hooks);
+    }
+}
+
+void audio_record36_array_clear(AudioRecord36** records,
+                                std::uint32_t* count,
+                                const AudioAllocatorHooks& hooks) {
+    if (records == nullptr || count == nullptr) {
+        return;
+    }
+    for (std::uint32_t i = 0u; i < *count; ++i) {
+        if (*records == nullptr) {
+            break;
+        }
+        audio_record36_dispose_buffers(&(*records)[i], hooks);
+    }
+    // Original unconditionally passes *records to free before clearing both outputs.
+    free_audio_block(*records, hooks);
+    *records = nullptr;
+    *count = 0u;
+}
+
+AudioRecord36* audio_record36_append(AudioRecord36** records,
+                                     std::uint32_t* count,
+                                     const AudioAllocatorHooks& hooks) {
+    if (records == nullptr || count == nullptr) {
+        return nullptr;
+    }
+    const std::uint32_t new_count = *count + 1u;
+    const std::size_t bytes = static_cast<std::size_t>(new_count) * sizeof(AudioRecord36);
+    void* const raw =
+        *records != nullptr
+            ? realloc_audio_block(*records, bytes, hooks)
+            : alloc_audio_block(bytes, hooks);
+    if (raw == nullptr) {
+        return nullptr;
+    }
+    *records = static_cast<AudioRecord36*>(raw);
+    *count = new_count;
+    AudioRecord36* const elem = &(*records)[new_count - 1u];
+    // Preserve exact original initialization order; bytes +0x01..+0x03 (preserved_01) are untouched.
+    elem->second.data = nullptr;
+    elem->second.size = 0u;
+    elem->second.fill = 0u;
+    elem->first.data = nullptr;
+    elem->first.size = 0u;
+    elem->first.fill = 0u;
+    elem->field_00 = 0u;
+    elem->data_size = 0u;
+    elem->data = nullptr;
+    return elem;
+}
+
+void audio_record36_remove_last(AudioRecord36** records,
+                                std::uint32_t* count,
+                                const AudioRecord36RemoveHooks& hooks) {
+    if (records == nullptr || count == nullptr || *count < 1u) {
+        return;
+    }
+    if (*records != nullptr) {
+        AudioRecord36* const last = &(*records)[*count - 1u];
+        if (hooks.dispose_record != nullptr) {
+            hooks.dispose_record(last, hooks.user_data);
+        } else {
+            audio_record36_dispose_buffers(last, hooks.allocator_hooks);
+        }
+    }
+    const std::uint32_t current = *count;
+    if (current <= 1u) {
+        free_audio_block(*records, hooks.allocator_hooks);
+        *records = nullptr;
+        *count = 0u;
+        return;
+    }
+    const std::uint32_t reduced = current - 1u;
+    const std::size_t bytes = static_cast<std::size_t>(reduced) * sizeof(AudioRecord36);
+    void* const raw =
+        *records != nullptr
+            ? realloc_audio_block(*records, bytes, hooks.allocator_hooks)
+            : alloc_audio_block(bytes, hooks.allocator_hooks);
+    if (raw == nullptr) {
+        return;
+    }
+    *records = static_cast<AudioRecord36*>(raw);
+    *count = reduced;
+}
+
+void audio_decoder_reset_stream(AudioDecoder* decoder,
+                                const AudioDecoderResetStreamHooks& hooks) {
+    if (decoder == nullptr) {
+        return;
+    }
+    if (hooks.backend_reset != nullptr) {
+        hooks.backend_reset(decoder, hooks.user_data);
+    } else {
+        audio_backend_reset(decoder);
+    }
+
+    decoder->state_6d04 = 0u;
+    write_f64(&decoder->unknown_4D50[0x4d90u - 0x4d50u], 0.0);
+    decoder->state_6d08 = 0u;
+    decoder->metadata_state = 0u;
+    decoder->state_6d00 = 0u;
+
+    write_u32_le(&decoder->unknown_4CF8[0x4d28u - 0x4cf8u], 0xffffffffu);
+    write_u32_le(&decoder->unknown_4CF8[0x4d2cu - 0x4cf8u], 0xffffffffu);
+    write_u32_le(&decoder->unknown_4CF8[0x4d30u - 0x4cf8u], 0xffffffffu);
+    write_u32_le(&decoder->unknown_4CF8[0x4d38u - 0x4cf8u], 1u);
+    decoder->unknown_4CF8[0x4d3cu - 0x4cf8u] = 0u;
+    write_u32_le(&decoder->unknown_4CF8[0x4d34u - 0x4cf8u], 0u);
+
+    write_u32_le(&decoder->unknown_6EE0[0x6ee4u - 0x6ee0u], 0u);
+    write_u32_le(&decoder->unknown_6CB4[0x6cb4u - 0x6cb4u], 0u);
+    write_u32_le(&decoder->unknown_6CB4[0x6cb8u - 0x6cb4u], 0u);
+    write_u32_le(&decoder->unknown_4CF8[0x4d24u - 0x4cf8u], 0u);
+    write_u32_le(&decoder->unknown_6CB4[0x6cbcu - 0x6cb4u], 0u);
+
+    write_u32_le(&decoder->unknown_4D50[0x4d88u - 0x4d50u], 0u);
+    write_u32_le(&decoder->unknown_4D50[0x4d8cu - 0x4d50u], 0xffffffffu);
+    write_u32_le(&decoder->unknown_4CF8[0x4d1cu - 0x4cf8u], 0u);
+    write_u32_le(&decoder->unknown_4D50[0x4d98u - 0x4d50u], 0u);
+    write_u32_le(&decoder->unknown_4CF8[0x4d20u - 0x4cf8u], 0u);
+
+    write_f64(&decoder->unknown_4D50[0x4d68u - 0x4d50u], kAudioDecoderDefaultOutscale);
+    write_u32_le(&decoder->unknown_4D50[0x4d70u - 0x4d50u], 0xffffffffu);
+    write_u32_le(&decoder->unknown_4D50[0x4d74u - 0x4d50u], 0xffffffffu);
+    write_u32_le(&decoder->unknown_4D50[0x4d78u - 0x4d50u], 0u);
+    write_u32_le(&decoder->unknown_4D50[0x4d7cu - 0x4d50u], 0u);
+    write_u32_le(&decoder->unknown_4D50[0x4d80u - 0x4d50u], 0u);
+    write_u32_le(&decoder->unknown_4D50[0x4d84u - 0x4d50u], 0u);
+
+    const std::uint32_t negated_6ec8 =
+        0u - read_u32_le(&decoder->unknown_6EB8[0x6ec8u - 0x6eb8u]);
+    write_u32_le(&decoder->unknown_4D50[0x4d9cu - 0x4d50u], 0u);
+    write_u32_le(&decoder->unknown_6D0C[0x6d0cu - 0x6d0cu], 0u);
+    write_u32_le(&decoder->unknown_6D0C[0x6d14u - 0x6d0cu], negated_6ec8);
+    write_u32_le(&decoder->unknown_4CB8[0x4ce4u - 0x4cb8u], 0u);
+    write_u32_le(&decoder->unknown_6D0C[0x6d10u - 0x6d0cu], 0xffffffffu);
+
+    write_u32_le(&decoder->unknown_0000[0], 1u);
+    decoder->state_0004 = 0u;
+    write_u32_le(&decoder->unknown_6D0C[0x6d18u - 0x6d0cu], 0xffffffffu);
+    write_u32_le(&decoder->unknown_6D0C[0x6d2cu - 0x6d0cu], 0u);
+    write_u32_le(&decoder->unknown_6D0C[0x6d24u - 0x6d0cu], 0u);
+    write_u32_le(&decoder->unknown_6D0C[0x6d28u - 0x6d0cu], 0u);
+    write_u32_le(&decoder->unknown_6D0C[0x6d30u - 0x6d0cu], 0u);
+    write_u32_le(&decoder->unknown_6D0C[0x6d34u - 0x6d0cu], 0u);
+    write_u32_le(&decoder->unknown_6D0C[0x6d20u - 0x6d0cu], 0u);
+    write_u32_le(&decoder->unknown_6D0C[0x6d1cu - 0x6d0cu], 0u);
+    write_u32_le(&decoder->unknown_2438[0], 1u);
+
+    // Clear metadata arrays in original order: pictures (+0x6fa4), comments (+0x6f8c),
+    // extras (+0x6f9c), texts (+0x6f94), then clear_decoder_metadata.
+    AudioDecoderMetadataArrays local_arrays{};
+    AudioDecoderMetadataArrays* const arrays =
+        hooks.metadata_arrays != nullptr ? hooks.metadata_arrays : &local_arrays;
+    if (hooks.clear_record36_array != nullptr) {
+        hooks.clear_record36_array(&arrays->pictures, &arrays->picture_count, hooks.user_data);
+    } else if (hooks.metadata_arrays != nullptr) {
+        audio_record36_array_clear(&arrays->pictures, &arrays->picture_count, hooks.allocator_hooks);
+    }
+    if (hooks.clear_record32_array != nullptr) {
+        hooks.clear_record32_array(&arrays->comments, &arrays->comment_count, hooks.user_data);
+        hooks.clear_record32_array(&arrays->extras, &arrays->extra_count, hooks.user_data);
+        hooks.clear_record32_array(&arrays->texts, &arrays->text_count, hooks.user_data);
+    } else if (hooks.metadata_arrays != nullptr) {
+        audio_record32_array_clear(&arrays->comments, &arrays->comment_count, hooks.allocator_hooks);
+        audio_record32_array_clear(&arrays->extras, &arrays->extra_count, hooks.allocator_hooks);
+        audio_record32_array_clear(&arrays->texts, &arrays->text_count, hooks.allocator_hooks);
+    }
+
+    if (hooks.clear_metadata != nullptr) {
+        hooks.clear_metadata(decoder, hooks.user_data);
+    } else {
+        clear_decoder_metadata(decoder);
+    }
+
+    decoder->frame_repeats = 0u;
+    decoder->frame_read_prefix = 0u;
+    write_u32_le(&decoder->unknown_4D44[0x4d48u - 0x4d44u], 0xffffffffu);
+}
+
+std::int32_t audio_buffer_append(AudioChunkBuffer* buffer,
+                                 const void* source,
+                                 std::int32_t count,
+                                 const AudioBufferAppendHooks& hooks) {
+    if (buffer == nullptr) {
+        return kAudioBufferAppendAllocFailureStatus;
+    }
+    if (count <= 0) {
+        return 0;
+    }
+    const auto* src = static_cast<const std::uint8_t*>(source);
+    std::int32_t remaining = count;
+
+    for (;;) {
+        AudioChunk* const tail = buffer->last;
+        if (tail != nullptr && tail->length < tail->capacity) {
+            const std::int32_t avail = sub32(tail->capacity, tail->length);
+            const std::int32_t take = avail > remaining ? remaining : avail;
+            auto* const dst =
+                const_cast<std::uint8_t*>(tail->data) + static_cast<std::size_t>(tail->length);
+            if (hooks.copy_hooks.copy_bytes != nullptr) {
+                hooks.copy_hooks.copy_bytes(
+                    dst, src, static_cast<std::size_t>(take), hooks.copy_hooks.user_data);
+            } else {
+                std::memcpy(dst, src, static_cast<std::size_t>(take));
+            }
+            remaining = sub32(remaining, take);
+            tail->length = add32(tail->length, take);
+            buffer->length = add32(buffer->length, take);
+            src += static_cast<std::size_t>(take);
+        }
+
+        if (remaining <= 0) {
+            return 0;
+        }
+
+        AudioChunk* node = buffer->cached_head;
+        if (node != nullptr) {
+            buffer->cached_head = node->next;
+            node->next = nullptr;
+            node->length = 0;
+            buffer->other[kAudioChunkBufferCachedCountIndex] -= 1u;
+        } else {
+            std::uint32_t chunk_cap = buffer->other[kAudioChunkBufferChunkSizeIndex];
+            void* const raw_node = alloc_cache_block(sizeof(AudioChunk), hooks.cache_hooks);
+            if (raw_node != nullptr) {
+                node = static_cast<AudioChunk*>(raw_node);
+                const std::uint32_t rem_u = static_cast<std::uint32_t>(remaining);
+                if (rem_u > chunk_cap) {
+                    chunk_cap = rem_u;
+                }
+                node->capacity = signed_word(chunk_cap);
+                void* const payload =
+                    alloc_cache_block(static_cast<std::size_t>(chunk_cap), hooks.cache_hooks);
+                node->data = static_cast<const std::uint8_t*>(payload);
+                if (payload == nullptr) {
+                    free_cache_block(node, hooks.cache_hooks);
+                    node = nullptr;
+                } else {
+                    node->length = 0;
+                    node->next = nullptr;
+                }
+            }
+        }
+
+        if (node == nullptr) {
+            return kAudioBufferAppendAllocFailureStatus;
+        }
+
+        if (buffer->last != nullptr) {
+            buffer->last->next = node;
+            buffer->last = node;
+        } else {
+            if (buffer->first == nullptr) {
+                buffer->first = node;
+            }
+            buffer->last = node;
+        }
+    }
+}
+
+void audio_buffer_commit_consumed(AudioChunkBuffer* buffer,
+                                  const AudioBufferCacheHooks& hooks) {
+    if (buffer == nullptr) {
+        return;
+    }
+    AudioChunk* node = buffer->first;
+    while (node != nullptr) {
+        const std::int32_t cursor = buffer->cursor;
+        if (cursor < node->length) {
+            break;
+        }
+        AudioChunk* const next = node->next;
+        if (next == nullptr) {
+            buffer->last = nullptr;
+        }
+        const std::int32_t node_len = node->length;
+        buffer->other[kAudioChunkBufferCommittedBaseIndex] += static_cast<std::uint32_t>(node_len);
+        buffer->cursor = sub32(cursor, node_len);
+        buffer->length = sub32(buffer->length, node_len);
+        if (buffer->other[kAudioChunkBufferCachedCountIndex] <
+            buffer->other[kAudioChunkBufferCacheLimitIndex]) {
+            node->next = buffer->cached_head;
+            buffer->other[kAudioChunkBufferCachedCountIndex] += 1u;
+            buffer->cached_head = node;
+        } else {
+            free_cache_block(const_cast<std::uint8_t*>(node->data), hooks);
+            free_cache_block(node, hooks);
+        }
+        node = next;
+    }
+    buffer->first = node;
+    buffer->saved_cursor = buffer->cursor;
 }
 
 } // namespace rr::recovered::decode_worker

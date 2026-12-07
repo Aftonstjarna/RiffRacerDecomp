@@ -154,18 +154,25 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    lifecycle (`create_audio_decoder`, `reset_format_state`,
    `get_name_buffers`, `update_name_state`, `clear_decoder_metadata`,
    `audio_unavailable_callback`, `audio_decoder_reset_buffers`,
-   `audio_decoder_reset_state`, `audio_decoder_close_reset`), output buffer
+   `audio_decoder_reset_stream`, `audio_decoder_reset_state`,
+   `audio_decoder_close_reset`; completes all `Decomp/native/audio_decoder_*.S`
+   routines), `AudioStorage` resize (`audio_storage_resize`), complete
+   `AudioRecord32` and `AudioRecord36` metadata-array lifecycles
+   (`audio_record32_{dispose_buffers,array_clear,append,remove_last}`,
+   `audio_record36_{dispose_buffers,array_clear,append,remove_last}`; completes
+   all `Decomp/native/audio_record{32,36}_*.S` routines), output buffer
    packing and flag-selected sizing (`buffer_pack_high_three_bytes`,
    `audio_flag_selected_product`; `source-914`, `source-916`, completes
    `buffer-*`), audio memory seek/read callbacks, stream
    commit/query/read-exact/shift/append/backend-reset, buffered/callback
    backend init and select (`audio_buffered_backend_initialize`,
-   `audio_callback_backend_select`), chunk-buffer cache dispose/rebalance/reset
-   (`audio_buffer_dispose_cached`, `audio_buffer_rebalance_cache`,
-   `audio_buffer_reset`), buffer position adjust/advance
-   (`audio_buffer_adjust_position`, `audio_buffer_advance_position`), linked
-   chunk-buffer range read & buffered exact-read callback
-   (`audio_buffer_read_range`, `audio_buffered_read_exact_callback`), audio
+   `audio_callback_backend_select`), complete chunk-buffer cache, append,
+   commit, position, and range-read lifecycle (`audio_buffer_dispose_cached`,
+   `audio_buffer_rebalance_cache`, `audio_buffer_reset`,
+   `audio_buffer_append`, `audio_buffer_commit_consumed`,
+   `audio_buffer_adjust_position`, `audio_buffer_advance_position`,
+   `audio_buffer_read_range`, `audio_buffered_read_exact_callback`; completes
+   all `Decomp/native/audio_buffer_*.S` routines), audio
    input read dispatch & accumulating read loop (`audio_input_read_dispatch`,
    `audio_input_read_loop`), bitstream 16-bit reader (`audio_bitstream_read16`),
    frame header plausibility/compatibility (`audio_frame_header_plausible`,
@@ -175,7 +182,8 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    (`audio_index_compact_even`), stereo bridge, and Q15 resample phase & output
    count (`audio_resample_phase_at_count`, `audio_resample_output_count`,
    `source-246`..`source-2240` plus reviewed `Decomp/native/audio_*.S`;
-   completes the `audio-*` and `buffer-*` batch clusters).
+   completes the `audio-*` and `buffer-*` batch clusters as well as all
+   `Decomp/native/audio_{buffer,decoder,record32,record36}_*.S` routines).
 6. **`network/`** (`integrated`): `WsNetworkCloudStorage`, `WsNetworkHTTP`,
    `HttpConnection` reset, HTTP response string erase / request header append,
    cloud device select, `ApplicationService` ctor, and the four

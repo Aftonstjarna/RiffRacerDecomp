@@ -2726,6 +2726,808 @@ void test_audio_buffered_backend_initialize_and_callback_select() {
     }
 }
 
+struct AudioAllocSpy {
+    std::vector<std::string> events;
+    std::vector<void*> freed;
+    std::vector<std::size_t> alloc_sizes;
+    std::vector<std::size_t> realloc_sizes;
+    bool fail_alloc = false;
+    bool fail_realloc = false;
+    std::uint8_t fill_byte = 0u;
+    bool fill_new_memory = false;
+};
+
+void* spy_audio_alloc(std::size_t bytes, void* user_data) {
+    auto* env = static_cast<AudioAllocSpy*>(user_data);
+    env->events.push_back("malloc");
+    env->alloc_sizes.push_back(bytes);
+    if (env->fail_alloc) {
+        return nullptr;
+    }
+    const std::size_t alloc_bytes = bytes == 0u ? 1u : bytes;
+    void* const ptr = std::malloc(alloc_bytes);
+    if (ptr != nullptr && env->fill_new_memory && bytes > 0u) {
+        std::memset(ptr, env->fill_byte, bytes);
+    }
+    return ptr;
+}
+
+void* spy_audio_realloc(void* block, std::size_t bytes, void* user_data) {
+    auto* env = static_cast<AudioAllocSpy*>(user_data);
+    env->events.push_back("realloc");
+    env->realloc_sizes.push_back(bytes);
+    if (env->fail_realloc) {
+        return nullptr;
+    }
+    return std::realloc(block, bytes == 0u ? 1u : bytes);
+}
+
+void spy_audio_free(void* block, void* user_data) {
+    auto* env = static_cast<AudioAllocSpy*>(user_data);
+    env->events.push_back("free");
+    env->freed.push_back(block);
+    std::free(block);
+}
+
+void spy_audio_free_record_only(void* block, void* user_data) {
+    auto* env = static_cast<AudioAllocSpy*>(user_data);
+    env->events.push_back("free");
+    env->freed.push_back(block);
+}
+
+void test_audio_storage_resize() {
+    assert(audio_storage_resize(nullptr, 16u) == 0);
+
+    AudioAllocSpy env{};
+    AudioAllocatorHooks hooks{&spy_audio_alloc, &spy_audio_realloc, &spy_audio_free, &env};
+
+    // 1. new_size == 0 when size == 0 skips free even if data != nullptr, clears all 3 fields.
+    {
+        std::uint8_t dummy[4]{};
+        AudioStorage st{dummy, 0u, 9u};
+        assert(audio_storage_resize(&st, 0u, hooks) == 1);
+        assert(env.events.empty());
+        assert(st.data == nullptr && st.size == 0u && st.fill == 0u);
+    }
+
+    // 2. new_size == 0 when size != 0 and data == nullptr skips free, clears all 3 fields.
+    {
+        AudioStorage st{nullptr, 12u, 5u};
+        assert(audio_storage_resize(&st, 0u, hooks) == 1);
+        assert(env.events.empty());
+        assert(st.data == nullptr && st.size == 0u && st.fill == 0u);
+    }
+
+    // 3. Initial grow via malloc, same-size no-op, realloc grow, failure preservation, zero free.
+    {
+        AudioStorage st{nullptr, 0u, 7u};
+        env.fail_alloc = true;
+        assert(audio_storage_resize(&st, 16u, hooks) == 0);
+        assert(env.events == (std::vector<std::string>{"malloc"}));
+        assert(st.data == nullptr && st.size == 0u && st.fill == 7u);
+
+        env.events.clear();
+        env.fail_alloc = false;
+        assert(audio_storage_resize(&st, 16u, hooks) == 1);
+        assert(env.events == (std::vector<std::string>{"malloc"}));
+        assert(st.data != nullptr && st.size == 16u && st.fill == 7u);
+        std::uint8_t* const first_ptr = st.data;
+
+        // Same size returns 1 with no allocation.
+        env.events.clear();
+        assert(audio_storage_resize(&st, 16u, hooks) == 1);
+        assert(env.events.empty());
+        assert(st.data == first_ptr && st.size == 16u && st.fill == 7u);
+
+        // Failed realloc preserves existing pointer/size/fill.
+        env.fail_realloc = true;
+        assert(audio_storage_resize(&st, 32u, hooks) == 0);
+        assert(env.events == (std::vector<std::string>{"realloc"}));
+        assert(st.data == first_ptr && st.size == 16u && st.fill == 7u);
+
+        // Successful realloc updates data/size and preserves fill.
+        env.events.clear();
+        env.fail_realloc = false;
+        assert(audio_storage_resize(&st, 32u, hooks) == 1);
+        assert(env.events == (std::vector<std::string>{"realloc"}));
+        assert(st.data != nullptr && st.size == 32u && st.fill == 7u);
+        void* const second_ptr = st.data;
+
+        // Resize to 0 frees and clears all fields.
+        env.events.clear();
+        env.freed.clear();
+        assert(audio_storage_resize(&st, 0u, hooks) == 1);
+        assert(env.events == (std::vector<std::string>{"free"}));
+        assert(env.freed.size() == 1u && env.freed[0] == second_ptr);
+        assert(st.data == nullptr && st.size == 0u && st.fill == 0u);
+    }
+
+    // 4. Default hooks round-trip.
+    {
+        AudioStorage st{};
+        assert(audio_storage_resize(&st, 24u) == 1);
+        assert(st.data != nullptr && st.size == 24u);
+        st.fill = 10u;
+        assert(audio_storage_resize(&st, 48u) == 1);
+        assert(st.data != nullptr && st.size == 48u && st.fill == 10u);
+        assert(audio_storage_resize(&st, 0u) == 1);
+        assert(st.data == nullptr && st.size == 0u && st.fill == 0u);
+    }
+}
+
+struct RecordDisposeSpy {
+    int calls = 0;
+    void* last_record = nullptr;
+    std::uint32_t* mutate_count_target = nullptr;
+    std::uint32_t mutate_count_value = 0u;
+};
+
+void spy_dispose_record32(AudioRecord32* record, void* user_data) {
+    auto* spy = static_cast<RecordDisposeSpy*>(user_data);
+    ++spy->calls;
+    spy->last_record = record;
+    if (spy->mutate_count_target != nullptr) {
+        *spy->mutate_count_target = spy->mutate_count_value;
+    }
+}
+
+void spy_dispose_record36(AudioRecord36* record, void* user_data) {
+    auto* spy = static_cast<RecordDisposeSpy*>(user_data);
+    ++spy->calls;
+    spy->last_record = record;
+    if (spy->mutate_count_target != nullptr) {
+        *spy->mutate_count_target = spy->mutate_count_value;
+    }
+}
+
+void test_audio_record32_lifecycle() {
+    // Null guards.
+    audio_record32_dispose_buffers(nullptr);
+    audio_record32_array_clear(nullptr, nullptr);
+    assert(audio_record32_append(nullptr, nullptr) == nullptr);
+    audio_record32_remove_last(nullptr, nullptr);
+
+    // 1. dispose_buffers frees second (+0x14) before first (+0x08), preserving +0x00..+0x07.
+    {
+        std::uint8_t first_buf[4]{};
+        std::uint8_t second_buf[4]{};
+        AudioRecord32 rec{};
+        rec.field_00 = 0x1234u;
+        rec.field_02 = 0x56u;
+        rec.field_03[0] = 'T';
+        rec.field_03[3] = '2';
+        rec.preserved_07 = 0x7eu;
+        rec.first = {first_buf, 4u, 2u};
+        rec.second = {second_buf, 8u, 5u};
+
+        AudioAllocSpy env{};
+        AudioAllocatorHooks hooks{nullptr, nullptr, &spy_audio_free_record_only, &env};
+        audio_record32_dispose_buffers(&rec, hooks);
+        assert(env.freed.size() == 2u);
+        assert(env.freed[0] == second_buf);
+        assert(env.freed[1] == first_buf);
+        assert(rec.first.data == nullptr && rec.first.size == 0u && rec.first.fill == 0u);
+        assert(rec.second.data == nullptr && rec.second.size == 0u && rec.second.fill == 0u);
+        assert(rec.field_00 == 0x1234u && rec.field_02 == 0x56u);
+        assert(rec.field_03[0] == 'T' && rec.field_03[3] == '2' && rec.preserved_07 == 0x7eu);
+
+        // Null pointers are skipped cleanly.
+        env.freed.clear();
+        audio_record32_dispose_buffers(&rec, hooks);
+        assert(env.freed.empty());
+    }
+
+    // 2. append, remove_last, failure paths, and array_clear.
+    {
+        AudioAllocSpy env{};
+        env.fill_new_memory = true;
+        env.fill_byte = 0x5au;
+        AudioAllocatorHooks alloc_hooks{&spy_audio_alloc, &spy_audio_realloc, &spy_audio_free, &env};
+
+        AudioRecord32* arr = nullptr;
+        std::uint32_t count = 0u;
+
+        // Failed initial append leaves array/count unchanged.
+        env.fail_alloc = true;
+        assert(audio_record32_append(&arr, &count, alloc_hooks) == nullptr);
+        assert(arr == nullptr && count == 0u);
+
+        // First append uses malloc and preserves byte +7 (0x5a).
+        env.events.clear();
+        env.fail_alloc = false;
+        AudioRecord32* r0 = audio_record32_append(&arr, &count, alloc_hooks);
+        assert(r0 == &arr[0] && count == 1u);
+        assert(env.events == (std::vector<std::string>{"malloc"}));
+        assert(r0->field_00 == 0u && r0->field_02 == 0u);
+        assert(r0->field_03[0] == 0u && r0->field_03[3] == 0u);
+        assert(r0->preserved_07 == 0x5au);
+        assert(r0->first.data == nullptr && r0->second.data == nullptr);
+
+        // Failed second append (realloc failure) leaves existing array and count intact.
+        env.events.clear();
+        env.fail_realloc = true;
+        assert(audio_record32_append(&arr, &count, alloc_hooks) == nullptr);
+        assert(env.events == (std::vector<std::string>{"realloc"}));
+        assert(count == 1u && arr != nullptr);
+
+        // Successful second append uses realloc.
+        env.events.clear();
+        env.fail_realloc = false;
+        AudioRecord32* r1 = audio_record32_append(&arr, &count, alloc_hooks);
+        assert(r1 == &arr[1] && count == 2u);
+        assert(env.events == (std::vector<std::string>{"realloc"}));
+        assert(audio_storage_resize(&r1->first, 8u, alloc_hooks) == 1);
+        assert(audio_storage_resize(&r1->second, 12u, alloc_hooks) == 1);
+        void* const r1_first = r1->first.data;
+        void* const r1_second = r1->second.data;
+
+        // remove_last when realloc fails: last element's buffers ARE disposed, count stays 2.
+        AudioRecord32RemoveHooks rm_hooks{};
+        rm_hooks.allocator_hooks = alloc_hooks;
+        env.events.clear();
+        env.freed.clear();
+        env.fail_realloc = true;
+        audio_record32_remove_last(&arr, &count, rm_hooks);
+        assert(count == 2u);
+        assert(env.freed.size() == 2u && env.freed[0] == r1_second && env.freed[1] == r1_first);
+        assert(arr[1].first.data == nullptr && arr[1].second.data == nullptr);
+
+        // remove_last succeeds: shrinks from 2 to 1.
+        env.events.clear();
+        env.freed.clear();
+        env.fail_realloc = false;
+        audio_record32_remove_last(&arr, &count, rm_hooks);
+        assert(count == 1u && arr != nullptr);
+        assert(env.events == (std::vector<std::string>{"realloc"}));
+
+        // remove_last on count == 1 frees array and zeroes outputs.
+        assert(audio_storage_resize(&arr[0].first, 6u, alloc_hooks) == 1);
+        void* const r0_first = arr[0].first.data;
+        void* const arr_ptr = arr;
+        env.events.clear();
+        env.freed.clear();
+        audio_record32_remove_last(&arr, &count, rm_hooks);
+        assert(arr == nullptr && count == 0u);
+        assert(env.freed.size() == 2u && env.freed[0] == r0_first && env.freed[1] == arr_ptr);
+
+        // remove_last on empty array is a no-op.
+        env.events.clear();
+        audio_record32_remove_last(&arr, &count, rm_hooks);
+        assert(env.events.empty());
+
+        // Custom dispose hook lowering count to 1 triggers release_array.
+        assert(audio_record32_append(&arr, &count, alloc_hooks) != nullptr);
+        assert(audio_record32_append(&arr, &count, alloc_hooks) != nullptr);
+        assert(count == 2u);
+        RecordDisposeSpy dspy{};
+        dspy.mutate_count_target = &count;
+        dspy.mutate_count_value = 1u;
+        AudioRecord32RemoveHooks custom_rm{};
+        custom_rm.dispose_record = &spy_dispose_record32;
+        custom_rm.allocator_hooks = alloc_hooks;
+        custom_rm.user_data = &dspy;
+        AudioRecord32* const expected_last = &arr[1];
+        audio_record32_remove_last(&arr, &count, custom_rm);
+        assert(dspy.calls == 1 && dspy.last_record == expected_last);
+        assert(arr == nullptr && count == 0u);
+    }
+
+    // 3. array_clear: per-element order and unconditional free when count == 0.
+    {
+        AudioAllocSpy env{};
+        AudioAllocatorHooks hooks{&spy_audio_alloc, &spy_audio_realloc, &spy_audio_free, &env};
+        AudioRecord32* arr = nullptr;
+        std::uint32_t count = 0u;
+
+        // count == 0 still passes *records (nullptr) to free.
+        audio_record32_array_clear(&arr, &count, hooks);
+        assert(env.freed.size() == 1u && env.freed[0] == nullptr);
+
+        // Two populated elements cleared in ascending index order, second before first, then array.
+        AudioRecord32* e0 = audio_record32_append(&arr, &count, hooks);
+        assert(e0 != nullptr);
+        assert(audio_storage_resize(&arr[0].first, 4u, hooks) == 1);
+        assert(audio_storage_resize(&arr[0].second, 8u, hooks) == 1);
+        AudioRecord32* e1 = audio_record32_append(&arr, &count, hooks);
+        assert(e1 != nullptr);
+        assert(audio_storage_resize(&arr[1].first, 6u, hooks) == 1);
+        assert(audio_storage_resize(&arr[1].second, 10u, hooks) == 1);
+        void* const p0_first = arr[0].first.data;
+        void* const p0_second = arr[0].second.data;
+        void* const p1_first = arr[1].first.data;
+        void* const p1_second = arr[1].second.data;
+        void* const arr_ptr = arr;
+
+        env.freed.clear();
+        audio_record32_array_clear(&arr, &count, hooks);
+        assert(arr == nullptr && count == 0u);
+        assert(env.freed.size() == 5u);
+        assert(env.freed[0] == p0_second);
+        assert(env.freed[1] == p0_first);
+        assert(env.freed[2] == p1_second);
+        assert(env.freed[3] == p1_first);
+        assert(env.freed[4] == arr_ptr);
+    }
+}
+
+void test_audio_record36_lifecycle() {
+    // Null guards.
+    audio_record36_dispose_buffers(nullptr);
+    audio_record36_array_clear(nullptr, nullptr);
+    assert(audio_record36_append(nullptr, nullptr) == nullptr);
+    audio_record36_remove_last(nullptr, nullptr);
+
+    // 1. dispose_buffers frees second (+0x10), first (+0x04), then data (+0x20),
+    //    and preserves data/data_size and +0x00..+0x03.
+    {
+        std::uint8_t first_buf[4]{};
+        std::uint8_t second_buf[4]{};
+        std::uint8_t pic_buf[8]{};
+        AudioRecord36 rec{};
+        rec.field_00 = 3u;
+        rec.preserved_01[0] = 0x11u;
+        rec.preserved_01[1] = 0x22u;
+        rec.preserved_01[2] = 0x33u;
+        rec.first = {first_buf, 4u, 2u};
+        rec.second = {second_buf, 8u, 5u};
+        rec.data_size = 8u;
+        rec.data = pic_buf;
+
+        AudioAllocSpy env{};
+        AudioAllocatorHooks hooks{nullptr, nullptr, &spy_audio_free_record_only, &env};
+        audio_record36_dispose_buffers(&rec, hooks);
+        assert(env.freed.size() == 3u);
+        assert(env.freed[0] == second_buf);
+        assert(env.freed[1] == first_buf);
+        assert(env.freed[2] == pic_buf);
+        assert(rec.first.data == nullptr && rec.first.size == 0u && rec.first.fill == 0u);
+        assert(rec.second.data == nullptr && rec.second.size == 0u && rec.second.fill == 0u);
+        // Exact original behavior: data and data_size are NOT cleared by dispose_buffers.
+        assert(rec.data == pic_buf && rec.data_size == 8u);
+        assert(rec.field_00 == 3u);
+        assert(rec.preserved_01[0] == 0x11u && rec.preserved_01[1] == 0x22u &&
+               rec.preserved_01[2] == 0x33u);
+    }
+
+    // 2. append, remove_last, failure paths, and array_clear.
+    {
+        AudioAllocSpy env{};
+        env.fill_new_memory = true;
+        env.fill_byte = 0xa5u;
+        AudioAllocatorHooks alloc_hooks{&spy_audio_alloc, &spy_audio_realloc, &spy_audio_free, &env};
+
+        AudioRecord36* arr = nullptr;
+        std::uint32_t count = 0u;
+
+        env.fail_alloc = true;
+        assert(audio_record36_append(&arr, &count, alloc_hooks) == nullptr);
+        assert(arr == nullptr && count == 0u);
+
+        env.events.clear();
+        env.fail_alloc = false;
+        AudioRecord36* r0 = audio_record36_append(&arr, &count, alloc_hooks);
+        assert(r0 == &arr[0] && count == 1u);
+        assert(env.events == (std::vector<std::string>{"malloc"}));
+        assert(r0->field_00 == 0u && r0->data_size == 0u && r0->data == nullptr);
+        assert(r0->preserved_01[0] == 0xa5u && r0->preserved_01[1] == 0xa5u &&
+               r0->preserved_01[2] == 0xa5u);
+
+        AudioRecord36* r1 = audio_record36_append(&arr, &count, alloc_hooks);
+        assert(r1 == &arr[1] && count == 2u);
+        assert(audio_storage_resize(&r1->first, 4u, alloc_hooks) == 1);
+        assert(audio_storage_resize(&r1->second, 6u, alloc_hooks) == 1);
+        r1->data = static_cast<std::uint8_t*>(std::malloc(16u));
+        r1->data_size = 16u;
+        void* const r1_first = r1->first.data;
+        void* const r1_second = r1->second.data;
+        void* const r1_data = r1->data;
+
+        AudioRecord36RemoveHooks rm_hooks{};
+        rm_hooks.allocator_hooks = alloc_hooks;
+        env.freed.clear();
+        env.fail_realloc = true;
+        audio_record36_remove_last(&arr, &count, rm_hooks);
+        assert(count == 2u);
+        assert(env.freed.size() == 3u && env.freed[0] == r1_second && env.freed[1] == r1_first &&
+               env.freed[2] == r1_data);
+        // Clear dangling data pointer before retry so it is not double-freed.
+        arr[1].data = nullptr;
+
+        env.fail_realloc = false;
+        audio_record36_remove_last(&arr, &count, rm_hooks);
+        assert(count == 1u && arr != nullptr);
+
+        // Custom dispose hook check.
+        assert(audio_record36_append(&arr, &count, alloc_hooks) != nullptr);
+        RecordDisposeSpy dspy{};
+        dspy.mutate_count_target = &count;
+        dspy.mutate_count_value = 1u;
+        AudioRecord36RemoveHooks custom_rm{};
+        custom_rm.dispose_record = &spy_dispose_record36;
+        custom_rm.allocator_hooks = alloc_hooks;
+        custom_rm.user_data = &dspy;
+        AudioRecord36* const expected_last = &arr[1];
+        audio_record36_remove_last(&arr, &count, custom_rm);
+        assert(dspy.calls == 1 && dspy.last_record == expected_last);
+        assert(arr == nullptr && count == 0u);
+
+        // array_clear on empty and populated arrays.
+        env.freed.clear();
+        audio_record36_array_clear(&arr, &count, alloc_hooks);
+        assert(env.freed.size() == 1u && env.freed[0] == nullptr);
+
+        AudioRecord36* p0 = audio_record36_append(&arr, &count, alloc_hooks);
+        assert(p0 != nullptr);
+        assert(audio_storage_resize(&p0->first, 5u, alloc_hooks) == 1);
+        assert(audio_storage_resize(&p0->second, 7u, alloc_hooks) == 1);
+        p0->data = static_cast<std::uint8_t*>(std::malloc(9u));
+        p0->data_size = 9u;
+        void* const f0 = p0->first.data;
+        void* const s0 = p0->second.data;
+        void* const d0 = p0->data;
+        void* const arr_ptr = arr;
+        env.freed.clear();
+        audio_record36_array_clear(&arr, &count, alloc_hooks);
+        assert(arr == nullptr && count == 0u);
+        assert(env.freed.size() == 4u);
+        assert(env.freed[0] == s0 && env.freed[1] == f0 && env.freed[2] == d0 &&
+               env.freed[3] == arr_ptr);
+    }
+}
+
+struct ResetStreamSpy {
+    std::vector<std::string> events;
+    AudioDecoderMetadataArrays* arrays = nullptr;
+};
+
+void spy_stream_backend_reset(AudioDecoder* decoder, void* user_data) {
+    auto* spy = static_cast<ResetStreamSpy*>(user_data);
+    spy->events.push_back("backend_reset");
+    audio_backend_reset(decoder);
+}
+
+void spy_stream_clear36(AudioRecord36** records, std::uint32_t* count, void* user_data) {
+    auto* spy = static_cast<ResetStreamSpy*>(user_data);
+    assert(spy->arrays != nullptr && records == &spy->arrays->pictures &&
+           count == &spy->arrays->picture_count);
+    spy->events.push_back("clear_pictures");
+}
+
+void spy_stream_clear32(AudioRecord32** records, std::uint32_t* count, void* user_data) {
+    auto* spy = static_cast<ResetStreamSpy*>(user_data);
+    assert(spy->arrays != nullptr);
+    if (records == &spy->arrays->comments && count == &spy->arrays->comment_count) {
+        spy->events.push_back("clear_comments");
+    } else if (records == &spy->arrays->extras && count == &spy->arrays->extra_count) {
+        spy->events.push_back("clear_extras");
+    } else if (records == &spy->arrays->texts && count == &spy->arrays->text_count) {
+        spy->events.push_back("clear_texts");
+    } else {
+        assert(false && "unexpected record32 array pointer");
+    }
+}
+
+void spy_stream_clear_meta(AudioDecoder* decoder, void* user_data) {
+    auto* spy = static_cast<ResetStreamSpy*>(user_data);
+    spy->events.push_back("clear_metadata");
+    // Trailing stores (+0x2570, +0x4cf4, +0x4d48) must happen AFTER clear_metadata.
+    assert(decoder->frame_repeats == 0xCCCCCCCCu);
+    assert(decoder->frame_read_prefix == 0xCCCCCCCCu);
+    assert(read_u32_le_test(&decoder->unknown_4D44[0x4d48u - 0x4d44u]) == 0xCCCCCCCCu);
+    clear_decoder_metadata(decoder);
+}
+
+double read_f64_test(const std::uint8_t* src) {
+    double v = 0.0;
+    std::memcpy(&v, src, sizeof(v));
+    return v;
+}
+
+void test_audio_decoder_reset_stream() {
+    audio_decoder_reset_stream(nullptr);
+
+    // 1. Full field and call-order verification against 0xCC sentinel memory.
+    {
+        auto decoder = std::make_unique<AudioDecoder>();
+        std::memset(static_cast<void*>(decoder.get()), 0xCC, sizeof(AudioDecoder));
+        const std::uint32_t seed_6ec8 = 0x12345678u;
+        decoder->unknown_6EB8[0x10u] = static_cast<std::uint8_t>(seed_6ec8 & 0xffu);
+        decoder->unknown_6EB8[0x11u] = static_cast<std::uint8_t>((seed_6ec8 >> 8u) & 0xffu);
+        decoder->unknown_6EB8[0x12u] = static_cast<std::uint8_t>((seed_6ec8 >> 16u) & 0xffu);
+        decoder->unknown_6EB8[0x13u] = static_cast<std::uint8_t>((seed_6ec8 >> 24u) & 0xffu);
+
+        AudioDecoderMetadataArrays arrays{};
+        ResetStreamSpy spy{};
+        spy.arrays = &arrays;
+        AudioDecoderResetStreamHooks hooks{};
+        hooks.backend_reset = &spy_stream_backend_reset;
+        hooks.clear_record36_array = &spy_stream_clear36;
+        hooks.clear_record32_array = &spy_stream_clear32;
+        hooks.clear_metadata = &spy_stream_clear_meta;
+        hooks.metadata_arrays = &arrays;
+        hooks.user_data = &spy;
+
+        audio_decoder_reset_stream(decoder.get(), hooks);
+
+        assert(spy.events == (std::vector<std::string>{
+                                 "backend_reset",
+                                 "clear_pictures",
+                                 "clear_comments",
+                                 "clear_extras",
+                                 "clear_texts",
+                                 "clear_metadata"}));
+
+        assert(decoder->backend_table_address == kAudioBackendResetTableAddress);
+        assert(read_u32_le_test(&decoder->unknown_0000[0]) == 1u);
+        assert(decoder->state_0004 == 0u);
+        assert(read_u32_le_test(&decoder->unknown_2438[0]) == 1u);
+        assert(decoder->frame_repeats == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4CB8[0x4ce4u - 0x4cb8u]) == 0u);
+        assert(decoder->frame_read_prefix == 0u);
+
+        assert(read_u32_le_test(&decoder->unknown_4CF8[0x4d1cu - 0x4cf8u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4CF8[0x4d20u - 0x4cf8u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4CF8[0x4d24u - 0x4cf8u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4CF8[0x4d28u - 0x4cf8u]) == 0xffffffffu);
+        assert(read_u32_le_test(&decoder->unknown_4CF8[0x4d2cu - 0x4cf8u]) == 0xffffffffu);
+        assert(read_u32_le_test(&decoder->unknown_4CF8[0x4d30u - 0x4cf8u]) == 0xffffffffu);
+        assert(read_u32_le_test(&decoder->unknown_4CF8[0x4d34u - 0x4cf8u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4CF8[0x4d38u - 0x4cf8u]) == 1u);
+        assert(decoder->unknown_4CF8[0x4d3cu - 0x4cf8u] == 0u);
+        // Bytes +0x4d3d..+0x4d3f remain untouched.
+        assert(decoder->unknown_4CF8[0x4d3du - 0x4cf8u] == 0xCCu);
+        assert(decoder->unknown_4CF8[0x4d3eu - 0x4cf8u] == 0xCCu);
+        assert(decoder->unknown_4CF8[0x4d3fu - 0x4cf8u] == 0xCCu);
+
+        assert(read_u32_le_test(&decoder->unknown_4D44[0x4d48u - 0x4d44u]) == 0xffffffffu);
+        assert(read_f64_test(&decoder->unknown_4D50[0x4d68u - 0x4d50u]) == -1.0);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d70u - 0x4d50u]) == 0xffffffffu);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d74u - 0x4d50u]) == 0xffffffffu);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d78u - 0x4d50u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d7cu - 0x4d50u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d80u - 0x4d50u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d84u - 0x4d50u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d88u - 0x4d50u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d8cu - 0x4d50u]) == 0xffffffffu);
+        assert(read_f64_test(&decoder->unknown_4D50[0x4d90u - 0x4d50u]) == 0.0);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d98u - 0x4d50u]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_4D50[0x4d9cu - 0x4d50u]) == 0u);
+
+        assert(read_u32_le_test(&decoder->unknown_6CB4[0]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6CB4[4]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6CB4[8]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6CB4[12]) == 0xCCCCCCCCu);
+
+        assert(decoder->state_6d00 == 0u);
+        assert(decoder->state_6d04 == 0u);
+        assert(decoder->state_6d08 == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d0cu - 0x6d0cu]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d10u - 0x6d0cu]) == 0xffffffffu);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d14u - 0x6d0cu]) == (0u - seed_6ec8));
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d18u - 0x6d0cu]) == 0xffffffffu);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d1cu - 0x6d0cu]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d20u - 0x6d0cu]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d24u - 0x6d0cu]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d28u - 0x6d0cu]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d2cu - 0x6d0cu]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d30u - 0x6d0cu]) == 0u);
+        assert(read_u32_le_test(&decoder->unknown_6D0C[0x6d34u - 0x6d0cu]) == 0u);
+
+        assert(read_u32_le_test(&decoder->unknown_6EE0[0x6ee4u - 0x6ee0u]) == 0u);
+        assert(decoder->metadata_state == 0u);
+        assert(decoder->metadata_structure[0] == 0u);
+        assert(decoder->metadata_structure[1] == 0xCCu);
+        assert(read_u32_le_test(&decoder->metadata_structure[4]) == 0u);
+        assert(read_u32_le_test(&decoder->metadata_structure[0x38u]) == 0u);
+
+        // Untouched sentinels.
+        assert(read_u32_le_test(&decoder->unknown_4CF8[0x4d18u - 0x4cf8u]) == 0xCCCCCCCCu);
+        assert(decoder->heap_buffer_addr_4d40 == 0xCCCCCCCCu);
+        assert(read_u32_le_test(&decoder->unknown_6EB8[0x10u]) == seed_6ec8);
+        assert(decoder->created == 0xCCCCCCCCu);
+    }
+
+    // 2. Default-hook chain through audio_decoder_reset_state with live metadata arrays.
+    {
+        auto decoder = std::make_unique<AudioDecoder>();
+        AudioDecoderMetadataArrays arrays{};
+        AudioRecord36* pic = audio_record36_append(&arrays.pictures, &arrays.picture_count);
+        assert(pic != nullptr && audio_storage_resize(&pic->first, 8u) == 1);
+        pic->data = static_cast<std::uint8_t*>(std::malloc(12u));
+        AudioRecord32* com = audio_record32_append(&arrays.comments, &arrays.comment_count);
+        assert(com != nullptr && audio_storage_resize(&com->second, 10u) == 1);
+        AudioRecord32* ext = audio_record32_append(&arrays.extras, &arrays.extra_count);
+        assert(ext != nullptr && audio_storage_resize(&ext->first, 6u) == 1);
+        AudioRecord32* txt = audio_record32_append(&arrays.texts, &arrays.text_count);
+        assert(txt != nullptr && audio_storage_resize(&txt->second, 14u) == 1);
+
+        AudioDecoderResetStateHooks state_hooks{};
+        state_hooks.reset_stream_hooks.metadata_arrays = &arrays;
+        assert(audio_decoder_reset_state(decoder.get(), state_hooks) == 0);
+
+        assert(arrays.pictures == nullptr && arrays.picture_count == 0u);
+        assert(arrays.comments == nullptr && arrays.comment_count == 0u);
+        assert(arrays.extras == nullptr && arrays.extra_count == 0u);
+        assert(arrays.texts == nullptr && arrays.text_count == 0u);
+        assert(decoder->backend_table_address == kAudioBackendResetTableAddress);
+        assert(read_f64_test(&decoder->unknown_4D50[0x4d68u - 0x4d50u]) == -1.0);
+        assert(decoder->state_6cc4 == 1u);
+    }
+}
+
+void test_audio_buffer_append_and_commit_consumed() {
+    // Null and non-positive guards.
+    assert(audio_buffer_append(nullptr, "abc", 3) == kAudioBufferAppendAllocFailureStatus);
+    audio_buffer_commit_consumed(nullptr);
+
+    {
+        AudioChunkBuffer buf{};
+        CacheAllocEnv env{};
+        AudioBufferAppendHooks hooks{};
+        hooks.cache_hooks = {&spy_cache_alloc, &spy_cache_free, &env};
+        assert(audio_buffer_append(&buf, nullptr, 0, hooks) == 0);
+        assert(audio_buffer_append(&buf, nullptr, -1, hooks) == 0);
+        assert(audio_buffer_append(&buf, nullptr, std::numeric_limits<std::int32_t>::min(), hooks) == 0);
+        assert(env.alloc_sizes.empty());
+        assert(buf.first == nullptr && buf.last == nullptr && buf.length == 0);
+    }
+
+    // 1. Append uses tail space, recycled cache (preserving capacity), and fresh allocations
+    //    sized max(remaining, chunk_size); handles node & payload allocation failures cleanly.
+    {
+        AudioChunkBuffer buf{};
+        buf.other[kAudioChunkBufferChunkSizeIndex] = 8u;
+        buf.other[kAudioChunkBufferCacheLimitIndex] = 2u;
+
+        // Pre-populate cache with 1 chunk of capacity 4.
+        std::uint8_t cached_payload[4]{};
+        AudioChunk cached_node{cached_payload, 3, 4, nullptr};
+        buf.cached_head = &cached_node;
+        buf.other[kAudioChunkBufferCachedCountIndex] = 1u;
+
+        CacheAllocEnv env{};
+        AudioBufferAppendHooks hooks{};
+        hooks.cache_hooks = {&spy_cache_alloc, &spy_cache_free, &env};
+
+        // Append 10 bytes: takes 4 into recycled cached_node, then allocates fresh chunk of size
+        // max(6, 8) = 8 and writes remaining 6 bytes.
+        const std::uint8_t src1[10]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+        assert(audio_buffer_append(&buf, src1, 10, hooks) == 0);
+        assert(buf.length == 10);
+        assert(buf.first == &cached_node);
+        assert(buf.first->length == 4 && buf.first->capacity == 4);
+        assert(buf.last != &cached_node && buf.last == buf.first->next);
+        assert(buf.last->length == 6 && buf.last->capacity == 8);
+        assert(buf.cached_head == nullptr);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 0u);
+        assert(env.alloc_sizes.size() == 2u);
+        assert(env.alloc_sizes[0] == sizeof(AudioChunk) && env.alloc_sizes[1] == 8u);
+
+        // Append 14 more bytes: fills 2 bytes left in tail, then allocates max(12, 8) = 12.
+        env.alloc_sizes.clear();
+        const std::uint8_t src2[14]{10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23};
+        assert(audio_buffer_append(&buf, src2, 14, hooks) == 0);
+        assert(buf.length == 24);
+        assert(buf.first->next->length == 8);
+        assert(buf.last->length == 12 && buf.last->capacity == 12);
+        assert(env.alloc_sizes.size() == 2u && env.alloc_sizes[1] == 12u);
+
+        // Payload allocation failure frees freshly allocated node and returns -2.
+        env.freed.clear();
+        env.alloc_calls = 0u;
+        env.fail_after = 1u; // node succeeds, payload fails
+        const std::uint8_t src3[3]{24, 25, 26};
+        assert(audio_buffer_append(&buf, src3, 3, hooks) == kAudioBufferAppendAllocFailureStatus);
+        assert(buf.length == 24);
+        assert(env.freed.size() == 1u && env.freed[0] != nullptr);
+
+        // Node allocation failure returns -2 without freeing anything.
+        env.freed.clear();
+        env.alloc_calls = 0u;
+        env.fail_after = 0u;
+        assert(audio_buffer_append(&buf, src3, 3, hooks) == kAudioBufferAppendAllocFailureStatus);
+        assert(env.freed.empty());
+
+        // Read all 24 bytes back with audio_buffer_read_range to confirm byte integrity.
+        std::uint8_t out[24]{};
+        assert(audio_buffer_read_range(&buf, out, 24) == 24);
+        for (std::size_t i = 0u; i < 24u; ++i) {
+            assert(out[i] == static_cast<std::uint8_t>(i));
+        }
+
+        // Cleanup heap-allocated chunks (leave stack cached_node out of std::free).
+        AudioChunk* n1 = buf.first->next;
+        AudioChunk* n2 = n1->next;
+        std::free(const_cast<std::uint8_t*>(n1->data));
+        std::free(n1);
+        std::free(const_cast<std::uint8_t*>(n2->data));
+        std::free(n2);
+    }
+
+    // 2. audio_buffer_commit_consumed: partial, multi-chunk recycle/free, wraparound, empty drain.
+    {
+        std::uint8_t d0[4]{}, d1[6]{}, d2[8]{};
+        AudioChunk c2{d2, 8, 8, nullptr};
+        AudioChunk c1{d1, 6, 6, &c2};
+        AudioChunk c0{d0, 4, 4, &c1};
+
+        AudioChunkBuffer buf{};
+        buf.first = &c0;
+        buf.last = &c2;
+        buf.length = 18;
+        buf.cursor = 3; // less than c0.length (4)
+        buf.saved_cursor = 0;
+        buf.other[kAudioChunkBufferCommittedBaseIndex] = 0xfffffffcu;
+        buf.other[kAudioChunkBufferCacheLimitIndex] = 1u;
+        buf.other[kAudioChunkBufferCachedCountIndex] = 0u;
+
+        CacheAllocEnv env{};
+        AudioBufferCacheHooks hooks{nullptr, &spy_cache_record_only_free, &env};
+
+        // Partial first chunk: nothing committed, saved_cursor latched to 3.
+        audio_buffer_commit_consumed(&buf, hooks);
+        assert(buf.first == &c0 && buf.last == &c2);
+        assert(buf.length == 18 && buf.cursor == 3 && buf.saved_cursor == 3);
+        assert(buf.other[kAudioChunkBufferCommittedBaseIndex] == 0xfffffffcu);
+        assert(env.freed.empty());
+
+        // Advance cursor to 12 (consumes c0 (4) + c1 (6) = 10; leaves cursor = 2 inside c2).
+        // c0 is recycled (cached_count 0 -> 1), c1 exceeds cache_limit=1 so it is freed.
+        buf.cursor = 12;
+        audio_buffer_commit_consumed(&buf, hooks);
+        assert(buf.first == &c2 && buf.last == &c2);
+        assert(buf.cursor == 2 && buf.saved_cursor == 2);
+        assert(buf.length == 8);
+        // 0xfffffffc + 4 + 6 wraps modulo 2^32 to 6.
+        assert(buf.other[kAudioChunkBufferCommittedBaseIndex] == 6u);
+        assert(buf.cached_head == &c0 && c0.next == nullptr);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 1u);
+        assert(env.freed.size() == 2u && env.freed[0] == d1 && env.freed[1] == &c1);
+
+        // Drain final chunk c2 (cursor == 8 == c2.length): last cleared to nullptr, c2 freed.
+        env.freed.clear();
+        buf.cursor = 8;
+        audio_buffer_commit_consumed(&buf, hooks);
+        assert(buf.first == nullptr && buf.last == nullptr);
+        assert(buf.cursor == 0 && buf.saved_cursor == 0 && buf.length == 0);
+        assert(buf.other[kAudioChunkBufferCommittedBaseIndex] == 14u);
+        assert(env.freed.size() == 2u && env.freed[0] == d2 && env.freed[1] == &c2);
+    }
+
+    // 3. End-to-end default-hook append -> read_range -> commit_consumed -> reset -> dispose.
+    {
+        AudioChunkBuffer buf{};
+        buf.other[kAudioChunkBufferChunkSizeIndex] = 8u;
+        buf.other[kAudioChunkBufferCacheLimitIndex] = 2u;
+
+        const std::uint8_t stream_bytes[20]{
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+        // First append creates an 8-byte chunk; second append creates a 12-byte chunk (max(12, 8)).
+        assert(audio_buffer_append(&buf, stream_bytes, 8) == 0);
+        assert(audio_buffer_append(&buf, stream_bytes + 8, 12) == 0);
+        assert(buf.length == 20);
+
+        std::uint8_t first_half[10]{};
+        assert(audio_buffer_read_range(&buf, first_half, 10) == 10);
+        assert(std::memcmp(first_half, stream_bytes, 10) == 0);
+        audio_buffer_commit_consumed(&buf);
+        assert(buf.other[kAudioChunkBufferCommittedBaseIndex] == 8u);
+        assert(buf.cursor == 2 && buf.saved_cursor == 2 && buf.length == 12);
+
+        std::uint8_t second_half[10]{};
+        assert(audio_buffer_read_range(&buf, second_half, 10) == 10);
+        assert(std::memcmp(second_half, stream_bytes + 10, 10) == 0);
+        audio_buffer_commit_consumed(&buf);
+        assert(buf.first == nullptr && buf.last == nullptr && buf.length == 0);
+        assert(buf.other[kAudioChunkBufferCommittedBaseIndex] == 20u);
+
+        assert(audio_buffer_reset(&buf) == 0);
+        audio_buffer_dispose_cached(&buf);
+        assert(buf.cached_head == nullptr);
+        assert(buf.other[kAudioChunkBufferCachedCountIndex] == 0u);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2759,6 +3561,11 @@ int main() {
     test_audio_decoder_reset_buffers_state_and_close();
     test_audio_buffer_cache_dispose_rebalance_and_reset();
     test_audio_buffered_backend_initialize_and_callback_select();
+    test_audio_storage_resize();
+    test_audio_record32_lifecycle();
+    test_audio_record36_lifecycle();
+    test_audio_decoder_reset_stream();
+    test_audio_buffer_append_and_commit_consumed();
     std::printf("PASS: test-decode-worker\n");
     return 0;
 }

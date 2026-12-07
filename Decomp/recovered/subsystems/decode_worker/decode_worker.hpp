@@ -29,6 +29,8 @@ inline constexpr std::uint32_t kResampleInitialPhaseQ15 = 0x4000u;
 inline constexpr std::int32_t kResampleQ15Scale = 32768;
 inline constexpr std::uint32_t kStreamFlagSuppressPositionAccounting = 0x08u;
 inline constexpr std::uint32_t kStreamFlagAlternateInput = 0x40u;
+inline constexpr std::int32_t kAudioBufferAppendAllocFailureStatus = -2;
+inline constexpr double kAudioDecoderDefaultOutscale = -1.0; // Game.exe VA 0xa068d8
 
 /// Partial layout of the decode worker thread object (VAs 0x48d6e0, 0x48d7d0, 0x48d800).
 /// unknown_4c[0] corresponds to +0x4c (primary text first byte) and
@@ -415,6 +417,102 @@ static_assert(offsetof(AudioMetadataState, field_08) == 8, "AudioMetadataState f
 static_assert(offsetof(AudioMetadataState, field_14) == 20, "AudioMetadataState field_14 offset");
 static_assert(sizeof(AudioMetadataState) == 32, "AudioMetadataState size");
 
+/// Portable 3-word growable audio metadata/string buffer (VA 0x5ae020; original 32-bit 12 bytes).
+struct AudioStorage {
+    std::uint8_t* data = nullptr; // original +0x00
+    std::uint32_t size = 0;       // original +0x04
+    std::uint32_t fill = 0;       // original +0x08
+};
+static_assert(sizeof(void*) != 4 || sizeof(AudioStorage) == 12, "AudioStorage 32-bit size");
+static_assert(sizeof(void*) != 4 || offsetof(AudioStorage, size) == 4,
+              "AudioStorage 32-bit size offset");
+static_assert(sizeof(void*) != 4 || offsetof(AudioStorage, fill) == 8,
+              "AudioStorage 32-bit fill offset");
+
+/// Portable 32-byte-equivalent ID3 text/comment/extra metadata record (VAs 0x58b300,
+/// 0x58b3c0, 0x58b510, 0x58b640). Preserves byte +7 on append and dispose.
+struct AudioRecord32 {
+    std::uint16_t field_00 = 0;    // original +0x00..+0x01
+    std::uint8_t field_02 = 0;     // original +0x02
+    std::uint8_t field_03[4]{};    // original +0x03..+0x06
+    std::uint8_t preserved_07 = 0; // original +0x07 (untouched by append/dispose)
+    AudioStorage first{};          // original +0x08..+0x13
+    AudioStorage second{};         // original +0x14..+0x1f
+};
+static_assert(sizeof(void*) != 4 || offsetof(AudioRecord32, preserved_07) == 7,
+              "AudioRecord32 32-bit preserved_07 offset");
+static_assert(sizeof(void*) != 4 || offsetof(AudioRecord32, first) == 0x08,
+              "AudioRecord32 32-bit first offset");
+static_assert(sizeof(void*) != 4 || offsetof(AudioRecord32, second) == 0x14,
+              "AudioRecord32 32-bit second offset");
+static_assert(sizeof(void*) != 4 || sizeof(AudioRecord32) == 32, "AudioRecord32 32-bit size");
+
+/// Portable 36-byte-equivalent ID3 picture metadata record (VAs 0x58b360,
+/// 0x58b460, 0x58b5a0, 0x58b6b0). Preserves bytes +1..+3 on append and dispose.
+struct AudioRecord36 {
+    std::uint8_t field_00 = 0;      // original +0x00
+    std::uint8_t preserved_01[3]{}; // original +0x01..+0x03 (untouched by append/dispose)
+    AudioStorage first{};           // original +0x04..+0x0f
+    AudioStorage second{};          // original +0x10..+0x1b
+    std::uint32_t data_size = 0;    // original +0x1c
+    std::uint8_t* data = nullptr;   // original +0x20
+};
+static_assert(sizeof(void*) != 4 || offsetof(AudioRecord36, first) == 0x04,
+              "AudioRecord36 32-bit first offset");
+static_assert(sizeof(void*) != 4 || offsetof(AudioRecord36, second) == 0x10,
+              "AudioRecord36 32-bit second offset");
+static_assert(sizeof(void*) != 4 || offsetof(AudioRecord36, data_size) == 0x1c,
+              "AudioRecord36 32-bit data_size offset");
+static_assert(sizeof(void*) != 4 || offsetof(AudioRecord36, data) == 0x20,
+              "AudioRecord36 32-bit data offset");
+static_assert(sizeof(void*) != 4 || sizeof(AudioRecord36) == 36, "AudioRecord36 32-bit size");
+
+/// Portable native-pointer metadata arrays corresponding to AudioDecoder
+/// +0x6f8c..+0x6fab (pictures +0x6fa4, comments +0x6f8c, extras +0x6f9c, texts +0x6f94).
+struct AudioDecoderMetadataArrays {
+    AudioRecord36* pictures = nullptr;
+    std::uint32_t picture_count = 0;
+    AudioRecord32* comments = nullptr;
+    std::uint32_t comment_count = 0;
+    AudioRecord32* extras = nullptr;
+    std::uint32_t extra_count = 0;
+    AudioRecord32* texts = nullptr;
+    std::uint32_t text_count = 0;
+};
+
+struct AudioAllocatorHooks {
+    void* (*allocate_block)(std::size_t bytes, void* user_data) = nullptr;
+    void* (*reallocate_block)(void* block, std::size_t bytes, void* user_data) = nullptr;
+    void (*free_block)(void* block, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct AudioRecord32RemoveHooks {
+    void (*dispose_record)(AudioRecord32* record, void* user_data) = nullptr;
+    AudioAllocatorHooks allocator_hooks{};
+    void* user_data = nullptr;
+};
+
+struct AudioRecord36RemoveHooks {
+    void (*dispose_record)(AudioRecord36* record, void* user_data) = nullptr;
+    AudioAllocatorHooks allocator_hooks{};
+    void* user_data = nullptr;
+};
+
+struct AudioDecoderResetStreamHooks {
+    void (*backend_reset)(AudioDecoder* decoder, void* user_data) = nullptr;
+    void (*clear_record36_array)(AudioRecord36** records,
+                                 std::uint32_t* count,
+                                 void* user_data) = nullptr;
+    void (*clear_record32_array)(AudioRecord32** records,
+                                 std::uint32_t* count,
+                                 void* user_data) = nullptr;
+    void (*clear_metadata)(AudioDecoder* decoder, void* user_data) = nullptr;
+    AudioDecoderMetadataArrays* metadata_arrays = nullptr;
+    AudioAllocatorHooks allocator_hooks{};
+    void* user_data = nullptr;
+};
+
 struct DecoderFactoryHooks {
     AudioDecoder* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
     void (*deallocate)(void* block, void* user_data) = nullptr;
@@ -499,6 +597,7 @@ struct AudioDecoderResetStateHooks {
     void** heap_buffer_4d40 = nullptr; // optional portable native pointer paired with +0x4D40
     void (*free_block)(void* block, void* user_data) = nullptr;
     void* user_data = nullptr;
+    AudioDecoderResetStreamHooks reset_stream_hooks{};
 };
 
 using AudioCloseCallbackFn = void (*)(AudioDecoder* decoder, void* user_data);
@@ -522,6 +621,11 @@ struct AudioBufferResetHooks {
     AudioBufferCacheHooks cache_hooks{};
     std::int32_t (*rebalance_cache)(AudioChunkBuffer* buffer, void* user_data) = nullptr;
     void* user_data = nullptr;
+};
+
+struct AudioBufferAppendHooks {
+    AudioBufferCacheHooks cache_hooks{};
+    AudioBufferCopyHooks copy_hooks{};
 };
 
 struct AudioBufferedBackendInitHooks {
@@ -781,5 +885,85 @@ std::int32_t audio_buffered_backend_initialize(AudioDecoder* decoder,
 std::int32_t audio_callback_backend_select(AudioDecoder* decoder,
                                            std::uint32_t handle,
                                            const AudioCallbackBackendSelectHooks& hooks = {});
+
+/// Resizes an AudioStorage buffer: new_size == 0 frees data when size != 0 and
+/// zeroes {data, size, fill}; matching size returns 1 without reallocation;
+/// otherwise malloc/reallocs and updates {data, size} preserving fill (original VA 0x5ae020).
+int audio_storage_resize(AudioStorage* storage,
+                         std::uint32_t new_size,
+                         const AudioAllocatorHooks& hooks = {});
+
+/// Frees second.data (+0x14) then first.data (+0x08) when non-null and zeroes
+/// both AudioStorage subrecords, leaving +0x00..+0x07 untouched (original VA 0x58b300).
+void audio_record32_dispose_buffers(AudioRecord32* record,
+                                    const AudioAllocatorHooks& hooks = {});
+
+/// Disposes every element in *records[0..*count-1], unconditionally passes
+/// *records to free, and clears *records = nullptr and *count = 0 (original VA 0x58b3c0).
+void audio_record32_array_clear(AudioRecord32** records,
+                                std::uint32_t* count,
+                                const AudioAllocatorHooks& hooks = {});
+
+/// Grows *records by one AudioRecord32 via malloc/realloc, increments *count,
+/// initializes all fields except preserved_07 (+0x07), and returns the new
+/// element or nullptr on allocation failure (original VA 0x58b510).
+AudioRecord32* audio_record32_append(AudioRecord32** records,
+                                     std::uint32_t* count,
+                                     const AudioAllocatorHooks& hooks = {});
+
+/// Disposes the final element of *records when *count >= 1, then frees and clears
+/// the array when *count <= 1 or shrinks via realloc/malloc and decrements *count
+/// (original VA 0x58b640).
+void audio_record32_remove_last(AudioRecord32** records,
+                                std::uint32_t* count,
+                                const AudioRecord32RemoveHooks& hooks = {});
+
+/// Frees second.data (+0x10), zeroes second, frees first.data (+0x04), zeroes
+/// first, and frees data (+0x20) if non-null without clearing data/data_size
+/// (original VA 0x58b360).
+void audio_record36_dispose_buffers(AudioRecord36* record,
+                                    const AudioAllocatorHooks& hooks = {});
+
+/// Disposes every AudioRecord36 element in *records[0..*count-1], unconditionally
+/// passes *records to free, and clears *records = nullptr and *count = 0
+/// (original VA 0x58b460).
+void audio_record36_array_clear(AudioRecord36** records,
+                                std::uint32_t* count,
+                                const AudioAllocatorHooks& hooks = {});
+
+/// Grows *records by one AudioRecord36 via malloc/realloc, increments *count,
+/// initializes all fields except preserved_01 (+0x01..+0x03), and returns the new
+/// element or nullptr on allocation failure (original VA 0x58b5a0).
+AudioRecord36* audio_record36_append(AudioRecord36** records,
+                                     std::uint32_t* count,
+                                     const AudioAllocatorHooks& hooks = {});
+
+/// Disposes the final element of *records when *count >= 1, then frees and clears
+/// the array when *count <= 1 or shrinks via realloc/malloc and decrements *count
+/// (original VA 0x58b6b0).
+void audio_record36_remove_last(AudioRecord36** records,
+                                std::uint32_t* count,
+                                const AudioRecord36RemoveHooks& hooks = {});
+
+/// Resets AudioDecoder stream/frame/gain/gapless state, invokes audio_backend_reset,
+/// clears picture/comment/extra/text metadata arrays in original order
+/// (+0x6fa4, +0x6f8c, +0x6f9c, +0x6f94) plus clear_decoder_metadata, and resets
+/// trailing frame counters (+0x2570, +0x4cf4, +0x4d48) (original VA 0x58a550).
+void audio_decoder_reset_stream(AudioDecoder* decoder,
+                                const AudioDecoderResetStreamHooks& hooks = {});
+
+/// Appends count > 0 bytes from source across the tail chunk, recycled cache,
+/// or newly allocated chunks of size max(remaining, chunk_size); returns 0 on
+/// success or non-positive count, and -2 on allocation failure (original VA 0x58dfc0).
+std::int32_t audio_buffer_append(AudioChunkBuffer* buffer,
+                                 const void* source,
+                                 std::int32_t count,
+                                 const AudioBufferAppendHooks& hooks = {});
+
+/// Commits fully consumed leading chunks (cursor >= chunk->length), advancing
+/// committed_base, adjusting cursor and length, recycling chunks up to cache_limit
+/// or freeing overflow, and latching saved_cursor = cursor (original VA 0x58e180).
+void audio_buffer_commit_consumed(AudioChunkBuffer* buffer,
+                                  const AudioBufferCacheHooks& hooks = {});
 
 } // namespace rr::recovered::decode_worker
