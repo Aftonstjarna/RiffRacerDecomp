@@ -646,6 +646,902 @@ void test_startup_singletons() {
     }
 }
 
+struct PrefixSpy {
+    int reserve_calls = 0;
+    std::uint32_t last_reserve_cap = 0;
+    bool last_reserve_trim = false;
+    bool reserve_result = true;
+    int append_range_calls = 0;
+    int append_sub_calls = 0;
+    char heap_buf[64]{};
+    bool switch_to_heap = false;
+    std::uint32_t heap_capacity = 63u;
+};
+
+bool spy_prefix_reserve(InlineNarrowText& text,
+                        std::uint32_t new_capacity,
+                        bool trim,
+                        void* user_data) {
+    auto* spy = static_cast<PrefixSpy*>(user_data);
+    ++spy->reserve_calls;
+    spy->last_reserve_cap = new_capacity;
+    spy->last_reserve_trim = trim;
+    if (!spy->reserve_result) {
+        return false;
+    }
+    if (spy->switch_to_heap) {
+        std::memset(spy->heap_buf, 0x55, sizeof(spy->heap_buf));
+        set_narrow_text_heap(text, spy->heap_buf, text.length, spy->heap_capacity);
+    }
+    return true;
+}
+
+InlineNarrowText* spy_prefix_append_range(InlineNarrowText& dst,
+                                          const char* ptr,
+                                          std::uint32_t count,
+                                          void* user_data) {
+    auto* spy = static_cast<PrefixSpy*>(user_data);
+    ++spy->append_range_calls;
+    char* const data = narrow_text_data(dst);
+    assert(data != nullptr);
+    assert(dst.length + count <= dst.capacity);
+    std::memcpy(data + dst.length, ptr, count);
+    dst.length += count;
+    data[dst.length] = '\0';
+    return &dst;
+}
+
+InlineNarrowText* spy_prefix_append_sub(InlineNarrowText& dst,
+                                        const InlineNarrowText& src,
+                                        std::uint32_t pos,
+                                        std::uint32_t count,
+                                        void* user_data) {
+    auto* spy = static_cast<PrefixSpy*>(user_data);
+    ++spy->append_sub_calls;
+    assert(pos == 0u && count == 0xffffffffu);
+    char* const dst_data = narrow_text_data(dst);
+    const char* const src_data = narrow_text_data(src);
+    assert(dst_data != nullptr && src_data != nullptr);
+    assert(dst.length + src.length <= dst.capacity);
+    std::memcpy(dst_data + dst.length, src_data, src.length);
+    dst.length += src.length;
+    dst_data[dst.length] = '\0';
+    return &dst;
+}
+
+void test_http_string_prefix_construct() {
+    // Null guards.
+    {
+        InlineNarrowText out{};
+        InlineNarrowText suffix = make_inline_text("abc");
+        assert(construct_http_string_prefix(nullptr, "p", &suffix) == nullptr);
+        assert(construct_http_string_prefix(&out, nullptr, &suffix) == nullptr);
+        assert(construct_http_string_prefix(&out, "p", nullptr) == nullptr);
+    }
+
+    // Default inline concatenation.
+    {
+        InlineNarrowText out{};
+        std::memset(out.buffer, 0xaa, sizeof(out.buffer));
+        InlineNarrowText suffix = make_inline_text("host");
+        InlineNarrowText* ret = construct_http_string_prefix(&out, "http://", &suffix);
+        assert(ret == &out);
+        assert(out.capacity == 15u);
+        assert(out.length == 11u);
+        assert(std::strcmp(narrow_text_data(out), "http://host") == 0);
+    }
+
+    // Exact capacity match (required == 15) skips reserve call.
+    {
+        InlineNarrowText out{};
+        InlineNarrowText suffix = make_inline_text("1234567890");
+        PrefixSpy spy{};
+        HttpStringPrefixHooks hooks{&spy_prefix_reserve, &spy_prefix_append_range,
+                                    &spy_prefix_append_sub, &spy};
+        construct_http_string_prefix(&out, "abcde", &suffix, hooks);
+        assert(spy.reserve_calls == 0);
+        assert(spy.append_range_calls == 1);
+        assert(spy.append_sub_calls == 1);
+        assert(out.length == 15u);
+        assert(std::strcmp(narrow_text_data(out), "abcde1234567890") == 0);
+    }
+
+    // Heap promotion when required > 15: verifies trim=true and post-reserve NUL write.
+    {
+        InlineNarrowText out{};
+        InlineNarrowText suffix = make_inline_text("/api/v1/tracks");
+        PrefixSpy spy{};
+        spy.switch_to_heap = true;
+        HttpStringPrefixHooks hooks{&spy_prefix_reserve, &spy_prefix_append_range,
+                                    &spy_prefix_append_sub, &spy};
+        InlineNarrowText* ret = construct_http_string_prefix(&out, "https://riff", &suffix, hooks);
+        assert(ret == &out);
+        assert(spy.reserve_calls == 1);
+        assert(spy.last_reserve_cap == 26u);
+        assert(spy.last_reserve_trim);
+        assert(out.capacity == 63u);
+        assert(out.length == 26u);
+        assert(narrow_text_data(out) == spy.heap_buf);
+        assert(std::strcmp(spy.heap_buf, "https://riff/api/v1/tracks") == 0);
+    }
+
+    // Empty prefix + reserve returning false still appends suffix.
+    {
+        InlineNarrowText out{};
+        InlineNarrowText suffix = make_inline_text("ok");
+        PrefixSpy spy{};
+        spy.reserve_result = false;
+        HttpStringPrefixHooks hooks{&spy_prefix_reserve, &spy_prefix_append_range,
+                                    &spy_prefix_append_sub, &spy};
+        construct_http_string_prefix(&out, "", &suffix, hooks);
+        assert(spy.reserve_calls == 1);
+        assert(spy.last_reserve_cap == 2u);
+        assert(out.length == 2u);
+        assert(std::strcmp(narrow_text_data(out), "ok") == 0);
+    }
+}
+
+struct ParseOpenSpy {
+    alignas(16) std::uint8_t buf_bootstrap[kNetworkBootstrapObjectSize]{};
+    alignas(16) std::uint8_t buf_service[kNetworkServiceObjectSize]{};
+    alignas(16) std::uint8_t buf_cloud[sizeof(WsNetworkCloudStorage)]{};
+    alignas(16) std::uint8_t buf_http[sizeof(WsNetworkHttp)]{};
+    int alloc_calls = 0;
+    std::size_t alloc_sizes[8]{};
+    int fail_mask = 0;
+    int service_ctor_calls = 0;
+    void* service_ctor_arg = nullptr;
+    int http_realloc_calls = 0;
+    std::uint32_t http_realloc_cap = 0;
+    int import_calls = 0;
+};
+
+void* spy_parse_alloc(std::size_t bytes, void* user_data) {
+    auto* spy = static_cast<ParseOpenSpy*>(user_data);
+    const int idx = spy->alloc_calls++;
+    if (idx < 8) {
+        spy->alloc_sizes[idx] = bytes;
+    }
+    if ((spy->fail_mask & (1 << idx)) != 0) {
+        return nullptr;
+    }
+    if (bytes == kNetworkBootstrapObjectSize) {
+        return spy->buf_bootstrap;
+    }
+    if (bytes == kNetworkServiceObjectSize) {
+        return spy->buf_service;
+    }
+    if (bytes == sizeof(WsNetworkCloudStorage)) {
+        return spy->buf_cloud;
+    }
+    if (bytes == sizeof(WsNetworkHttp)) {
+        return spy->buf_http;
+    }
+    return nullptr;
+}
+
+void* spy_service_ctor(void* raw, void* user_data) {
+    auto* spy = static_cast<ParseOpenSpy*>(user_data);
+    ++spy->service_ctor_calls;
+    spy->service_ctor_arg = raw;
+    return raw;
+}
+
+void spy_parse_http_realloc(VectorHeader32& items, std::uint32_t cap, void* user_data) {
+    auto* spy = static_cast<ParseOpenSpy*>(user_data);
+    ++spy->http_realloc_calls;
+    spy->http_realloc_cap = cap;
+    items.begin = 0x4000u;
+    items.end = 0x4000u;
+    items.capacity_end = 0x4000u + cap * 4u;
+}
+
+void spy_parse_open_import(void* user_data) {
+    auto* spy = static_cast<ParseOpenSpy*>(user_data);
+    ++spy->import_calls;
+}
+
+void test_network_parse_open_and_getters() {
+    // Null service getters.
+    {
+        NetworkParseOpenState empty{};
+        assert(get_network_service_singleton(empty) == nullptr);
+        assert(get_network_service_secondary_interface(empty) == nullptr);
+    }
+
+    // Full initialization of all 4 singletons + import call.
+    {
+        NetworkParseOpenState state{};
+        ParseOpenSpy spy{};
+        NetworkParseOpenHooks hooks{};
+        hooks.allocate = &spy_parse_alloc;
+        hooks.construct_service = &spy_service_ctor;
+        hooks.reallocate_http_items = &spy_parse_http_realloc;
+        hooks.network_parse_open_import = &spy_parse_open_import;
+        hooks.user_data = &spy;
+
+        open_network_parse_services(state, hooks);
+
+        assert(spy.alloc_calls == 4);
+        assert(spy.alloc_sizes[0] == kNetworkBootstrapObjectSize);
+        assert(spy.alloc_sizes[1] == kNetworkServiceObjectSize);
+        assert(spy.alloc_sizes[2] == sizeof(WsNetworkCloudStorage));
+        assert(spy.alloc_sizes[3] == sizeof(WsNetworkHttp));
+
+        assert(state.bootstrap_bfcd38 != nullptr);
+        assert(state.bootstrap_c0d57c == state.bootstrap_bfcd38);
+        assert(state.bootstrap_bfcd38->vtable_address == kNetworkBootstrapVtable);
+        assert(state.bootstrap_bfcd38->field_04 == 0u);
+
+        assert(spy.service_ctor_calls == 1);
+        assert(spy.service_ctor_arg == spy.buf_service);
+        assert(state.service_bfb610 == spy.buf_service);
+        assert(get_network_service_singleton(state) == spy.buf_service);
+        assert(get_network_service_secondary_interface(state) == spy.buf_service + 4u);
+
+        assert(state.cloud_bfcd30 != nullptr);
+        assert(state.cloud_bfcd30->primary_vtable == kCloudStoragePrimaryVtable);
+        assert(state.cloud_bfcd30->save_device_vtable == kCloudStorageSaveDeviceVtable);
+        assert(state.cloud_bfcd30->save_device_enabled == 1u);
+
+        assert(state.http_c0055c != nullptr);
+        assert(state.http_c0055c->vtable_identity == WsNetworkHttp::kPrimaryVtable);
+        assert(spy.http_realloc_calls == 1);
+        assert(spy.http_realloc_cap == kHttpInitialCapacity);
+        assert(spy.import_calls == 1);
+
+        // Second call does not reallocate singletons, still calls import.
+        open_network_parse_services(state, hooks);
+        assert(spy.alloc_calls == 4);
+        assert(spy.service_ctor_calls == 1);
+        assert(spy.http_realloc_calls == 1);
+        assert(spy.import_calls == 2);
+    }
+
+    // Allocation failures leave secondary publish untouched and skip ctors.
+    {
+        NetworkParseOpenState state{};
+        NetworkBootstrapObject sentinel{};
+        state.bootstrap_c0d57c = &sentinel;
+        ParseOpenSpy spy{};
+        spy.fail_mask = 0x0f; // fail all 4 allocations
+        NetworkParseOpenHooks hooks{};
+        hooks.allocate = &spy_parse_alloc;
+        hooks.construct_service = &spy_service_ctor;
+        hooks.reallocate_http_items = &spy_parse_http_realloc;
+        hooks.network_parse_open_import = &spy_parse_open_import;
+        hooks.user_data = &spy;
+
+        open_network_parse_services(state, hooks);
+        assert(spy.alloc_calls == 4);
+        assert(state.bootstrap_bfcd38 == nullptr);
+        assert(state.bootstrap_c0d57c == &sentinel);
+        assert(state.service_bfb610 == nullptr);
+        assert(state.cloud_bfcd30 == nullptr);
+        assert(state.http_c0055c == nullptr);
+        assert(spy.service_ctor_calls == 0);
+        assert(spy.http_realloc_calls == 0);
+        assert(spy.import_calls == 1);
+    }
+}
+
+struct JsonLookupSpy {
+    const JsonTypedNode* node = nullptr;
+    const JsonTypedNode32* node32 = nullptr;
+    const void* last_container = nullptr;
+    const char* last_key = nullptr;
+    std::uint32_t last_key32 = 0;
+    int calls = 0;
+};
+
+const JsonTypedNode* spy_json_lookup(const void* container,
+                                     const char* key,
+                                     void* user_data) {
+    auto* spy = static_cast<JsonLookupSpy*>(user_data);
+    ++spy->calls;
+    spy->last_container = container;
+    spy->last_key = key;
+    return spy->node;
+}
+
+const JsonTypedNode32* spy_json_lookup32(const void* container,
+                                         std::uint32_t key,
+                                         void* user_data) {
+    auto* spy = static_cast<JsonLookupSpy*>(user_data);
+    ++spy->calls;
+    spy->last_container = container;
+    spy->last_key32 = key;
+    return spy->node32;
+}
+
+void test_json_typed_accessor() {
+    int dummy_container = 0;
+    const char* custom_empty = "<empty>";
+
+    // Missing node and null hook -> sentinel.
+    {
+        JsonLookupSpy spy{};
+        JsonTypedAccessorHooks hooks{&spy_json_lookup, custom_empty, &spy};
+        assert(read_json_typed_string(&dummy_container, "missing", hooks) == custom_empty);
+        assert(spy.calls == 1);
+        assert(spy.last_container == &dummy_container);
+        assert(std::strcmp(spy.last_key, "missing") == 0);
+
+        JsonTypedAccessorHooks null_hook{nullptr, custom_empty, nullptr};
+        assert(read_json_typed_string(&dummy_container, "x", null_hook) == custom_empty);
+    }
+
+    // Wrong type tags -> sentinel; type == 2 -> payload.
+    {
+        JsonTypedNode node{};
+        node.payload = "RiffRacer";
+        JsonLookupSpy spy{};
+        spy.node = &node;
+        JsonTypedAccessorHooks hooks{&spy_json_lookup, custom_empty, &spy};
+
+        for (std::uint32_t tag : {0u, 1u, 3u, 0xffffffffu}) {
+            node.type = tag;
+            assert(read_json_typed_string(&dummy_container, "title", hooks) == custom_empty);
+        }
+        node.type = kJsonStringTypeTag;
+        assert(std::strcmp(read_json_typed_string(&dummy_container, "title", hooks), "RiffRacer") ==
+               0);
+    }
+
+    // 32-bit address model defaults to kEmptyNarrowLiteralVa (0x009998bc).
+    {
+        JsonTypedNode32 node32{1u, 0x12345678u};
+        JsonLookupSpy spy{};
+        spy.node32 = &node32;
+        JsonTypedAccessor32Hooks hooks{};
+        hooks.lookup = &spy_json_lookup32;
+        hooks.user_data = &spy;
+
+        assert(read_json_typed_value32(&dummy_container, 0x42u, hooks) == kEmptyNarrowLiteralVa);
+        assert(spy.last_key32 == 0x42u);
+
+        node32.type = kJsonStringTypeTag;
+        assert(read_json_typed_value32(&dummy_container, 0x42u, hooks) == 0x12345678u);
+
+        spy.node32 = nullptr;
+        assert(read_json_typed_value32(&dummy_container, 0x42u, hooks) == kEmptyNarrowLiteralVa);
+    }
+}
+
+struct MockConfigFile {
+    const char* primary_path = "lang_primary.txt";
+    const char* fallback_path = "lang_fallback.txt";
+    bool primary_fails = false;
+    bool fallback_fails = false;
+    bool return_null_handle = false;
+    bool fseek_end_fails = false;
+    bool fseek_set_fails = false;
+    long reported_size = 0;
+    const char* data = "";
+    std::size_t short_read_override = 0xffffffffu;
+    bool alloc_fails = false;
+
+    int open_calls = 0;
+    int close_calls = 0;
+    int alloc_calls = 0;
+    int free_calls = 0;
+    const char* last_opened_path = nullptr;
+    const char* last_opened_mode = nullptr;
+    char custom_buf[128]{};
+};
+
+int mock_fopen_s(void** out_file, const char* path, const char* mode, void* user_data) {
+    auto* m = static_cast<MockConfigFile*>(user_data);
+    ++m->open_calls;
+    m->last_opened_path = path;
+    m->last_opened_mode = mode;
+    if (path == m->primary_path && m->primary_fails) {
+        *out_file = nullptr;
+        return 2;
+    }
+    if (path == m->fallback_path && m->fallback_fails) {
+        *out_file = nullptr;
+        return 2;
+    }
+    *out_file = m->return_null_handle ? nullptr : static_cast<void*>(m);
+    return 0;
+}
+
+int mock_fseek(void*, long offset, int origin, void* user_data) {
+    auto* m = static_cast<MockConfigFile*>(user_data);
+    assert(offset == 0L);
+    if (origin == 2) {
+        return m->fseek_end_fails ? -1 : 0;
+    }
+    if (origin == 0) {
+        return m->fseek_set_fails ? -1 : 0;
+    }
+    return -1;
+}
+
+long mock_ftell(void*, void* user_data) {
+    auto* m = static_cast<MockConfigFile*>(user_data);
+    return m->reported_size;
+}
+
+std::size_t mock_fread(void* buffer,
+                       std::size_t elem_size,
+                       std::size_t count,
+                       void*,
+                       void* user_data) {
+    auto* m = static_cast<MockConfigFile*>(user_data);
+    assert(elem_size == 1u);
+    const std::size_t n =
+        (m->short_read_override != 0xffffffffu) ? m->short_read_override : count;
+    if (n > 0u) {
+        std::memcpy(buffer, m->data, n);
+    }
+    return n;
+}
+
+int mock_fclose(void*, void* user_data) {
+    auto* m = static_cast<MockConfigFile*>(user_data);
+    ++m->close_calls;
+    return 0;
+}
+
+void* mock_alloc_array(std::size_t bytes, void* user_data) {
+    auto* m = static_cast<MockConfigFile*>(user_data);
+    ++m->alloc_calls;
+    if (m->alloc_fails || bytes > sizeof(m->custom_buf)) {
+        return nullptr;
+    }
+    return m->custom_buf;
+}
+
+void mock_free_array(void* ptr, void* user_data) {
+    auto* m = static_cast<MockConfigFile*>(user_data);
+    ++m->free_calls;
+    assert(ptr == m->custom_buf);
+}
+
+void test_lifetime_config_read() {
+    static const LifetimeConfigTableEntry kTable[] = {
+        {"en_US", 1u, 0u, 0u},
+        {"en_GB", 1u, 1u, 0u},
+        {"es_MX", 4u, 0u, 1u},
+        {nullptr, 0u, 0u, 0u},
+    };
+
+    auto make_hooks = [](MockConfigFile& m, bool custom_alloc) {
+        LifetimeConfigReadHooks h{};
+        h.primary_path = m.primary_path;
+        h.fallback_path = m.fallback_path;
+        h.open_mode = "rb";
+        h.config_table = kTable;
+        h.fopen_s = &mock_fopen_s;
+        h.fseek = &mock_fseek;
+        h.ftell = &mock_ftell;
+        h.fread = &mock_fread;
+        h.fclose = &mock_fclose;
+        if (custom_alloc) {
+            h.alloc_array = &mock_alloc_array;
+            h.free_array = &mock_free_array;
+        }
+        h.user_data = &m;
+        return h;
+    };
+
+    // Primary open succeeds, matches first prefix entry ("en_GB\r\n").
+    {
+        LifetimeServiceObject obj{};
+        obj.config_value_24 = 0x15u;
+        obj.config_flag_28 = 0x77u;
+        obj.config_flag_29 = 0x88u;
+        obj.field_2c = 0x10000u;
+
+        MockConfigFile m{};
+        m.data = "en_GB\r\n";
+        m.reported_size = 7;
+
+        assert(read_lifetime_config(obj, make_hooks(m, true)));
+        assert(m.open_calls == 1);
+        assert(m.last_opened_path == m.primary_path);
+        assert(m.alloc_calls == 1 && m.free_calls == 1 && m.close_calls == 1);
+        assert(obj.config_value_24 == 1u);
+        assert(obj.config_flag_28 == 1u);
+        assert(obj.config_flag_29 == 0u);
+        assert(obj.field_2c == 0x10000u);
+    }
+
+    // Primary open fails -> fallback succeeds, uses default C++ allocator, matches "es_MX".
+    {
+        LifetimeServiceObject obj{};
+        MockConfigFile m{};
+        m.primary_fails = true;
+        m.data = "es_MX";
+        m.reported_size = 5;
+
+        assert(read_lifetime_config(obj, make_hooks(m, false)));
+        assert(m.open_calls == 2);
+        assert(m.last_opened_path == m.fallback_path);
+        assert(m.close_calls == 1);
+        assert(obj.config_value_24 == 4u);
+        assert(obj.config_flag_28 == 0u);
+        assert(obj.config_flag_29 == 1u);
+    }
+
+    // Both opens fail -> no fclose.
+    {
+        LifetimeServiceObject obj{};
+        MockConfigFile m{};
+        m.primary_fails = true;
+        m.fallback_fails = true;
+        assert(!read_lifetime_config(obj, make_hooks(m, true)));
+        assert(m.open_calls == 2 && m.close_calls == 0);
+    }
+
+    // Open returns 0 but handle is null -> no fclose.
+    {
+        LifetimeServiceObject obj{};
+        MockConfigFile m{};
+        m.return_null_handle = true;
+        assert(!read_lifetime_config(obj, make_hooks(m, true)));
+        assert(m.open_calls == 1 && m.close_calls == 0);
+    }
+
+    // fseek(SEEK_END) fails, ftell <= 0, fseek(SEEK_SET) fails, alloc fails, short read, no match.
+    {
+        LifetimeServiceObject obj{};
+        obj.config_value_24 = 0x15u;
+
+        // fseek end fails
+        {
+            MockConfigFile m{};
+            m.fseek_end_fails = true;
+            assert(!read_lifetime_config(obj, make_hooks(m, true)));
+            assert(m.close_calls == 1 && m.alloc_calls == 0);
+        }
+        // ftell == 0
+        {
+            MockConfigFile m{};
+            m.reported_size = 0;
+            assert(!read_lifetime_config(obj, make_hooks(m, true)));
+            assert(m.close_calls == 1 && m.alloc_calls == 0);
+        }
+        // fseek set fails
+        {
+            MockConfigFile m{};
+            m.reported_size = 5;
+            m.fseek_set_fails = true;
+            assert(!read_lifetime_config(obj, make_hooks(m, true)));
+            assert(m.close_calls == 1 && m.alloc_calls == 0);
+        }
+        // alloc fails -> no free_array, still fclose
+        {
+            MockConfigFile m{};
+            m.reported_size = 5;
+            m.alloc_fails = true;
+            assert(!read_lifetime_config(obj, make_hooks(m, true)));
+            assert(m.alloc_calls == 1 && m.free_calls == 0 && m.close_calls == 1);
+        }
+        // short fread -> frees buffer and closes file
+        {
+            MockConfigFile m{};
+            m.data = "en_US";
+            m.reported_size = 5;
+            m.short_read_override = 3;
+            assert(!read_lifetime_config(obj, make_hooks(m, true)));
+            assert(m.alloc_calls == 1 && m.free_calls == 1 && m.close_calls == 1);
+        }
+        // no table match
+        {
+            MockConfigFile m{};
+            m.data = "xx_YY";
+            m.reported_size = 5;
+            assert(!read_lifetime_config(obj, make_hooks(m, true)));
+            assert(m.alloc_calls == 1 && m.free_calls == 1 && m.close_calls == 1);
+        }
+        assert(obj.config_value_24 == 0x15u);
+    }
+}
+
+struct LifetimeDestructSpy {
+    LifetimeServiceObject* obj = nullptr;
+    int step = 0;
+    int events[16]{};
+    int event_count = 0;
+    int destroy_range_calls = 0;
+    std::uint32_t destroyed_begin = 0;
+    std::uint32_t destroyed_end = 0;
+    int delete_storage_calls = 0;
+    std::uint32_t deleted_storage_ptr = 0;
+    int delete_object_calls = 0;
+    void* deleted_object_ptr = nullptr;
+    void* destroyed_member_ptr = nullptr;
+};
+
+std::uint32_t spy_wait(std::uint32_t handle, std::uint32_t timeout_ms, void* user_data) {
+    auto* spy = static_cast<LifetimeDestructSpy*>(user_data);
+    assert(timeout_ms == kLifetimeWaitInfinite);
+    if (spy->event_count == 0) {
+        assert(handle == spy->obj->idle_event);
+        assert(spy->obj->primary_vtable == kLifetimePrimaryVtable);
+        assert(spy->obj->secondary16_vtable == kLifetimeSecondary16Vtable);
+        assert(spy->obj->secondary20_vtable == kLifetimeSecondary20Vtable);
+        assert(spy->obj->stop_flag == 0u);
+        spy->events[spy->event_count++] = 1;
+    } else {
+        assert(handle == spy->obj->thread_handle);
+        assert(spy->obj->stop_flag == 1u);
+        spy->events[spy->event_count++] = 4;
+    }
+    return 0u;
+}
+
+std::int32_t spy_reset_event(std::uint32_t handle, void* user_data) {
+    auto* spy = static_cast<LifetimeDestructSpy*>(user_data);
+    assert(handle == spy->obj->idle_event);
+    assert(spy->obj->stop_flag == 1u);
+    spy->events[spy->event_count++] = 2;
+    return 1;
+}
+
+std::int32_t spy_set_event(std::uint32_t handle, void* user_data) {
+    auto* spy = static_cast<LifetimeDestructSpy*>(user_data);
+    assert(handle == spy->obj->wake_event);
+    spy->events[spy->event_count++] = 3;
+    return 1;
+}
+
+void spy_destroy_member(void* member_130, void* user_data) {
+    auto* spy = static_cast<LifetimeDestructSpy*>(user_data);
+    spy->destroyed_member_ptr = member_130;
+    assert(member_130 == spy->obj->embedded_member_130);
+    assert(spy->obj->secondary20_vtable == kLifetimeSecondary20Vtable);
+    spy->events[spy->event_count++] = 5;
+}
+
+std::int32_t spy_close_handle(std::uint32_t handle, void* user_data) {
+    auto* spy = static_cast<LifetimeDestructSpy*>(user_data);
+    assert(handle == spy->obj->thread_handle);
+    // Base20 vtable is restored before CloseHandle.
+    assert(spy->obj->secondary20_vtable == kLifetimeBase20Vtable);
+    spy->events[spy->event_count++] = 6;
+    return 1;
+}
+
+void spy_destroy_narrow_range(std::uint32_t begin, std::uint32_t end, void* user_data) {
+    auto* spy = static_cast<LifetimeDestructSpy*>(user_data);
+    ++spy->destroy_range_calls;
+    spy->destroyed_begin = begin;
+    spy->destroyed_end = end;
+    assert(spy->obj->secondary16_vtable == kLifetimeBase16Vtable);
+    assert(spy->obj->primary_vtable == kLifetimeStorageBaseVtable);
+    spy->events[spy->event_count++] = 7;
+}
+
+void spy_delete_storage(std::uint32_t ptr, void* user_data) {
+    auto* spy = static_cast<LifetimeDestructSpy*>(user_data);
+    ++spy->delete_storage_calls;
+    spy->deleted_storage_ptr = ptr;
+    spy->events[spy->event_count++] = 8;
+}
+
+void spy_delete_object(void* obj, void* user_data) {
+    auto* spy = static_cast<LifetimeDestructSpy*>(user_data);
+    ++spy->delete_object_calls;
+    spy->deleted_object_ptr = obj;
+    spy->events[spy->event_count++] = 9;
+}
+
+void test_lifetime_destruct_dispose_and_adjusters() {
+    auto make_hooks = [](LifetimeServiceObject*& singleton, LifetimeDestructSpy& spy) {
+        LifetimeDestructHooks h{};
+        h.singleton_slot = &singleton;
+        h.wait_for_single_object = &spy_wait;
+        h.reset_event = &spy_reset_event;
+        h.set_event = &spy_set_event;
+        h.close_handle = &spy_close_handle;
+        h.destroy_embedded_member = &spy_destroy_member;
+        h.destroy_narrow_range = &spy_destroy_narrow_range;
+        h.delete_storage = &spy_delete_storage;
+        h.delete_object = &spy_delete_object;
+        h.user_data = &spy;
+        return h;
+    };
+
+    // Full destruct with non-null string vector storage.
+    {
+        LifetimeServiceObject obj{};
+        obj.strings = {0x1000u, 0x1048u, 0x1060u};
+        obj.thread_handle = 0x1111u;
+        obj.wake_event = 0x2222u;
+        obj.idle_event = 0x3333u;
+        obj.stop_flag = 0u;
+        LifetimeServiceObject* singleton = &obj;
+        LifetimeDestructSpy spy{};
+        spy.obj = &obj;
+
+        destruct_lifetime_service(obj, make_hooks(singleton, spy));
+
+        assert(spy.event_count == 8);
+        for (int i = 0; i < 8; ++i) {
+            assert(spy.events[i] == i + 1);
+        }
+        assert(spy.destroy_range_calls == 1);
+        assert(spy.destroyed_begin == 0x1000u && spy.destroyed_end == 0x1048u);
+        assert(spy.delete_storage_calls == 1 && spy.deleted_storage_ptr == 0x1000u);
+        assert(obj.strings.begin == 0u && obj.strings.end == 0u && obj.strings.capacity_end == 0u);
+        assert(obj.primary_vtable == kLifetimeFinalBaseVtable);
+        assert(obj.secondary16_vtable == kLifetimeBase16Vtable);
+        assert(obj.secondary20_vtable == kLifetimeBase20Vtable);
+        assert(obj.stop_flag == 1u);
+        assert(singleton == nullptr);
+    }
+
+    // Destruct with strings.begin == 0 skips range destroy and preserves end/capacity_end.
+    {
+        LifetimeServiceObject obj{};
+        obj.strings = {0u, 0xaaaa0001u, 0xaaaa0002u};
+        obj.thread_handle = 0x10u;
+        obj.wake_event = 0x20u;
+        obj.idle_event = 0x30u;
+        LifetimeServiceObject* singleton = &obj;
+        LifetimeDestructSpy spy{};
+        spy.obj = &obj;
+
+        destruct_lifetime_service(obj, make_hooks(singleton, spy));
+
+        assert(spy.event_count == 6);
+        assert(spy.destroy_range_calls == 0);
+        assert(spy.delete_storage_calls == 0);
+        assert(obj.strings.end == 0xaaaa0001u);
+        assert(obj.strings.capacity_end == 0xaaaa0002u);
+        assert(singleton == nullptr);
+    }
+
+    // dispose_lifetime_service flag bit 0 controls deletion.
+    {
+        LifetimeServiceObject obj{};
+        obj.thread_handle = 1u;
+        obj.wake_event = 2u;
+        obj.idle_event = 3u;
+        LifetimeServiceObject* singleton = &obj;
+        LifetimeDestructSpy spy{};
+        spy.obj = &obj;
+
+        assert(dispose_lifetime_service(nullptr, 1u, make_hooks(singleton, spy)) == nullptr);
+
+        // flags = 2 (bit 0 clear) -> no delete_object call.
+        LifetimeServiceObject* ret0 =
+            dispose_lifetime_service(&obj, 2u, make_hooks(singleton, spy));
+        assert(ret0 == &obj);
+        assert(spy.delete_object_calls == 0);
+
+        // flags = 3 (bit 0 set) -> calls delete_object(&obj).
+        obj.stop_flag = 0u;
+        spy = {};
+        spy.obj = &obj;
+        singleton = &obj;
+        LifetimeServiceObject* ret1 =
+            dispose_lifetime_service(&obj, 3u, make_hooks(singleton, spy));
+        assert(ret1 == &obj);
+        assert(spy.delete_object_calls == 1);
+        assert(spy.deleted_object_ptr == &obj);
+    }
+
+    // Adjuster thunks (+0x10 and +0x14).
+    {
+        LifetimeServiceObject obj{};
+        obj.thread_handle = 11u;
+        obj.wake_event = 22u;
+        obj.idle_event = 33u;
+        LifetimeServiceObject* singleton = &obj;
+        LifetimeDestructSpy spy{};
+        spy.obj = &obj;
+
+        assert(dispose_lifetime_service_from_secondary16(nullptr, 1u, make_hooks(singleton, spy)) ==
+               nullptr);
+        assert(dispose_lifetime_service_from_secondary20(nullptr, 1u, make_hooks(singleton, spy)) ==
+               nullptr);
+
+        void* sub16 = reinterpret_cast<std::uint8_t*>(&obj) + kLifetimeSecondary16Offset;
+        LifetimeServiceObject* r16 =
+            dispose_lifetime_service_from_secondary16(sub16, 1u, make_hooks(singleton, spy));
+        assert(r16 == &obj);
+        assert(spy.delete_object_calls == 1 && spy.deleted_object_ptr == &obj);
+        assert(singleton == nullptr);
+
+        obj.stop_flag = 0u;
+        spy = {};
+        spy.obj = &obj;
+        singleton = &obj;
+        void* sub20 = reinterpret_cast<std::uint8_t*>(&obj) + kLifetimeSecondary20Offset;
+        LifetimeServiceObject* r20 =
+            dispose_lifetime_service_from_secondary20(sub20, 0u, make_hooks(singleton, spy));
+        assert(r20 == &obj);
+        assert(spy.delete_object_calls == 0);
+        assert(singleton == nullptr);
+    }
+}
+
+struct LifetimeSingletonSpy {
+    alignas(16) std::uint8_t storage[kLifetimeObjectSize]{};
+    int alloc_calls = 0;
+    std::size_t last_alloc_bytes = 0;
+    bool fail_alloc = false;
+    int ctor_calls = 0;
+    LifetimeServiceObject* ctor_arg = nullptr;
+};
+
+void* spy_lifetime_alloc(std::size_t bytes, void* user_data) {
+    auto* spy = static_cast<LifetimeSingletonSpy*>(user_data);
+    ++spy->alloc_calls;
+    spy->last_alloc_bytes = bytes;
+    return spy->fail_alloc ? nullptr : static_cast<void*>(spy->storage);
+}
+
+LifetimeServiceObject* spy_lifetime_ctor(LifetimeServiceObject* obj, void* user_data) {
+    auto* spy = static_cast<LifetimeSingletonSpy*>(user_data);
+    ++spy->ctor_calls;
+    spy->ctor_arg = obj;
+    obj->primary_vtable = kLifetimePrimaryVtable;
+    obj->config_value_24 = 0x15u;
+    return obj;
+}
+
+void test_lifetime_singleton_and_secondary_offsets() {
+    // ensure_lifetime_service_singleton (VA 0x44ebe0).
+    {
+        LifetimeSingletonSpy spy{};
+        LifetimeServiceObject* slot = nullptr;
+        LifetimeSingletonHooks hooks{&slot, &spy_lifetime_alloc, &spy_lifetime_ctor, &spy};
+
+        // Null slot -> no alloc.
+        assert(ensure_lifetime_service_singleton(
+                   LifetimeSingletonHooks{nullptr, &spy_lifetime_alloc, &spy_lifetime_ctor, &spy}) ==
+               nullptr);
+        assert(spy.alloc_calls == 0);
+
+        // Alloc failure -> slot = nullptr, no ctor.
+        spy.fail_alloc = true;
+        assert(ensure_lifetime_service_singleton(hooks) == nullptr);
+        assert(slot == nullptr);
+        assert(spy.alloc_calls == 1 && spy.last_alloc_bytes == kLifetimeObjectSize);
+        assert(spy.ctor_calls == 0);
+
+        // Alloc success -> constructs and caches singleton.
+        spy.fail_alloc = false;
+        LifetimeServiceObject* created = ensure_lifetime_service_singleton(hooks);
+        assert(created == reinterpret_cast<LifetimeServiceObject*>(spy.storage));
+        assert(slot == created);
+        assert(spy.alloc_calls == 2 && spy.ctor_calls == 1 && spy.ctor_arg == created);
+        assert(created->primary_vtable == kLifetimePrimaryVtable);
+        assert(created->config_value_24 == 0x15u);
+
+        // Already initialized -> short-circuits without allocating or constructing.
+        assert(ensure_lifetime_service_singleton(hooks) == created);
+        assert(spy.alloc_calls == 2 && spy.ctor_calls == 1);
+    }
+
+    // Secondary interface offset getters (VAs 0x44f0c0, 0x44f0d0).
+    {
+        LifetimeServiceObject obj{};
+        const LifetimeServiceObject& cobj = obj;
+        const auto* base = reinterpret_cast<const std::uint8_t*>(&obj);
+
+        assert(get_secondary_interface_offset_16c(static_cast<LifetimeServiceObject*>(nullptr)) ==
+               nullptr);
+        assert(get_secondary_interface_offset_16c(
+                   static_cast<const LifetimeServiceObject*>(nullptr)) == nullptr);
+        assert(get_secondary_interface_offset_26c(static_cast<LifetimeServiceObject*>(nullptr)) ==
+               nullptr);
+        assert(get_secondary_interface_offset_26c(
+                   static_cast<const LifetimeServiceObject*>(nullptr)) == nullptr);
+
+        assert(get_secondary_interface_offset_16c(&obj) == base + 0x16cu);
+        assert(get_secondary_interface_offset_16c(&cobj) == base + 0x16cu);
+        assert(get_secondary_interface_offset_26c(&obj) == base + 0x26cu);
+        assert(get_secondary_interface_offset_26c(&cobj) == base + 0x26cu);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -657,6 +1553,12 @@ int main() {
     test_cloud_device_select();
     test_application_service_construct();
     test_startup_singletons();
+    test_http_string_prefix_construct();
+    test_network_parse_open_and_getters();
+    test_json_typed_accessor();
+    test_lifetime_config_read();
+    test_lifetime_destruct_dispose_and_adjusters();
+    test_lifetime_singleton_and_secondary_offsets();
     std::printf("PASS: test-network\n");
     return 0;
 }

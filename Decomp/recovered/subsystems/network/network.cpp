@@ -383,4 +383,424 @@ void* ensure_startup_save_device_singleton(const StartupSingletonHooks& hooks) {
     return ensure_constructed_singleton(kStartupSaveDeviceSize, hooks);
 }
 
+namespace {
+
+InlineNarrowText* default_append_range(InlineNarrowText& dst,
+                                       const char* ptr,
+                                       std::uint32_t count) {
+    if (count == 0u) {
+        return &dst;
+    }
+    if (ptr == nullptr) {
+        return nullptr;
+    }
+    const std::uint32_t spare = dst.capacity - dst.length;
+    if (count > spare) {
+        return nullptr;
+    }
+    char* const dst_data = narrow_text_data(dst);
+    if (dst_data == nullptr) {
+        return nullptr;
+    }
+    std::memmove(dst_data + dst.length, ptr, static_cast<std::size_t>(count));
+    dst.length += count;
+    dst_data[dst.length] = '\0';
+    return &dst;
+}
+
+std::uint32_t measure_cstr_u32(const char* text) {
+    if (text == nullptr || *text == '\0') {
+        return 0u;
+    }
+    return static_cast<std::uint32_t>(std::strlen(text));
+}
+
+} // namespace
+
+// Original VA 0x4b2e60, Decomp/native/http_string_prefix_construct.S.
+InlineNarrowText* construct_http_string_prefix(InlineNarrowText* output,
+                                               const char* prefix,
+                                               const InlineNarrowText* suffix,
+                                               const HttpStringPrefixHooks& hooks) {
+    if (output == nullptr || prefix == nullptr || suffix == nullptr) {
+        return nullptr;
+    }
+
+    output->capacity = 15u;
+    output->length = 0u;
+    output->buffer[0] = 0u;
+
+    const std::uint32_t first_len = measure_cstr_u32(prefix);
+    const std::uint32_t current_len = output->length;
+    const std::uint32_t required = static_cast<std::uint32_t>(suffix->length + first_len);
+
+    if (current_len <= required && output->capacity != required) {
+        const bool reserved = (hooks.reserve != nullptr)
+                                  ? hooks.reserve(*output, required, true, hooks.user_data)
+                                  : (required != 0u && required <= output->capacity);
+        if (reserved) {
+            output->length = current_len;
+            char* const base = narrow_text_data(*output);
+            if (base != nullptr) {
+                base[current_len] = '\0';
+            }
+        }
+    }
+
+    const std::uint32_t second_len = measure_cstr_u32(prefix);
+    if (hooks.append_range != nullptr) {
+        hooks.append_range(*output, prefix, second_len, hooks.user_data);
+    } else {
+        default_append_range(*output, prefix, second_len);
+    }
+
+    if (hooks.append_substring != nullptr) {
+        hooks.append_substring(*output, *suffix, 0u, 0xffffffffu, hooks.user_data);
+    } else {
+        default_append_substring(*output, *suffix, 0u, 0xffffffffu);
+    }
+
+    return output;
+}
+
+// Original VA 0x56faa0, Decomp/native/network_parse_open.S.
+void open_network_parse_services(NetworkParseOpenState& state,
+                                 const NetworkParseOpenHooks& hooks) {
+    auto alloc_bytes = [&hooks](std::size_t bytes) -> void* {
+        return (hooks.allocate != nullptr) ? hooks.allocate(bytes, hooks.user_data) : nullptr;
+    };
+
+    if (state.bootstrap_bfcd38 == nullptr) {
+        void* const raw = alloc_bytes(kNetworkBootstrapObjectSize);
+        if (raw != nullptr) {
+            auto* const obj = ::new (raw) NetworkBootstrapObject{};
+            state.bootstrap_c0d57c = obj;
+            obj->vtable_address = kNetworkBootstrapVtable;
+            obj->field_04 = 0u;
+            state.bootstrap_bfcd38 = obj;
+        } else {
+            state.bootstrap_bfcd38 = nullptr;
+        }
+    }
+
+    if (state.service_bfb610 == nullptr) {
+        void* const raw = alloc_bytes(kNetworkServiceObjectSize);
+        if (raw != nullptr) {
+            state.service_bfb610 = (hooks.construct_service != nullptr)
+                                       ? hooks.construct_service(raw, hooks.user_data)
+                                       : raw;
+        } else {
+            state.service_bfb610 = nullptr;
+        }
+    }
+
+    if (state.cloud_bfcd30 == nullptr) {
+        void* const raw = alloc_bytes(sizeof(WsNetworkCloudStorage));
+        if (raw != nullptr) {
+            if (hooks.construct_cloud_storage != nullptr) {
+                state.cloud_bfcd30 = static_cast<WsNetworkCloudStorage*>(
+                    hooks.construct_cloud_storage(raw, hooks.user_data));
+            } else {
+                auto* const cloud = ::new (raw) WsNetworkCloudStorage{};
+                init_cloud_storage(*cloud);
+                state.cloud_bfcd30 = cloud;
+            }
+        } else {
+            state.cloud_bfcd30 = nullptr;
+        }
+    }
+
+    if (state.http_c0055c == nullptr) {
+        void* const raw = alloc_bytes(sizeof(WsNetworkHttp));
+        if (raw != nullptr) {
+            if (hooks.construct_network_http != nullptr) {
+                state.http_c0055c = static_cast<WsNetworkHttp*>(
+                    hooks.construct_network_http(raw, hooks.user_data));
+            } else {
+                auto* const http = ::new (raw) WsNetworkHttp{};
+                state.http_c0055c =
+                    init_network_http(*http, hooks.reallocate_http_items, hooks.user_data);
+            }
+        } else {
+            state.http_c0055c = nullptr;
+        }
+    }
+
+    if (hooks.network_parse_open_import != nullptr) {
+        hooks.network_parse_open_import(hooks.user_data);
+    }
+}
+
+// Original VA 0x56fba0, Decomp/native/network_parse_open.S.
+void* get_network_service_secondary_interface(const NetworkParseOpenState& state) {
+    if (state.service_bfb610 == nullptr) {
+        return nullptr;
+    }
+    return static_cast<std::uint8_t*>(state.service_bfb610) + 4u;
+}
+
+// Original VA 0x56fbb0, Decomp/native/network_parse_open.S.
+void* get_network_service_singleton(const NetworkParseOpenState& state) {
+    return state.service_bfb610;
+}
+
+// Original VA 0x5d0e90, Decomp/native/json_typed_accessor.S.
+const char* read_json_typed_string(const void* container,
+                                   const char* key,
+                                   const JsonTypedAccessorHooks& hooks) {
+    const JsonTypedNode* const node =
+        (hooks.lookup != nullptr) ? hooks.lookup(container, key, hooks.user_data) : nullptr;
+    if (node == nullptr || node->type != kJsonStringTypeTag) {
+        return hooks.empty_sentinel;
+    }
+    return node->payload;
+}
+
+// Original VA 0x5d0e90 (32-bit address model), Decomp/native/json_typed_accessor.S.
+std::uint32_t read_json_typed_value32(const void* container,
+                                      std::uint32_t key,
+                                      const JsonTypedAccessor32Hooks& hooks) {
+    const JsonTypedNode32* const node =
+        (hooks.lookup != nullptr) ? hooks.lookup(container, key, hooks.user_data) : nullptr;
+    if (node == nullptr || node->type != kJsonStringTypeTag) {
+        return hooks.empty_sentinel;
+    }
+    return node->payload;
+}
+
+// Original VA 0x44e470, Decomp/native/lifetime_config_read.S.
+bool read_lifetime_config(LifetimeServiceObject& obj,
+                          const LifetimeConfigReadHooks& hooks) {
+    if (hooks.fopen_s == nullptr) {
+        return false;
+    }
+
+    bool matched = false;
+    void* file = nullptr;
+    if (hooks.fopen_s(&file, hooks.primary_path, hooks.open_mode, hooks.user_data) != 0) {
+        if (hooks.fopen_s(&file, hooks.fallback_path, hooks.open_mode, hooks.user_data) != 0) {
+            return false;
+        }
+    }
+    if (file == nullptr) {
+        return false;
+    }
+
+    auto close_file = [&]() {
+        if (hooks.fclose != nullptr) {
+            hooks.fclose(file, hooks.user_data);
+        }
+    };
+
+    if (hooks.fseek == nullptr || hooks.ftell == nullptr || hooks.fread == nullptr) {
+        close_file();
+        return false;
+    }
+
+    if (hooks.fseek(file, 0L, 2 /* SEEK_END */, hooks.user_data) != 0) {
+        close_file();
+        return false;
+    }
+
+    const long file_size = hooks.ftell(file, hooks.user_data);
+    if (file_size <= 0L) {
+        close_file();
+        return false;
+    }
+
+    if (hooks.fseek(file, 0L, 0 /* SEEK_SET */, hooks.user_data) != 0) {
+        close_file();
+        return false;
+    }
+
+    const std::size_t size_bytes = static_cast<std::size_t>(file_size);
+    const bool use_custom_alloc = (hooks.alloc_array != nullptr);
+    char* const buffer = use_custom_alloc
+                             ? static_cast<char*>(hooks.alloc_array(size_bytes + 1u, hooks.user_data))
+                             : ::new (std::nothrow) char[size_bytes + 1u];
+    if (buffer == nullptr) {
+        close_file();
+        return false;
+    }
+
+    const std::size_t bytes_read = hooks.fread(buffer, 1u, size_bytes, file, hooks.user_data);
+    if (bytes_read == size_bytes) {
+        buffer[bytes_read] = '\0';
+        if (hooks.config_table != nullptr) {
+            for (const LifetimeConfigTableEntry* entry = hooks.config_table;
+                 entry->name != nullptr;
+                 ++entry) {
+                const std::size_t name_len = std::strlen(entry->name);
+                const int cmp = (hooks.strncmp_fn != nullptr)
+                                    ? hooks.strncmp_fn(entry->name, buffer, name_len, hooks.user_data)
+                                    : std::strncmp(entry->name, buffer, name_len);
+                if (cmp == 0) {
+                    matched = true;
+                    obj.config_value_24 = entry->value_24;
+                    obj.config_flag_28 = entry->flag_28;
+                    obj.config_flag_29 = entry->flag_29;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (use_custom_alloc) {
+        if (hooks.free_array != nullptr) {
+            hooks.free_array(buffer, hooks.user_data);
+        }
+    } else {
+        ::delete[] buffer;
+    }
+
+    close_file();
+    return matched;
+}
+
+// Original VA 0x44eb10, Decomp/native/lifetime_destruct.S.
+void destruct_lifetime_service(LifetimeServiceObject& obj,
+                               const LifetimeDestructHooks& hooks) {
+    obj.primary_vtable = kLifetimePrimaryVtable;
+    obj.secondary16_vtable = kLifetimeSecondary16Vtable;
+    obj.secondary20_vtable = kLifetimeSecondary20Vtable;
+
+    if (hooks.wait_for_single_object != nullptr) {
+        hooks.wait_for_single_object(obj.idle_event, kLifetimeWaitInfinite, hooks.user_data);
+    }
+
+    obj.stop_flag = 1u;
+
+    if (hooks.reset_event != nullptr) {
+        hooks.reset_event(obj.idle_event, hooks.user_data);
+    }
+    if (hooks.set_event != nullptr) {
+        hooks.set_event(obj.wake_event, hooks.user_data);
+    }
+    if (hooks.wait_for_single_object != nullptr) {
+        hooks.wait_for_single_object(obj.thread_handle, kLifetimeWaitInfinite, hooks.user_data);
+    }
+    if (hooks.destroy_embedded_member != nullptr) {
+        hooks.destroy_embedded_member(obj.embedded_member_130, hooks.user_data);
+    }
+
+    obj.secondary20_vtable = kLifetimeBase20Vtable;
+    if (hooks.close_handle != nullptr) {
+        hooks.close_handle(obj.thread_handle, hooks.user_data);
+    }
+
+    obj.secondary16_vtable = kLifetimeBase16Vtable;
+    obj.primary_vtable = kLifetimeStorageBaseVtable;
+
+    if (obj.strings.begin != 0u) {
+        if (hooks.destroy_narrow_range != nullptr) {
+            hooks.destroy_narrow_range(obj.strings.begin, obj.strings.end, hooks.user_data);
+        }
+        if (hooks.delete_storage != nullptr) {
+            hooks.delete_storage(obj.strings.begin, hooks.user_data);
+        }
+        obj.strings.begin = 0u;
+        obj.strings.end = 0u;
+        obj.strings.capacity_end = 0u;
+    }
+
+    obj.primary_vtable = kLifetimeFinalBaseVtable;
+    if (hooks.singleton_slot != nullptr) {
+        *hooks.singleton_slot = nullptr;
+    }
+}
+
+// Original VA 0x44eae0, Decomp/native/lifetime_dispose.S.
+LifetimeServiceObject* dispose_lifetime_service(LifetimeServiceObject* obj,
+                                                std::uint32_t flags,
+                                                const LifetimeDestructHooks& hooks) {
+    if (obj == nullptr) {
+        return nullptr;
+    }
+    destruct_lifetime_service(*obj, hooks);
+    if ((flags & 1u) != 0u && hooks.delete_object != nullptr) {
+        hooks.delete_object(obj, hooks.user_data);
+    }
+    return obj;
+}
+
+// Original VA 0x45004f, Decomp/native/lifetime_adjust16.S.
+LifetimeServiceObject* dispose_lifetime_service_from_secondary16(
+    void* secondary16_ptr,
+    std::uint32_t flags,
+    const LifetimeDestructHooks& hooks) {
+    if (secondary16_ptr == nullptr) {
+        return nullptr;
+    }
+    auto* const complete = reinterpret_cast<LifetimeServiceObject*>(
+        static_cast<std::uint8_t*>(secondary16_ptr) - kLifetimeSecondary16Offset);
+    return dispose_lifetime_service(complete, flags, hooks);
+}
+
+// Original VA 0x450057, Decomp/native/lifetime_adjust20.S.
+LifetimeServiceObject* dispose_lifetime_service_from_secondary20(
+    void* secondary20_ptr,
+    std::uint32_t flags,
+    const LifetimeDestructHooks& hooks) {
+    if (secondary20_ptr == nullptr) {
+        return nullptr;
+    }
+    auto* const complete = reinterpret_cast<LifetimeServiceObject*>(
+        static_cast<std::uint8_t*>(secondary20_ptr) - kLifetimeSecondary20Offset);
+    return dispose_lifetime_service(complete, flags, hooks);
+}
+
+// Original VA 0x44ebe0, Decomp/native/lifetime_initialize_global.S.
+LifetimeServiceObject* ensure_lifetime_service_singleton(const LifetimeSingletonHooks& hooks) {
+    if (hooks.singleton_slot == nullptr) {
+        return nullptr;
+    }
+    if (*hooks.singleton_slot != nullptr) {
+        return *hooks.singleton_slot;
+    }
+
+    void* const raw = (hooks.allocate != nullptr)
+                          ? hooks.allocate(kLifetimeObjectSize, hooks.user_data)
+                          : nullptr;
+    if (raw == nullptr) {
+        *hooks.singleton_slot = nullptr;
+        return nullptr;
+    }
+
+    auto* const allocated = static_cast<LifetimeServiceObject*>(raw);
+    LifetimeServiceObject* const constructed =
+        (hooks.construct != nullptr) ? hooks.construct(allocated, hooks.user_data) : allocated;
+    *hooks.singleton_slot = constructed;
+    return constructed;
+}
+
+// Original VA 0x44f0c0, Decomp/native/secondary_interface_offset_16c_get.S.
+void* get_secondary_interface_offset_16c(LifetimeServiceObject* obj) {
+    if (obj == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<std::uint8_t*>(obj) + kSecondaryInterfaceOffset16c;
+}
+
+const void* get_secondary_interface_offset_16c(const LifetimeServiceObject* obj) {
+    if (obj == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<const std::uint8_t*>(obj) + kSecondaryInterfaceOffset16c;
+}
+
+// Original VA 0x44f0d0, Decomp/native/secondary_interface_offset_26c_get.S.
+void* get_secondary_interface_offset_26c(LifetimeServiceObject* obj) {
+    if (obj == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<std::uint8_t*>(obj) + kSecondaryInterfaceOffset26c;
+}
+
+const void* get_secondary_interface_offset_26c(const LifetimeServiceObject* obj) {
+    if (obj == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<const std::uint8_t*>(obj) + kSecondaryInterfaceOffset26c;
+}
+
 } // namespace rr::recovered::network

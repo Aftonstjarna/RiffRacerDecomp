@@ -251,4 +251,288 @@ void* ensure_startup_stage_singleton(const StartupSingletonHooks& hooks);
 /// (original VA 0x5cfc60).
 void* ensure_startup_save_device_singleton(const StartupSingletonHooks& hooks);
 
+inline constexpr std::uint32_t kNetworkBootstrapVtable = 0x00a00ffcu;
+inline constexpr std::size_t kNetworkBootstrapObjectSize = 0x08u;
+inline constexpr std::size_t kNetworkServiceObjectSize = 0x238u;
+inline constexpr std::uint32_t kJsonStringTypeTag = 2u;
+
+inline constexpr std::size_t kLifetimeObjectSize = 0x390u;
+inline constexpr std::size_t kLifetimeSecondary16Offset = 0x10u;
+inline constexpr std::size_t kLifetimeSecondary20Offset = 0x14u;
+inline constexpr std::size_t kLifetimeEmbeddedMemberOffset = 0x130u;
+inline constexpr std::size_t kLifetimeEmbeddedMemberSize = 0x24cu;
+inline constexpr std::size_t kSecondaryInterfaceOffset16c = 0x16cu;
+inline constexpr std::size_t kSecondaryInterfaceOffset26c = 0x26cu;
+inline constexpr std::uint32_t kLifetimePrimaryVtable = 0x009fa118u;
+inline constexpr std::uint32_t kLifetimeSecondary16Vtable = 0x009fa1a8u;
+inline constexpr std::uint32_t kLifetimeSecondary20Vtable = 0x009fa1e4u;
+inline constexpr std::uint32_t kLifetimeBase20Vtable = 0x009fbe20u;
+inline constexpr std::uint32_t kLifetimeBase16Vtable = 0x009fa16cu;
+inline constexpr std::uint32_t kLifetimeStorageBaseVtable = 0x009fbe38u;
+inline constexpr std::uint32_t kLifetimeFinalBaseVtable = 0x009fbe30u;
+inline constexpr std::uint32_t kLifetimeWaitInfinite = 0xffffffffu;
+
+using NarrowReserveFn = bool (*)(InlineNarrowText& text,
+                                 std::uint32_t new_capacity,
+                                 bool trim,
+                                 void* user_data);
+using NarrowAppendRangeFn = InlineNarrowText* (*)(InlineNarrowText& dst,
+                                                  const char* ptr,
+                                                  std::uint32_t count,
+                                                  void* user_data);
+
+struct HttpStringPrefixHooks {
+    NarrowReserveFn reserve = nullptr;                   // VA 0x416730
+    NarrowAppendRangeFn append_range = nullptr;          // VA 0x442170
+    NarrowAppendSubstringFn append_substring = nullptr;  // VA 0x4420b0
+    void* user_data = nullptr;
+};
+
+/// Constructs an InlineNarrowText by reserving `strlen(prefix) + suffix->length`,
+/// appending `prefix`, and appending `suffix` (original VA 0x4b2e60,
+/// Decomp/native/http_string_prefix_construct.S).
+InlineNarrowText* construct_http_string_prefix(InlineNarrowText* output,
+                                               const char* prefix,
+                                               const InlineNarrowText* suffix,
+                                               const HttpStringPrefixHooks& hooks = {});
+
+/// Portable 0x08-byte bootstrap object initialized by network_parse_open (VA 0x56faa0).
+struct NetworkBootstrapObject {
+    std::uint32_t vtable_address = 0; // +0x00 (0x00a00ffc)
+    std::uint32_t field_04 = 0;       // +0x04 (0)
+};
+
+static_assert(sizeof(NetworkBootstrapObject) == kNetworkBootstrapObjectSize,
+              "NetworkBootstrapObject size");
+
+struct NetworkParseOpenState {
+    NetworkBootstrapObject* bootstrap_bfcd38 = nullptr; // global 0x00bfcd38
+    NetworkBootstrapObject* bootstrap_c0d57c = nullptr; // global 0x00c0d57c
+    void* service_bfb610 = nullptr;                     // global 0x00bfb610 (0x238 bytes)
+    WsNetworkCloudStorage* cloud_bfcd30 = nullptr;      // global 0x00bfcd30 (0x40 bytes)
+    WsNetworkHttp* http_c0055c = nullptr;               // global 0x00c0055c (0x10 bytes)
+};
+
+struct NetworkParseOpenHooks {
+    StartupAllocateFn allocate = nullptr;                      // IAT 0x0092d4b4
+    StartupConstructFn construct_service = nullptr;            // VA 0x00414550
+    StartupConstructFn construct_cloud_storage = nullptr;      // VA 0x0056c910 (default: init_cloud_storage)
+    StartupConstructFn construct_network_http = nullptr;       // VA 0x0059ed70 (default: init_network_http)
+    U32VectorReallocateFn reallocate_http_items = nullptr;     // passed to default init_network_http
+    void (*network_parse_open_import)(void* user_data) = nullptr; // IAT 0x0092d500
+    void* user_data = nullptr;
+};
+
+/// Lazily initializes the four network/service singletons and invokes the
+/// networkParseOpen import (original VA 0x56faa0, Decomp/native/network_parse_open.S).
+void open_network_parse_services(NetworkParseOpenState& state,
+                                 const NetworkParseOpenHooks& hooks = {});
+
+/// Returns `state.service_bfb610 + 4` when non-null, else nullptr
+/// (original VA 0x56fba0, Decomp/native/network_parse_open.S).
+void* get_network_service_secondary_interface(const NetworkParseOpenState& state);
+
+/// Returns `state.service_bfb610` (original VA 0x56fbb0, Decomp/native/network_parse_open.S).
+void* get_network_service_singleton(const NetworkParseOpenState& state);
+
+/// Portable typed JSON value node layout (VA 0x5d0e90).
+struct JsonTypedNode {
+    std::uint32_t type = 0;            // +0x00 (kJsonStringTypeTag == 2)
+    const char* payload = nullptr;     // +0x04 in 32-bit original
+};
+
+/// 32-bit address-model typed JSON value node layout (VA 0x5d0e90).
+struct JsonTypedNode32 {
+    std::uint32_t type = 0;    // +0x00
+    std::uint32_t payload = 0; // +0x04
+};
+
+static_assert(sizeof(JsonTypedNode32) == 0x08u, "JsonTypedNode32 size");
+
+struct JsonTypedAccessorHooks {
+    const JsonTypedNode* (*lookup)(const void* container,
+                                   const char* key,
+                                   void* user_data) = nullptr; // VA 0x5d0d00
+    const char* empty_sentinel = "";                           // VA 0x009998bc
+    void* user_data = nullptr;
+};
+
+struct JsonTypedAccessor32Hooks {
+    const JsonTypedNode32* (*lookup)(const void* container,
+                                     std::uint32_t key,
+                                     void* user_data) = nullptr; // VA 0x5d0d00
+    std::uint32_t empty_sentinel = kEmptyNarrowLiteralVa;        // VA 0x009998bc
+    void* user_data = nullptr;
+};
+
+/// Resolves a key through `hooks.lookup` and returns `node->payload` only when
+/// `node != nullptr && node->type == 2`, else `hooks.empty_sentinel`
+/// (original VA 0x5d0e90, Decomp/native/json_typed_accessor.S).
+const char* read_json_typed_string(const void* container,
+                                   const char* key,
+                                   const JsonTypedAccessorHooks& hooks);
+
+/// 32-bit address-model form of VA 0x5d0e90 returning `kEmptyNarrowLiteralVa`
+/// (0x009998bc) by default when missing or non-string.
+std::uint32_t read_json_typed_value32(const void* container,
+                                      std::uint32_t key,
+                                      const JsonTypedAccessor32Hooks& hooks);
+
+/// One entry in the NUL-terminated config lookup table at VA 0x99a0c0
+/// (12 bytes in original: `{const char* name, uint32_t value, uint8_t f28, uint8_t f29}`).
+struct LifetimeConfigTableEntry {
+    const char* name = nullptr;
+    std::uint32_t value_24 = 0;
+    std::uint8_t flag_28 = 0;
+    std::uint8_t flag_29 = 0;
+};
+
+/// Portable 0x390-byte service lifetime object layout
+/// (VAs 0x44e470, 0x44eae0, 0x44eb10, 0x44ebe0, 0x44f0c0, 0x44f0d0, 0x45004f, 0x450057).
+struct LifetimeServiceObject {
+    std::uint32_t primary_vtable = 0;                          // +0x00
+    VectorHeader32 strings{};                                  // +0x04..+0x0f
+    std::uint32_t secondary16_vtable = 0;                      // +0x10
+    std::uint32_t secondary20_vtable = 0;                      // +0x14
+    std::uint32_t thread_priority = 0;                         // +0x18
+    std::uint32_t thread_handle = 0;                           // +0x1c
+    std::uint32_t thread_id = 0;                               // +0x20
+    std::uint32_t config_value_24 = 0;                         // +0x24
+    std::uint8_t config_flag_28 = 0;                           // +0x28
+    std::uint8_t config_flag_29 = 0;                           // +0x29
+    std::uint8_t reserved_2a_2b[2]{};                          // +0x2a..+0x2b
+    std::uint32_t field_2c = 0;                                // +0x2c
+    std::uint8_t user_name_buffers[0x100]{};                   // +0x30..+0x12f
+    std::uint8_t embedded_member_130[kLifetimeEmbeddedMemberSize]{}; // +0x130..+0x37b
+    std::uint32_t wake_event = 0;                              // +0x37c
+    std::uint32_t idle_event = 0;                              // +0x380
+    std::uint32_t field_384 = 0;                               // +0x384
+    std::uint32_t field_388 = 0;                               // +0x388
+    std::uint8_t stop_flag = 0;                                // +0x38c
+    std::uint8_t reserved_38d_38f[3]{};                        // +0x38d..+0x38f
+};
+
+static_assert(offsetof(LifetimeServiceObject, strings) == 0x04u,
+              "LifetimeServiceObject strings offset");
+static_assert(offsetof(LifetimeServiceObject, secondary16_vtable) == kLifetimeSecondary16Offset,
+              "LifetimeServiceObject secondary16_vtable offset");
+static_assert(offsetof(LifetimeServiceObject, secondary20_vtable) == kLifetimeSecondary20Offset,
+              "LifetimeServiceObject secondary20_vtable offset");
+static_assert(offsetof(LifetimeServiceObject, thread_handle) == 0x1cu,
+              "LifetimeServiceObject thread_handle offset");
+static_assert(offsetof(LifetimeServiceObject, config_value_24) == 0x24u,
+              "LifetimeServiceObject config_value_24 offset");
+static_assert(offsetof(LifetimeServiceObject, config_flag_28) == 0x28u,
+              "LifetimeServiceObject config_flag_28 offset");
+static_assert(offsetof(LifetimeServiceObject, config_flag_29) == 0x29u,
+              "LifetimeServiceObject config_flag_29 offset");
+static_assert(offsetof(LifetimeServiceObject, embedded_member_130) == kLifetimeEmbeddedMemberOffset,
+              "LifetimeServiceObject embedded_member_130 offset");
+static_assert(offsetof(LifetimeServiceObject, wake_event) == 0x37cu,
+              "LifetimeServiceObject wake_event offset");
+static_assert(offsetof(LifetimeServiceObject, idle_event) == 0x380u,
+              "LifetimeServiceObject idle_event offset");
+static_assert(offsetof(LifetimeServiceObject, stop_flag) == 0x38cu,
+              "LifetimeServiceObject stop_flag offset");
+static_assert(sizeof(LifetimeServiceObject) == kLifetimeObjectSize,
+              "LifetimeServiceObject size");
+
+struct LifetimeConfigReadHooks {
+    const char* primary_path = nullptr;                        // VA 0x9fa090
+    const char* fallback_path = nullptr;                       // VA 0x9fa080
+    const char* open_mode = "rb";                              // VA 0x9fa078
+    const LifetimeConfigTableEntry* config_table = nullptr;    // VA 0x99a0c0 (name==nullptr terminated)
+    int (*fopen_s)(void** out_file,
+                   const char* path,
+                   const char* mode,
+                   void* user_data) = nullptr;                 // IAT 0x92d3cc
+    int (*fseek)(void* file, long offset, int origin, void* user_data) = nullptr; // IAT 0x92d3c0
+    long (*ftell)(void* file, void* user_data) = nullptr;      // IAT 0x92d3c4
+    std::size_t (*fread)(void* buffer,
+                         std::size_t elem_size,
+                         std::size_t count,
+                         void* file,
+                         void* user_data) = nullptr;           // IAT 0x92d3c8
+    int (*fclose)(void* file, void* user_data) = nullptr;      // IAT 0x92d470
+    void* (*alloc_array)(std::size_t bytes, void* user_data) = nullptr; // VA 0x8f87c8
+    void (*free_array)(void* ptr, void* user_data) = nullptr;  // IAT 0x92d4a0
+    int (*strncmp_fn)(const char* lhs,
+                      const char* rhs,
+                      std::size_t count,
+                      void* user_data) = nullptr;              // IAT 0x92d3d4
+    void* user_data = nullptr;
+};
+
+/// Reads the optional config override file, scans `hooks.config_table`, and
+/// updates `obj.config_value_24`, `obj.config_flag_28`, and `obj.config_flag_29`
+/// on the first prefix match (original VA 0x44e470, Decomp/native/lifetime_config_read.S).
+bool read_lifetime_config(LifetimeServiceObject& obj,
+                          const LifetimeConfigReadHooks& hooks);
+
+struct LifetimeDestructHooks {
+    LifetimeServiceObject** singleton_slot = nullptr;          // global 0x00c0d40c
+    std::uint32_t (*wait_for_single_object)(std::uint32_t handle,
+                                            std::uint32_t timeout_ms,
+                                            void* user_data) = nullptr; // IAT 0x92d124
+    std::int32_t (*reset_event)(std::uint32_t handle, void* user_data) = nullptr; // IAT 0x92d104
+    std::int32_t (*set_event)(std::uint32_t handle, void* user_data) = nullptr;   // IAT 0x92d120
+    std::int32_t (*close_handle)(std::uint32_t handle, void* user_data) = nullptr; // IAT 0x92d0d4
+    void (*destroy_embedded_member)(void* member_130, void* user_data) = nullptr; // VA 0x48d800
+    void (*destroy_narrow_range)(std::uint32_t begin,
+                                 std::uint32_t end,
+                                 void* user_data) = nullptr;   // VA 0x4268f0
+    void (*delete_storage)(std::uint32_t ptr, void* user_data) = nullptr; // IAT 0x92d4b0
+    void (*delete_object)(void* obj, void* user_data) = nullptr;          // IAT 0x92d4b0
+    void* user_data = nullptr;
+};
+
+/// Runs the non-deleting destructor sequence for the 0x390-byte service object
+/// (original VA 0x44eb10, Decomp/native/lifetime_destruct.S).
+void destruct_lifetime_service(LifetimeServiceObject& obj,
+                               const LifetimeDestructHooks& hooks = {});
+
+/// Scalar deleting destructor: runs `destruct_lifetime_service`, deletes `obj`
+/// iff `(flags & 1) != 0`, and returns `obj` (original VA 0x44eae0,
+/// Decomp/native/lifetime_dispose.S).
+LifetimeServiceObject* dispose_lifetime_service(LifetimeServiceObject* obj,
+                                                std::uint32_t flags,
+                                                const LifetimeDestructHooks& hooks = {});
+
+/// Secondary-interface (+0x10) deleting destructor adjuster thunk
+/// (original VA 0x45004f, Decomp/native/lifetime_adjust16.S).
+LifetimeServiceObject* dispose_lifetime_service_from_secondary16(
+    void* secondary16_ptr,
+    std::uint32_t flags,
+    const LifetimeDestructHooks& hooks = {});
+
+/// Secondary-interface (+0x14) deleting destructor adjuster thunk
+/// (original VA 0x450057, Decomp/native/lifetime_adjust20.S).
+LifetimeServiceObject* dispose_lifetime_service_from_secondary20(
+    void* secondary20_ptr,
+    std::uint32_t flags,
+    const LifetimeDestructHooks& hooks = {});
+
+struct LifetimeSingletonHooks {
+    LifetimeServiceObject** singleton_slot = nullptr; // global 0x00bfcbbc
+    StartupAllocateFn allocate = nullptr;             // IAT 0x0092d4b4
+    LifetimeServiceObject* (*construct)(LifetimeServiceObject* obj,
+                                        void* user_data) = nullptr; // VA 0x0044e5d0
+    void* user_data = nullptr;
+};
+
+/// Lazily allocates (0x390 bytes) and constructs the global lifetime service
+/// singleton at 0x00bfcbbc (original VA 0x44ebe0,
+/// Decomp/native/lifetime_initialize_global.S).
+LifetimeServiceObject* ensure_lifetime_service_singleton(const LifetimeSingletonHooks& hooks);
+
+/// Returns pointer to subobject at `this + 0x16c` (original VA 0x44f0c0,
+/// Decomp/native/secondary_interface_offset_16c_get.S).
+void* get_secondary_interface_offset_16c(LifetimeServiceObject* obj);
+const void* get_secondary_interface_offset_16c(const LifetimeServiceObject* obj);
+
+/// Returns pointer to subobject at `this + 0x26c` (original VA 0x44f0d0,
+/// Decomp/native/secondary_interface_offset_26c_get.S).
+void* get_secondary_interface_offset_26c(LifetimeServiceObject* obj);
+const void* get_secondary_interface_offset_26c(const LifetimeServiceObject* obj);
+
 } // namespace rr::recovered::network
