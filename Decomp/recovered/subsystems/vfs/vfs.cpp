@@ -1904,4 +1904,866 @@ void save_device_set_name(SaveDevice* device,
     }
 }
 
+namespace {
+
+std::uint32_t wide_cstr_length(const char16_t* text) {
+    if (text == nullptr || text[0] == u'\0') {
+        return 0u;
+    }
+    std::uint32_t length = 0u;
+    while (text[length] != u'\0') {
+        ++length;
+    }
+    return length;
+}
+
+WideStringStorage* wide_prepend_default(WideStringStorage* suffix,
+                                        const WideStringStorage* prefix,
+                                        SaveAllocateFn allocate,
+                                        FreeStorageFn deallocate,
+                                        void* user_data) {
+    if (suffix == nullptr || prefix == nullptr || prefix->length == 0u) {
+        return suffix;
+    }
+
+    const std::uint32_t prefix_len = prefix->length;
+    const std::uint32_t suffix_len = suffix->length;
+    const std::uint32_t new_len = prefix_len + suffix_len;
+
+    if (prefix != suffix && new_len <= suffix->capacity) {
+        char16_t* const dst = wide_data_mut(*suffix);
+        if (suffix_len > 0u) {
+            std::memmove(dst + prefix_len,
+                         dst,
+                         static_cast<std::size_t>(suffix_len) * sizeof(char16_t));
+        }
+        std::memcpy(dst, wide_cstr(*prefix), static_cast<std::size_t>(prefix_len) * sizeof(char16_t));
+        dst[new_len] = u'\0';
+        suffix->length = new_len;
+        return suffix;
+    }
+
+    std::uint32_t new_capacity = suffix->capacity;
+    if (new_len > new_capacity) {
+        const std::uint32_t half_growth = suffix->capacity + (suffix->capacity >> 1u);
+        new_capacity = (half_growth > new_len ? half_growth : new_len) | 7u;
+    } else if (new_capacity < 8u) {
+        // Self-aliased inline prepend (prefix == suffix) that still fits inline.
+        char16_t temp[8]{};
+        std::memcpy(temp, wide_cstr(*prefix), static_cast<std::size_t>(prefix_len) * sizeof(char16_t));
+        char16_t* const dst = wide_data_mut(*suffix);
+        std::memmove(dst + prefix_len, dst, static_cast<std::size_t>(suffix_len) * sizeof(char16_t));
+        std::memcpy(dst, temp, static_cast<std::size_t>(prefix_len) * sizeof(char16_t));
+        dst[new_len] = u'\0';
+        suffix->length = new_len;
+        return suffix;
+    }
+
+    const std::size_t bytes = static_cast<std::size_t>(new_capacity + 1u) * sizeof(char16_t);
+    auto* const buffer = static_cast<char16_t*>(wide_alloc_bytes(bytes, allocate, user_data));
+    if (buffer == nullptr) {
+        return suffix;
+    }
+
+    const char16_t* const prefix_data = wide_cstr(*prefix);
+    const char16_t* const suffix_data = wide_cstr(*suffix);
+    if (prefix_data != nullptr) {
+        std::memcpy(buffer, prefix_data, static_cast<std::size_t>(prefix_len) * sizeof(char16_t));
+    }
+    if (suffix_len > 0u && suffix_data != nullptr) {
+        std::memcpy(buffer + prefix_len,
+                    suffix_data,
+                    static_cast<std::size_t>(suffix_len) * sizeof(char16_t));
+    }
+    buffer[new_len] = u'\0';
+
+    if (suffix->capacity >= 8u) {
+        wide_free_bytes(suffix->storage.heap_ptr, deallocate, user_data);
+    }
+    suffix->storage.heap_ptr = buffer;
+    suffix->length = new_len;
+    suffix->capacity = new_capacity;
+    return suffix;
+}
+
+bool set_failed_bitmap_bit(VfsFailedBitmap& bitmap,
+                           std::uint32_t bit_index,
+                           const VfsSecondaryLoaderHooks& hooks) {
+    const std::uint32_t required_bits = bit_index + 1u;
+    if (hooks.ensure_bitmap_bits_override != nullptr) {
+        if (!hooks.ensure_bitmap_bits_override(&bitmap, required_bits, hooks.user_data)) {
+            return false;
+        }
+    } else if (required_bits > bitmap.bit_count) {
+        const std::uint32_t needed_words = (required_bits + 31u) >> 5u;
+        if (needed_words > bitmap.word_count) {
+            const std::size_t bytes =
+                static_cast<std::size_t>(needed_words) * sizeof(std::uint32_t);
+            auto* const fresh = static_cast<std::uint32_t*>(
+                wide_alloc_bytes(bytes, hooks.allocate_storage, hooks.user_data));
+            if (fresh == nullptr) {
+                return false;
+            }
+            std::memset(fresh, 0, bytes);
+            if (bitmap.words != nullptr && bitmap.word_count > 0u) {
+                std::memcpy(fresh,
+                            bitmap.words,
+                            static_cast<std::size_t>(bitmap.word_count) * sizeof(std::uint32_t));
+                wide_free_bytes(bitmap.words, hooks.delete_storage, hooks.user_data);
+            }
+            bitmap.words = fresh;
+            bitmap.word_count = needed_words;
+        }
+        bitmap.bit_count = required_bits;
+    }
+
+    if (bitmap.words == nullptr) {
+        return false;
+    }
+    const std::uint32_t word_index = bit_index >> 5u;
+    const std::uint32_t mask = 1u << (bit_index & 31u);
+    bitmap.words[word_index] = (bitmap.words[word_index] & ~mask) | mask;
+    return true;
+}
+
+bool reallocate_secondary_mounts_default(SecondaryMountVector& mounts,
+                                         std::uint32_t new_capacity,
+                                         SaveAllocateFn allocate,
+                                         FreeStorageFn deallocate,
+                                         void* user_data) {
+    const std::size_t count =
+        mounts.begin != nullptr ? static_cast<std::size_t>(mounts.end - mounts.begin) : 0u;
+    SecondaryMountRecord* replacement = nullptr;
+    if (new_capacity != 0u) {
+        const std::size_t bytes =
+            static_cast<std::size_t>(new_capacity) * sizeof(SecondaryMountRecord);
+        replacement = static_cast<SecondaryMountRecord*>(
+            wide_alloc_bytes(bytes, allocate, user_data));
+        if (replacement == nullptr) {
+            return false;
+        }
+        if (count > 0u && mounts.begin != nullptr) {
+            std::memcpy(replacement, mounts.begin, count * sizeof(SecondaryMountRecord));
+        }
+    }
+
+    if (mounts.begin != nullptr) {
+        wide_free_bytes(mounts.begin, deallocate, user_data);
+    }
+    mounts.begin = replacement;
+    mounts.end = replacement != nullptr ? (replacement + count) : nullptr;
+    mounts.capacity_end = replacement != nullptr ? (replacement + new_capacity) : nullptr;
+    return true;
+}
+
+void dispose_secondary_record_inlined(VfsRecord* record, const VfsSecondaryLoaderHooks& hooks) {
+    if (record == nullptr) {
+        return;
+    }
+    if (hooks.dispose_record_override != nullptr) {
+        (void)hooks.dispose_record_override(record, hooks.user_data);
+        return;
+    }
+    if (record->storage != nullptr) {
+        if (hooks.release_storage_override != nullptr) {
+            (void)hooks.release_storage_override(record, hooks.user_data);
+        } else {
+            (void)release_storage(record, hooks.vfs_hooks);
+        }
+    }
+    VfsRecordInner* const inner = record->inner;
+    if (inner != nullptr) {
+        if (hooks.vfs_hooks.close_handle != nullptr) {
+            (void)hooks.vfs_hooks.close_handle(inner->secondary_handle, hooks.vfs_hooks.user_data);
+            (void)hooks.vfs_hooks.close_handle(inner->file_handle, hooks.vfs_hooks.user_data);
+        }
+        if (hooks.vfs_hooks.free_storage != nullptr) {
+            hooks.vfs_hooks.free_storage(inner->buffer_6c, hooks.vfs_hooks.user_data);
+            hooks.vfs_hooks.free_storage(inner->buffer_70, hooks.vfs_hooks.user_data);
+            hooks.vfs_hooks.free_storage(inner, hooks.vfs_hooks.user_data);
+        }
+    }
+    if (hooks.vfs_hooks.free_storage != nullptr) {
+        hooks.vfs_hooks.free_storage(record, hooks.vfs_hooks.user_data);
+    }
+}
+
+void dispose_secondary_archive_index(ArchiveIndex* index, const VfsSecondaryLoaderHooks& hooks) {
+    if (index == nullptr) {
+        return;
+    }
+    if (hooks.dispose_archive_index_override != nullptr) {
+        hooks.dispose_archive_index_override(index, hooks.user_data);
+        return;
+    }
+    auto delete_array = [&hooks](void* ptr) {
+        if (hooks.delete_array_storage != nullptr) {
+            hooks.delete_array_storage(ptr, hooks.user_data);
+        } else if (hooks.delete_storage != nullptr) {
+            hooks.delete_storage(ptr, hooks.user_data);
+        } else {
+            ::operator delete[](ptr);
+        }
+    };
+    delete_array(const_cast<char*>(index->names));
+    index->names = nullptr;
+    delete_array(index->records);
+    index->records = nullptr;
+    delete_array(index->entries);
+    index->entries = nullptr;
+    wide_free_bytes(index, hooks.delete_storage, hooks.user_data);
+}
+
+void set_corrupt_pack_error(VfsSecondaryManager& manager,
+                            const WideStringStorage& dat_path,
+                            const VfsSecondaryLoaderHooks& hooks) {
+    static constexpr char16_t kQuotePrefix[] = u"'";
+    static constexpr char16_t kCorruptSuffix[] = u"' is corrupt!";
+
+    // Original 0x561e50: "'" + dat_path
+    WideStringStorage quoted{};
+    (void)wide_assign_units(quoted,
+                            kQuotePrefix,
+                            1u,
+                            hooks.allocate_storage,
+                            hooks.delete_storage,
+                            hooks.user_data);
+    (void)wide_append_units(quoted,
+                            wide_cstr(dat_path),
+                            dat_path.length,
+                            hooks.allocate_storage,
+                            hooks.delete_storage,
+                            hooks.user_data);
+
+    // Original 0x561f40: quoted + "' is corrupt!" moved into full_error
+    WideStringStorage full_error{};
+    WideAppendMoveHooks append_hooks{};
+    append_hooks.allocate_storage = hooks.allocate_storage;
+    append_hooks.delete_storage = hooks.delete_storage;
+    append_hooks.user_data = hooks.user_data;
+    (void)append_terminated_wide_and_move(&full_error, &quoted, kCorruptSuffix, append_hooks);
+
+    // Move-assign into manager.error_message (original 0x55f008..0x55f03d)
+    if (&manager.error_message != &full_error) {
+        wide_reset_inline(manager.error_message, hooks.delete_storage, hooks.user_data);
+        (void)wide_move_construct(&manager.error_message, &full_error);
+    }
+
+    wide_reset_inline(full_error, hooks.delete_storage, hooks.user_data);
+    wide_reset_inline(quoted, hooks.delete_storage, hooks.user_data);
+}
+
+bool reallocate_pointer_vector(VfsPointerVector& vector,
+                               std::uint32_t new_capacity,
+                               const VfsOperationQueueHooks& hooks) {
+    if (hooks.reallocate_override != nullptr) {
+        return hooks.reallocate_override(&vector, new_capacity, hooks.user_data);
+    }
+
+    const std::size_t count =
+        vector.begin != nullptr ? static_cast<std::size_t>(vector.end - vector.begin) : 0u;
+    void** replacement = nullptr;
+    if (new_capacity != 0u) {
+        const std::size_t bytes = static_cast<std::size_t>(new_capacity) * sizeof(void*);
+        replacement =
+            static_cast<void**>(wide_alloc_bytes(bytes, hooks.allocate_storage, hooks.user_data));
+        if (replacement == nullptr) {
+            return false;
+        }
+        if (count > 0u && vector.begin != nullptr) {
+            std::memcpy(replacement, vector.begin, count * sizeof(void*));
+        }
+    }
+
+    if (vector.begin != nullptr) {
+        wide_free_bytes(vector.begin, hooks.delete_storage, hooks.user_data);
+    }
+    vector.begin = replacement;
+    vector.end = replacement != nullptr ? (replacement + count) : nullptr;
+    vector.capacity_end = replacement != nullptr ? (replacement + new_capacity) : nullptr;
+    return true;
+}
+
+bool ensure_pointer_vector_one_spare(VfsPointerVector& vector,
+                                     const VfsOperationQueueHooks& hooks) {
+    if (vector.end != vector.capacity_end) {
+        return true;
+    }
+
+    const std::uint32_t size =
+        vector.begin != nullptr ? static_cast<std::uint32_t>(vector.end - vector.begin) : 0u;
+    if (kVfsPointerVectorMaxCapacity - size < 1u) {
+        if (hooks.on_length_error != nullptr) {
+            hooks.on_length_error(kVfsFastVectorTooLongMessage, hooks.user_data);
+        }
+        return false;
+    }
+
+    const std::uint32_t capacity =
+        vector.begin != nullptr ? static_cast<std::uint32_t>(vector.capacity_end - vector.begin)
+                                : 0u;
+    const std::uint32_t required = size + 1u;
+    const std::uint32_t half = capacity >> 1u;
+    const std::uint32_t grown =
+        (kVfsPointerVectorMaxCapacity - half < capacity) ? 0u : (capacity + half);
+    const std::uint32_t new_capacity = grown < required ? required : grown;
+    return reallocate_pointer_vector(vector, new_capacity, hooks);
+}
+
+void erase_first_pointer_match(VfsPointerVector& vector, void* target) {
+    for (void** cursor = vector.begin; cursor != vector.end; ++cursor) {
+        if (*cursor == target) {
+            const std::size_t tail_count = static_cast<std::size_t>(vector.end - (cursor + 1));
+            if (tail_count > 0u) {
+                std::memmove(cursor, cursor + 1, tail_count * sizeof(void*));
+            }
+            --vector.end;
+            return;
+        }
+    }
+}
+
+} // namespace
+
+// Original VA 0x536220, RVA 0x136220, Decomp/native/path_compose.S.
+WideStringStorage* path_compose(WideStringStorage* result,
+                                const WideStringStorage* prefix,
+                                WideStringStorage* suffix,
+                                const PathComposeHooks& hooks) {
+    if (result == nullptr) {
+        return nullptr;
+    }
+
+    WideStringStorage* const prepended =
+        hooks.wide_prepend_override != nullptr
+            ? hooks.wide_prepend_override(suffix, prefix, hooks.user_data)
+            : wide_prepend_default(
+                  suffix, prefix, hooks.allocate_storage, hooks.delete_storage, hooks.user_data);
+
+    if (hooks.wide_move_override != nullptr) {
+        (void)hooks.wide_move_override(result, prepended, hooks.user_data);
+    } else {
+        (void)wide_move_construct(result, prepended);
+    }
+    return result;
+}
+
+// Original VA 0x561f40, RVA 0x161f40, Decomp/native/wide_string_assign_terminated_561f40.S.
+WideStringStorage* append_terminated_wide_and_move(WideStringStorage* result,
+                                                   WideStringStorage* prefix,
+                                                   const char16_t* suffix,
+                                                   const WideAppendMoveHooks& hooks) {
+    if (result == nullptr) {
+        return nullptr;
+    }
+
+    const std::uint32_t suffix_len = wide_cstr_length(suffix);
+    WideStringStorage* appended = prefix;
+    if (hooks.wide_append_override != nullptr) {
+        appended = hooks.wide_append_override(prefix, suffix, suffix_len, hooks.user_data);
+    } else if (prefix != nullptr && suffix_len > 0u) {
+        (void)wide_append_units(*prefix,
+                                suffix,
+                                suffix_len,
+                                hooks.allocate_storage,
+                                hooks.delete_storage,
+                                hooks.user_data);
+    }
+
+    if (hooks.wide_move_override != nullptr) {
+        (void)hooks.wide_move_override(result, appended, hooks.user_data);
+    } else {
+        (void)wide_move_construct(result, appended);
+    }
+    return result;
+}
+
+// Original VA 0x561d40, RVA 0x161d40, Decomp/native/vfs_directory_path_construct.S.
+WideStringStorage* vfs_directory_path_construct(WideStringStorage* result,
+                                                const WideStringStorage* prefix,
+                                                const char16_t* suffix,
+                                                const VfsDirectoryPathHooks& hooks) {
+    if (result == nullptr) {
+        return nullptr;
+    }
+
+    result->capacity = 7u;
+    result->length = 0u;
+    result->storage.inline_chars[0] = u'\0';
+
+    const std::uint32_t prefix_len = prefix != nullptr ? prefix->length : 0u;
+    const std::uint32_t initial_suffix_len = wide_cstr_length(suffix);
+    const std::uint32_t total_len = prefix_len + initial_suffix_len;
+    const std::uint32_t current_len = result->length;
+
+    if (current_len <= total_len && result->capacity != total_len) {
+        if (hooks.wide_reserve_override != nullptr) {
+            if (hooks.wide_reserve_override(result, total_len, true, hooks.user_data)) {
+                result->length = current_len;
+                char16_t* const dst = wide_data_mut(*result);
+                if (dst != nullptr) {
+                    dst[current_len] = u'\0';
+                }
+            }
+        } else if (total_len >= 8u && total_len > result->capacity) {
+            const std::uint32_t new_capacity = total_len | 7u;
+            const std::size_t bytes =
+                static_cast<std::size_t>(new_capacity + 1u) * sizeof(char16_t);
+            auto* const buffer = static_cast<char16_t*>(
+                wide_alloc_bytes(bytes, hooks.allocate_storage, hooks.user_data));
+            if (buffer != nullptr) {
+                buffer[0] = u'\0';
+                result->storage.heap_ptr = buffer;
+                result->capacity = new_capacity;
+                result->length = current_len;
+            }
+        }
+    }
+
+    if (hooks.wide_append_string_override != nullptr) {
+        (void)hooks.wide_append_string_override(result, prefix, 0u, 0xffffffffu, hooks.user_data);
+    } else if (prefix != nullptr && prefix->length > 0u) {
+        (void)wide_append_units(*result,
+                                wide_cstr(*prefix),
+                                prefix->length,
+                                hooks.allocate_storage,
+                                hooks.delete_storage,
+                                hooks.user_data);
+    }
+
+    const std::uint32_t final_suffix_len = wide_cstr_length(suffix);
+    if (hooks.wide_append_pointer_override != nullptr) {
+        (void)hooks.wide_append_pointer_override(result, suffix, final_suffix_len, hooks.user_data);
+    } else if (final_suffix_len > 0u) {
+        (void)wide_append_units(*result,
+                                suffix,
+                                final_suffix_len,
+                                hooks.allocate_storage,
+                                hooks.delete_storage,
+                                hooks.user_data);
+    }
+
+    return result;
+}
+
+// Original VA 0x55e130, RVA 0x15e130, Decomp/native/vfs_directory_discover.S.
+void vfs_directory_discover(const WideStringStorage* base_dir,
+                            VfsDirectoryRecordVector* out_records,
+                            const VfsDirectoryDiscoverHooks& hooks) {
+    if (base_dir == nullptr || out_records == nullptr || hooks.find_first_file == nullptr) {
+        return;
+    }
+
+    SaveAllocateFn const alloc_fn = hooks.allocate_storage;
+    FreeStorageFn const free_fn = hooks.delete_storage;
+
+    VfsDirectoryPathHooks path_hooks = hooks.path_hooks;
+    if (path_hooks.allocate_storage == nullptr) {
+        path_hooks.allocate_storage = alloc_fn;
+        path_hooks.delete_storage = free_fn;
+        if (path_hooks.user_data == nullptr) {
+            path_hooks.user_data = hooks.user_data;
+        }
+    }
+
+    DirectoryRecordVectorHooks vector_hooks = hooks.vector_hooks;
+    if (vector_hooks.allocate == nullptr && alloc_fn != nullptr) {
+        vector_hooks.allocate = alloc_fn;
+        vector_hooks.deallocate = free_fn;
+        if (vector_hooks.user_data == nullptr) {
+            vector_hooks.user_data = hooks.user_data;
+        }
+    }
+    if (vector_hooks.element_destroy_hooks.deallocate == nullptr && free_fn != nullptr) {
+        vector_hooks.element_destroy_hooks.deallocate = free_fn;
+        vector_hooks.element_destroy_hooks.user_data = hooks.user_data;
+    }
+
+    static constexpr char16_t kVfsPrefix[] = u"vfs";
+    static constexpr char16_t kWildcard = u'*';
+    static constexpr char16_t kDatSuffix[] = u".dat";
+
+    WideStringStorage pattern{};
+    (void)wide_assign_units(
+        pattern, wide_cstr(*base_dir), base_dir->length, alloc_fn, free_fn, hooks.user_data);
+    (void)wide_append_units(pattern, kVfsPrefix, 3u, alloc_fn, free_fn, hooks.user_data);
+    (void)wide_append_units(pattern, &kWildcard, 1u, alloc_fn, free_fn, hooks.user_data);
+    (void)wide_append_units(pattern, kDatSuffix, 4u, alloc_fn, free_fn, hooks.user_data);
+
+    VfsFindData find_data{};
+    const std::uint32_t handle =
+        hooks.find_first_file(wide_cstr(pattern), &find_data, hooks.user_data);
+    if (handle == kVfsInvalidFindHandle) {
+        wide_reset_inline(pattern, free_fn, hooks.user_data);
+        return;
+    }
+
+    do {
+        if ((find_data.file_attributes & kVfsFileAttributeDirectory) == 0u) {
+            char16_t* last_dot = nullptr;
+            for (std::size_t i = 0u; i < 260u && find_data.file_name[i] != u'\0'; ++i) {
+                if (find_data.file_name[i] == u'.') {
+                    last_dot = &find_data.file_name[i];
+                }
+            }
+
+            if (last_dot != nullptr) {
+                *last_dot = u'\0';
+                const std::uint32_t stem_len =
+                    static_cast<std::uint32_t>(last_dot - find_data.file_name);
+                if (stem_len >= 3u) {
+                    const std::uint32_t suffix_len = stem_len - 3u;
+                    const char16_t* const hex = find_data.file_name + 3u;
+                    if (hex[0] == u'\0') {
+                        const std::uint32_t base_index = kVfsBasePackSentinelIndex;
+                        WideStringStorage built_path{};
+                        (void)vfs_directory_path_construct(
+                            &built_path, base_dir, find_data.file_name, path_hooks);
+                        VfsDirectoryRecord record{};
+                        (void)construct_directory_record(
+                            &record, &base_index, &built_path, hooks.record_hooks);
+                        (void)append_directory_record(*out_records, record, vector_hooks);
+                        wide_reset_inline(record.path, free_fn, hooks.user_data);
+                        wide_reset_inline(built_path, free_fn, hooks.user_data);
+                    } else if (suffix_len <= kVfsMaxPatchHexDigits) {
+                        std::uint32_t shift = suffix_len * 4u - 4u;
+                        std::uint32_t parsed_index = 0u;
+                        bool valid_hex = true;
+                        for (const char16_t* cur = hex; *cur != u'\0'; ++cur) {
+                            const std::uint16_t raw = static_cast<std::uint16_t>(*cur);
+                            const std::uint32_t lowered =
+                                (raw >= u'A' && raw <= u'Z') ? static_cast<std::uint32_t>(raw + 32u)
+                                                             : static_cast<std::uint32_t>(raw);
+                            std::uint32_t digit = 0u;
+                            if (lowered >= static_cast<std::uint32_t>('0') &&
+                                lowered <= static_cast<std::uint32_t>('9')) {
+                                digit = lowered - static_cast<std::uint32_t>('0');
+                            } else if (lowered >= static_cast<std::uint32_t>('a') &&
+                                       lowered <= static_cast<std::uint32_t>('f')) {
+                                digit = lowered - static_cast<std::uint32_t>('a') + 10u;
+                            } else {
+                                valid_hex = false;
+                                break;
+                            }
+                            parsed_index |= (digit << (shift & 31u));
+                            shift -= 4u;
+                        }
+
+                        if (valid_hex && parsed_index != 0u) {
+                            const std::size_t count =
+                                out_records->begin != nullptr
+                                    ? static_cast<std::size_t>(out_records->end -
+                                                               out_records->begin)
+                                    : 0u;
+                            bool inserted = false;
+                            for (std::size_t i = 0u; i < count; ++i) {
+                                if (out_records->begin[i].index > parsed_index) {
+                                    WideStringStorage built_path{};
+                                    (void)vfs_directory_path_construct(
+                                        &built_path, base_dir, find_data.file_name, path_hooks);
+                                    VfsDirectoryRecord record{};
+                                    (void)construct_directory_record(
+                                        &record, &parsed_index, &built_path, hooks.record_hooks);
+                                    VfsDirectoryRecord* inserted_ptr = nullptr;
+                                    (void)insert_directory_record(*out_records,
+                                                                  &inserted_ptr,
+                                                                  &out_records->begin[i],
+                                                                  record,
+                                                                  vector_hooks);
+                                    wide_reset_inline(record.path, free_fn, hooks.user_data);
+                                    wide_reset_inline(built_path, free_fn, hooks.user_data);
+                                    inserted = true;
+                                    break;
+                                }
+                            }
+                            if (!inserted) {
+                                WideStringStorage built_path{};
+                                (void)vfs_directory_path_construct(
+                                    &built_path, base_dir, find_data.file_name, path_hooks);
+                                VfsDirectoryRecord record{};
+                                (void)construct_directory_record(
+                                    &record, &parsed_index, &built_path, hooks.record_hooks);
+                                (void)append_directory_record(*out_records, record, vector_hooks);
+                                wide_reset_inline(record.path, free_fn, hooks.user_data);
+                                wide_reset_inline(built_path, free_fn, hooks.user_data);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } while (hooks.find_next_file != nullptr &&
+             hooks.find_next_file(handle, &find_data, hooks.user_data) != 0);
+
+    if (hooks.find_close != nullptr) {
+        (void)hooks.find_close(handle, hooks.user_data);
+    }
+
+    if (out_records->begin != out_records->end) {
+        VfsDirectoryRecord* const last = out_records->end - 1;
+        if (last->index == kVfsBasePackSentinelIndex) {
+            last->index = 0u;
+        }
+    }
+
+    wide_reset_inline(pattern, free_fn, hooks.user_data);
+}
+
+// Original VA 0x55ed80, RVA 0x15ed80, Decomp/native/vfs_secondary_loader.S.
+void vfs_secondary_loader(VfsSecondaryManager* manager,
+                          const WideStringStorage* base_dir,
+                          const VfsSecondaryLoaderHooks& hooks) {
+    if (manager == nullptr) {
+        return;
+    }
+
+    VfsDirectoryRecordVector discovered{};
+    if (hooks.discover_override != nullptr) {
+        hooks.discover_override(base_dir, &discovered, hooks.user_data);
+    } else {
+        VfsDirectoryDiscoverHooks discover_hooks = hooks.discover_hooks;
+        if (discover_hooks.allocate_storage == nullptr) {
+            discover_hooks.allocate_storage = hooks.allocate_storage;
+            discover_hooks.delete_storage = hooks.delete_storage;
+            if (discover_hooks.user_data == nullptr) {
+                discover_hooks.user_data = hooks.user_data;
+            }
+        }
+        vfs_directory_discover(base_dir, &discovered, discover_hooks);
+    }
+
+    auto cleanup_discovered = [&discovered, &hooks]() {
+        if (discovered.begin != nullptr) {
+            for (VfsDirectoryRecord* cur = discovered.begin; cur != discovered.end; ++cur) {
+                wide_reset_inline(cur->path, hooks.delete_storage, hooks.user_data);
+            }
+            wide_free_bytes(discovered.begin, hooks.delete_storage, hooks.user_data);
+            discovered.begin = nullptr;
+            discovered.end = nullptr;
+            discovered.capacity_end = nullptr;
+        }
+    };
+
+    const std::size_t discovered_count =
+        discovered.begin != nullptr
+            ? static_cast<std::size_t>(discovered.end - discovered.begin)
+            : 0u;
+    const std::size_t current_mounts =
+        manager->mounts.begin != nullptr
+            ? static_cast<std::size_t>(manager->mounts.end - manager->mounts.begin)
+            : 0u;
+    const std::size_t current_capacity =
+        manager->mounts.begin != nullptr
+            ? static_cast<std::size_t>(manager->mounts.capacity_end - manager->mounts.begin)
+            : 0u;
+    const std::size_t required_capacity = current_mounts + discovered_count;
+
+    if (current_capacity < required_capacity) {
+        if (required_capacity > kVfsMountVectorMaxCapacity) {
+            if (hooks.on_length_error != nullptr) {
+                hooks.on_length_error(kDirectoryRecordVectorTooLongMessage, hooks.user_data);
+            }
+            cleanup_discovered();
+            return;
+        }
+        const bool reallocated =
+            hooks.reallocate_mounts_override != nullptr
+                ? hooks.reallocate_mounts_override(&manager->mounts,
+                                                   static_cast<std::uint32_t>(required_capacity),
+                                                   hooks.user_data)
+                : reallocate_secondary_mounts_default(manager->mounts,
+                                                      static_cast<std::uint32_t>(required_capacity),
+                                                      hooks.allocate_storage,
+                                                      hooks.delete_storage,
+                                                      hooks.user_data);
+        if (!reallocated) {
+            cleanup_discovered();
+            return;
+        }
+    }
+
+    VfsDirectoryPathHooks path_hooks{};
+    path_hooks.allocate_storage = hooks.allocate_storage;
+    path_hooks.delete_storage = hooks.delete_storage;
+    path_hooks.user_data = hooks.user_data;
+
+    static constexpr char16_t kDatSuffix[] = u".dat";
+    static constexpr char16_t kZipSuffix[] = u".zip";
+
+    for (std::size_t entry_i = 0u; entry_i < discovered_count; ++entry_i) {
+        const VfsDirectoryRecord& entry = discovered.begin[entry_i];
+        SecondaryMountRecord local_mount{};
+        local_mount.patch_index = entry.index;
+
+        WideStringStorage dat_path{};
+        (void)vfs_directory_path_construct(&dat_path, &entry.path, kDatSuffix, path_hooks);
+
+        WideStringStorage dat_path_copy{};
+        (void)wide_assign_units(dat_path_copy,
+                                wide_cstr(dat_path),
+                                dat_path.length,
+                                hooks.allocate_storage,
+                                hooks.delete_storage,
+                                hooks.user_data);
+
+        const bool header_loaded =
+            hooks.load_dat_header != nullptr
+                ? hooks.load_dat_header(manager, &local_mount, &dat_path_copy, hooks.user_data)
+                : false;
+        wide_reset_inline(dat_path_copy, hooks.delete_storage, hooks.user_data);
+
+        if (!header_loaded) {
+            (void)set_failed_bitmap_bit(manager->failed_bitmap, local_mount.patch_index, hooks);
+            wide_reset_inline(dat_path, hooks.delete_storage, hooks.user_data);
+            continue;
+        }
+
+        WideStringStorage zip_path{};
+        (void)vfs_directory_path_construct(&zip_path, &entry.path, kZipSuffix, path_hooks);
+
+        local_mount.primary_record =
+            hooks.open_archive_record != nullptr
+                ? hooks.open_archive_record(wide_cstr(zip_path), hooks.user_data)
+                : nullptr;
+        local_mount.secondary_record =
+            hooks.open_archive_record != nullptr
+                ? hooks.open_archive_record(wide_cstr(zip_path), hooks.user_data)
+                : nullptr;
+
+        if (local_mount.primary_record == nullptr || local_mount.secondary_record == nullptr) {
+            set_corrupt_pack_error(*manager, dat_path, hooks);
+            dispose_secondary_record_inlined(local_mount.secondary_record, hooks);
+            dispose_secondary_record_inlined(local_mount.primary_record, hooks);
+            dispose_secondary_archive_index(local_mount.index, hooks);
+            (void)set_failed_bitmap_bit(manager->failed_bitmap, local_mount.patch_index, hooks);
+        } else {
+            const bool verified =
+                hooks.verify_mount != nullptr
+                    ? hooks.verify_mount(&local_mount, hooks.user_data)
+                    : false;
+            if (!verified) {
+                set_corrupt_pack_error(*manager, dat_path, hooks);
+                if (hooks.dispose_record_override != nullptr) {
+                    (void)hooks.dispose_record_override(local_mount.secondary_record,
+                                                        hooks.user_data);
+                    (void)hooks.dispose_record_override(local_mount.primary_record,
+                                                        hooks.user_data);
+                } else {
+                    (void)dispose_record(local_mount.secondary_record, hooks.vfs_hooks);
+                    (void)dispose_record(local_mount.primary_record, hooks.vfs_hooks);
+                }
+                dispose_secondary_archive_index(local_mount.index, hooks);
+                (void)set_failed_bitmap_bit(
+                    manager->failed_bitmap, local_mount.patch_index, hooks);
+            } else {
+                const std::size_t mount_count =
+                    manager->mounts.begin != nullptr
+                        ? static_cast<std::size_t>(manager->mounts.end - manager->mounts.begin)
+                        : 0u;
+                std::size_t insert_index = mount_count;
+                for (std::size_t i = 0u; i < mount_count; ++i) {
+                    if (manager->mounts.begin[i].patch_index <= local_mount.patch_index) {
+                        insert_index = i;
+                        break;
+                    }
+                }
+
+                if (hooks.insert_mount_override != nullptr) {
+                    (void)hooks.insert_mount_override(
+                        &manager->mounts, insert_index, local_mount, hooks.user_data);
+                } else if (manager->mounts.end != manager->mounts.capacity_end) {
+                    const std::size_t tail = mount_count - insert_index;
+                    if (tail > 0u) {
+                        std::memmove(manager->mounts.begin + insert_index + 1u,
+                                     manager->mounts.begin + insert_index,
+                                     tail * sizeof(SecondaryMountRecord));
+                    }
+                    manager->mounts.begin[insert_index] = local_mount;
+                    ++manager->mounts.end;
+                }
+            }
+        }
+
+        wide_reset_inline(zip_path, hooks.delete_storage, hooks.user_data);
+        wide_reset_inline(dat_path, hooks.delete_storage, hooks.user_data);
+    }
+
+    cleanup_discovered();
+}
+
+// Original VA 0x561170, RVA 0x161170, Decomp/native/fast_vector_erase.S.
+bool vfs_update_operation_queue(VfsOperationQueue* queue,
+                                const VfsOperationQueueHooks& hooks) {
+    if (queue == nullptr) {
+        return false;
+    }
+
+    queue->iterating = 1u;
+    if (hooks.on_tick_task != nullptr) {
+        for (void** cursor = queue->active.begin; cursor != queue->active.end; ++cursor) {
+            hooks.on_tick_task(*cursor, hooks.user_data);
+        }
+    }
+    queue->iterating = 0u;
+
+    for (void** src = queue->pending_add.begin; src != queue->pending_add.end; ++src) {
+        const std::uintptr_t src_addr = reinterpret_cast<std::uintptr_t>(src);
+        const std::uintptr_t active_begin_addr =
+            reinterpret_cast<std::uintptr_t>(queue->active.begin);
+        const std::uintptr_t active_end_addr = reinterpret_cast<std::uintptr_t>(queue->active.end);
+        const bool is_alias = (src_addr < active_end_addr) && (src_addr >= active_begin_addr);
+        std::size_t alias_index = 0u;
+        if (is_alias) {
+            alias_index = static_cast<std::size_t>((src_addr - active_begin_addr) / sizeof(void*));
+        }
+
+        if (!ensure_pointer_vector_one_spare(queue->active, hooks)) {
+            return false;
+        }
+
+        if (queue->active.end != nullptr) {
+            *queue->active.end = is_alias ? queue->active.begin[alias_index] : *src;
+        }
+        ++queue->active.end;
+    }
+    queue->pending_add.end = queue->pending_add.begin;
+
+    for (void** rem = queue->pending_remove.begin; rem != queue->pending_remove.end; ++rem) {
+        erase_first_pointer_match(queue->active, *rem);
+    }
+    queue->pending_remove.end = queue->pending_remove.begin;
+
+    if (queue->priority_task != nullptr) {
+        void* const promoted = queue->priority_task;
+        erase_first_pointer_match(queue->active, promoted);
+
+        if (hooks.insert_front_override != nullptr) {
+            if (!hooks.insert_front_override(&queue->active, promoted, hooks.user_data)) {
+                return false;
+            }
+        } else {
+            if (!ensure_pointer_vector_one_spare(queue->active, hooks)) {
+                return false;
+            }
+            const std::size_t count =
+                static_cast<std::size_t>(queue->active.end - queue->active.begin);
+            if (count > 0u) {
+                std::memmove(queue->active.begin + 1u, queue->active.begin, count * sizeof(void*));
+            }
+            queue->active.begin[0] = promoted;
+            ++queue->active.end;
+        }
+        queue->priority_task = nullptr;
+    }
+
+    if (queue->current_task == nullptr && queue->active.begin != queue->active.end) {
+        queue->current_task = queue->active.begin[0];
+        if (hooks.on_start_task != nullptr) {
+            hooks.on_start_task(queue->current_task, hooks.user_data);
+        }
+    }
+
+    return true;
+}
+
 } // namespace rr::recovered::vfs

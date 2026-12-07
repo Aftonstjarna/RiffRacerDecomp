@@ -2554,6 +2554,732 @@ void test_save_device_refresh_and_set_name() {
     assert(env.allocs.size() == env.frees.size());
 }
 
+struct TrackedAllocEnv {
+    std::vector<void*> allocs;
+    std::vector<void*> frees;
+    std::vector<void*> array_frees;
+};
+
+void* tracked_alloc(std::size_t bytes, void* user_data) {
+    auto* env = static_cast<TrackedAllocEnv*>(user_data);
+    void* p = ::operator new(bytes, std::nothrow);
+    if (p != nullptr) {
+        env->allocs.push_back(p);
+    }
+    return p;
+}
+
+void tracked_free(void* block, void* user_data) {
+    auto* env = static_cast<TrackedAllocEnv*>(user_data);
+    if (block != nullptr) {
+        env->frees.push_back(block);
+        ::operator delete(block);
+    }
+}
+
+void tracked_array_free(void* block, void* user_data) {
+    auto* env = static_cast<TrackedAllocEnv*>(user_data);
+    if (block != nullptr) {
+        env->array_frees.push_back(block);
+    }
+}
+
+void free_wide_tracked(WideStringStorage& s, TrackedAllocEnv& env) {
+    if (s.capacity >= 8u && s.storage.heap_ptr != nullptr) {
+        tracked_free(s.storage.heap_ptr, &env);
+    }
+    s.capacity = 7u;
+    s.length = 0u;
+    s.storage.inline_chars[0] = u'\0';
+}
+
+struct PathComposeHookEnv {
+    int prepend_calls = 0;
+    int move_calls = 0;
+    WideStringStorage* last_prepend_suffix = nullptr;
+    const WideStringStorage* last_prepend_prefix = nullptr;
+    WideStringStorage* last_move_dst = nullptr;
+    WideStringStorage* last_move_src = nullptr;
+};
+
+WideStringStorage* hook_path_compose_prepend(WideStringStorage* suffix,
+                                             const WideStringStorage* prefix,
+                                             void* user_data) {
+    auto* env = static_cast<PathComposeHookEnv*>(user_data);
+    ++env->prepend_calls;
+    env->last_prepend_suffix = suffix;
+    env->last_prepend_prefix = prefix;
+    return suffix;
+}
+
+WideStringStorage* hook_path_compose_move(WideStringStorage* dst,
+                                          WideStringStorage* src,
+                                          void* user_data) {
+    auto* env = static_cast<PathComposeHookEnv*>(user_data);
+    ++env->move_calls;
+    env->last_move_dst = dst;
+    env->last_move_src = src;
+    return wide_move_construct(dst, src);
+}
+
+void test_path_compose() {
+    // 1. Null result returns nullptr safely.
+    WideStringStorage prefix = make_inline_wide(u"a\\");
+    WideStringStorage suffix = make_inline_wide(u"b.s");
+    assert(path_compose(nullptr, &prefix, &suffix) == nullptr);
+
+    // 2. Inline prefix + inline suffix staying inline.
+    TrackedAllocEnv mem{};
+    PathComposeHooks hooks{};
+    hooks.allocate_storage = &tracked_alloc;
+    hooks.delete_storage = &tracked_free;
+    hooks.user_data = &mem;
+
+    WideStringStorage out{};
+    WideStringStorage* ret = path_compose(&out, &prefix, &suffix, hooks);
+    assert(ret == &out);
+    assert(read_wide(out) == u"a\\b.s");
+    assert(out.capacity == 7u);
+    assert(suffix.length == 0u && suffix.capacity == 7u);
+    assert(mem.allocs.empty());
+
+    // 3. Growth into heap buffer transferred to result; suffix reset to inline.
+    char16_t long_prefix_buf[16] = u"C:\\Saves\\";
+    WideStringStorage long_prefix = make_heap_wide(long_prefix_buf, 9u, 15u);
+    WideStringStorage file_suffix = make_inline_wide(u"slot1");
+    WideStringStorage heap_out{};
+    assert(path_compose(&heap_out, &long_prefix, &file_suffix, hooks) == &heap_out);
+    assert(read_wide(heap_out) == u"C:\\Saves\\slot1");
+    assert(heap_out.capacity >= 14u);
+    assert(file_suffix.capacity == 7u && file_suffix.length == 0u);
+    free_wide_tracked(heap_out, mem);
+    assert(mem.allocs.size() == mem.frees.size());
+
+    // 4. Self-aliased inline prepend (prefix == suffix).
+    WideStringStorage self_inline = make_inline_wide(u"ab");
+    WideStringStorage self_out{};
+    assert(path_compose(&self_out, &self_inline, &self_inline, hooks) == &self_out);
+    assert(read_wide(self_out) == u"abab");
+    assert(self_out.capacity == 7u);
+
+    // 5. Override hooks receive exact pointers and return result.
+    PathComposeHookEnv hook_env{};
+    PathComposeHooks ov_hooks{};
+    ov_hooks.wide_prepend_override = &hook_path_compose_prepend;
+    ov_hooks.wide_move_override = &hook_path_compose_move;
+    ov_hooks.user_data = &hook_env;
+    WideStringStorage ov_suffix = make_inline_wide(u"xy");
+    WideStringStorage ov_out{};
+    assert(path_compose(&ov_out, &prefix, &ov_suffix, ov_hooks) == &ov_out);
+    assert(hook_env.prepend_calls == 1 && hook_env.move_calls == 1);
+    assert(hook_env.last_prepend_prefix == &prefix && hook_env.last_prepend_suffix == &ov_suffix);
+    assert(hook_env.last_move_dst == &ov_out && hook_env.last_move_src == &ov_suffix);
+    assert(read_wide(ov_out) == u"xy");
+}
+
+struct WideAppendMoveHookEnv {
+    int append_calls = 0;
+    int move_calls = 0;
+    std::uint32_t last_len = 0;
+};
+
+WideStringStorage* hook_append_override(WideStringStorage* target,
+                                        const char16_t*,
+                                        std::uint32_t count,
+                                        void* user_data) {
+    auto* env = static_cast<WideAppendMoveHookEnv*>(user_data);
+    ++env->append_calls;
+    env->last_len = count;
+    return target;
+}
+
+WideStringStorage* hook_append_move_override(WideStringStorage* dst,
+                                             WideStringStorage* src,
+                                             void* user_data) {
+    auto* env = static_cast<WideAppendMoveHookEnv*>(user_data);
+    ++env->move_calls;
+    return wide_move_construct(dst, src);
+}
+
+void test_append_terminated_wide_and_move() {
+    assert(append_terminated_wide_and_move(nullptr, nullptr, u"abc") == nullptr);
+
+    TrackedAllocEnv mem{};
+    WideAppendMoveHooks hooks{};
+    hooks.allocate_storage = &tracked_alloc;
+    hooks.delete_storage = &tracked_free;
+    hooks.user_data = &mem;
+
+    // 1. Empty suffix leaves prefix intact and moves into result.
+    WideStringStorage p1 = make_inline_wide(u"abc");
+    WideStringStorage r1{};
+    assert(append_terminated_wide_and_move(&r1, &p1, u"", hooks) == &r1);
+    assert(read_wide(r1) == u"abc");
+    assert(p1.length == 0u && p1.capacity == 7u);
+
+    // 2. Inline + short suffix staying inline.
+    WideStringStorage p2 = make_inline_wide(u"foo");
+    WideStringStorage r2{};
+    assert(append_terminated_wide_and_move(&r2, &p2, u"bar", hooks) == &r2);
+    assert(read_wide(r2) == u"foobar");
+    assert(r2.capacity == 7u);
+
+    // 3. Growth into heap matching vfs_secondary_loader corrupt-pack message.
+    WideStringStorage p3 = make_inline_wide(u"'vfs1");
+    WideStringStorage r3{};
+    assert(append_terminated_wide_and_move(&r3, &p3, u".dat' is corrupt!", hooks) == &r3);
+    assert(read_wide(r3) == u"'vfs1.dat' is corrupt!");
+    assert(r3.capacity >= 22u);
+    assert(p3.capacity == 7u && p3.length == 0u);
+    free_wide_tracked(r3, mem);
+    assert(mem.allocs.size() == mem.frees.size());
+
+    // 4. Hook overrides observe exact scanned UTF-16 length (including empty and non-empty).
+    WideAppendMoveHookEnv env{};
+    WideAppendMoveHooks ov{};
+    ov.wide_append_override = &hook_append_override;
+    ov.wide_move_override = &hook_append_move_override;
+    ov.user_data = &env;
+    WideStringStorage p4 = make_inline_wide(u"z");
+    WideStringStorage r4{};
+    assert(append_terminated_wide_and_move(&r4, &p4, u"' is corrupt!", ov) == &r4);
+    assert(env.append_calls == 1 && env.move_calls == 1 && env.last_len == 13u);
+
+    WideStringStorage p5 = make_inline_wide(u"w");
+    WideStringStorage r5{};
+    assert(append_terminated_wide_and_move(&r5, &p5, nullptr, ov) == &r5);
+    assert(env.append_calls == 2 && env.move_calls == 2 && env.last_len == 0u);
+}
+
+struct DirPathHookEnv {
+    int reserve_calls = 0;
+    std::uint32_t last_reserve_target = 0;
+    bool last_reserve_trim = false;
+    int append_str_calls = 0;
+    std::uint32_t last_str_offset = 0;
+    std::uint32_t last_str_count = 0;
+    int append_ptr_calls = 0;
+    std::uint32_t last_ptr_len = 0;
+};
+
+bool hook_dir_path_reserve(WideStringStorage* text,
+                           std::uint32_t target,
+                           bool trim,
+                           void* user_data) {
+    auto* env = static_cast<DirPathHookEnv*>(user_data);
+    ++env->reserve_calls;
+    env->last_reserve_target = target;
+    env->last_reserve_trim = trim;
+    text->storage.inline_chars[0] = u'X'; // verify caller NUL-terminates on true
+    return true;
+}
+
+WideStringStorage* hook_dir_path_append_str(WideStringStorage* target,
+                                            const WideStringStorage*,
+                                            std::uint32_t offset,
+                                            std::uint32_t count,
+                                            void* user_data) {
+    auto* env = static_cast<DirPathHookEnv*>(user_data);
+    ++env->append_str_calls;
+    env->last_str_offset = offset;
+    env->last_str_count = count;
+    return target;
+}
+
+WideStringStorage* hook_dir_path_append_ptr(WideStringStorage* target,
+                                            const char16_t*,
+                                            std::uint32_t count,
+                                            void* user_data) {
+    auto* env = static_cast<DirPathHookEnv*>(user_data);
+    ++env->append_ptr_calls;
+    env->last_ptr_len = count;
+    return target;
+}
+
+void test_vfs_directory_path_construct() {
+    assert(vfs_directory_path_construct(nullptr, nullptr, u".dat") == nullptr);
+
+    TrackedAllocEnv mem{};
+    VfsDirectoryPathHooks hooks{};
+    hooks.allocate_storage = &tracked_alloc;
+    hooks.delete_storage = &tracked_free;
+    hooks.user_data = &mem;
+
+    // 1. Short result stays inline (no heap allocation).
+    WideStringStorage short_prefix = make_inline_wide(u"d\\");
+    WideStringStorage out_inline{};
+    assert(vfs_directory_path_construct(&out_inline, &short_prefix, u"vfs", hooks) == &out_inline);
+    assert(read_wide(out_inline) == u"d\\vfs");
+    assert(out_inline.capacity == 7u);
+    assert(mem.allocs.empty());
+
+    // 2. Long result pre-reserves once and concatenates prefix + suffix.
+    char16_t base_buf[24] = u"C:\\RiffRacer\\";
+    WideStringStorage long_prefix = make_heap_wide(base_buf, 13u, 15u);
+    WideStringStorage out_heap{};
+    assert(vfs_directory_path_construct(&out_heap, &long_prefix, u"vfs1a", hooks) == &out_heap);
+    assert(read_wide(out_heap) == u"C:\\RiffRacer\\vfs1a");
+    assert(mem.allocs.size() == 1u);
+    free_wide_tracked(out_heap, mem);
+    assert(mem.allocs.size() == mem.frees.size());
+
+    // 3. Explicit hooks observe exact reserve(total, true) and append arguments.
+    DirPathHookEnv env{};
+    VfsDirectoryPathHooks ov{};
+    ov.wide_reserve_override = &hook_dir_path_reserve;
+    ov.wide_append_string_override = &hook_dir_path_append_str;
+    ov.wide_append_pointer_override = &hook_dir_path_append_ptr;
+    ov.user_data = &env;
+    WideStringStorage out_ov{};
+    assert(vfs_directory_path_construct(&out_ov, &long_prefix, u".dat", ov) == &out_ov);
+    assert(env.reserve_calls == 1 && env.last_reserve_target == 17u && env.last_reserve_trim);
+    assert(out_ov.storage.inline_chars[0] == u'\0');
+    assert(env.append_str_calls == 1 && env.last_str_offset == 0u &&
+           env.last_str_count == 0xffffffffu);
+    assert(env.append_ptr_calls == 1 && env.last_ptr_len == 4u);
+}
+
+struct MockFindEntry {
+    std::uint32_t attrs;
+    std::u16string name;
+};
+
+struct MockFindEnv {
+    TrackedAllocEnv mem{};
+    std::vector<MockFindEntry> entries;
+    std::size_t cursor = 0;
+    std::u16string last_pattern;
+    bool return_invalid = false;
+    int close_calls = 0;
+};
+
+void copy_u16_to_find_data(const MockFindEntry& entry, VfsFindData* out) {
+    out->file_attributes = entry.attrs;
+    std::memset(out->file_name, 0, sizeof(out->file_name));
+    const std::size_t n = entry.name.size() < 259u ? entry.name.size() : 259u;
+    for (std::size_t i = 0u; i < n; ++i) {
+        out->file_name[i] = entry.name[i];
+    }
+    out->file_name[n] = u'\0';
+}
+
+std::uint32_t mock_find_first(const char16_t* pattern, VfsFindData* find_data, void* user_data) {
+    auto* env = static_cast<MockFindEnv*>(user_data);
+    env->last_pattern = pattern != nullptr ? std::u16string(pattern) : std::u16string();
+    if (env->return_invalid || env->entries.empty()) {
+        return kVfsInvalidFindHandle;
+    }
+    env->cursor = 0u;
+    copy_u16_to_find_data(env->entries[0u], find_data);
+    return 42u;
+}
+
+std::int32_t mock_find_next(std::uint32_t handle, VfsFindData* find_data, void* user_data) {
+    auto* env = static_cast<MockFindEnv*>(user_data);
+    assert(handle == 42u);
+    ++env->cursor;
+    if (env->cursor >= env->entries.size()) {
+        return 0;
+    }
+    copy_u16_to_find_data(env->entries[env->cursor], find_data);
+    return 1;
+}
+
+std::int32_t mock_find_close(std::uint32_t handle, void* user_data) {
+    auto* env = static_cast<MockFindEnv*>(user_data);
+    assert(handle == 42u);
+    ++env->close_calls;
+    return 1;
+}
+
+void* mock_find_alloc(std::size_t bytes, void* user_data) {
+    auto* env = static_cast<MockFindEnv*>(user_data);
+    return tracked_alloc(bytes, &env->mem);
+}
+
+void mock_find_free(void* block, void* user_data) {
+    auto* env = static_cast<MockFindEnv*>(user_data);
+    tracked_free(block, &env->mem);
+}
+
+void test_vfs_directory_discover() {
+    MockFindEnv env{};
+    VfsDirectoryDiscoverHooks hooks{};
+    hooks.find_first_file = &mock_find_first;
+    hooks.find_next_file = &mock_find_next;
+    hooks.find_close = &mock_find_close;
+    hooks.allocate_storage = &mock_find_alloc;
+    hooks.delete_storage = &mock_find_free;
+    hooks.user_data = &env;
+
+    char16_t base_buf[16] = u"C:\\Game\\";
+    WideStringStorage base_dir = make_heap_wide(base_buf, 8u, 15u);
+
+    // 1. Invalid handle produces empty vector and cleans up pattern.
+    env.return_invalid = true;
+    VfsDirectoryRecordVector out{};
+    vfs_directory_discover(&base_dir, &out, hooks);
+    assert(env.last_pattern == u"C:\\Game\\vfs*.dat");
+    assert(out.begin == nullptr && out.end == nullptr);
+    assert(env.close_calls == 0);
+    assert(env.mem.allocs.size() == env.mem.frees.size());
+
+    // 2. Mixed valid, skipped, uppercase/lowercase hex, and base vfs.dat.
+    env.return_invalid = false;
+    env.entries = {
+        {kVfsFileAttributeDirectory, u"vfs9.dat"},  // directory -> skip
+        {0u, u"vfsnodot"},                          // no '.' -> skip
+        {0u, u"ab.dat"},                            // stem len 2 < 3 -> skip
+        {0u, u"vfs.dat"},                           // base pack -> 0xffffffff then rewritten to 0
+        {0u, u"vfs1F.dat"},                         // 0x1f
+        {0u, u"vfs0.dat"},                          // parsed_index == 0 -> skip
+        {0u, u"vfs000.dat"},                        // parsed_index == 0 -> skip
+        {0u, u"vfs1g.dat"},                         // invalid hex -> skip
+        {0u, u"vfs12345678.dat"},                   // 8 hex digits > 7 -> skip
+        {0u, u"vfs2.dat"},                          // 0x2
+        {0u, u"vfs0a.dat"},                         // 0xa
+        {0u, u"vfs1234567.dat"},                    // max 7 hex digits = 0x1234567
+    };
+    vfs_directory_discover(&base_dir, &out, hooks);
+    assert(env.close_calls == 1);
+    const std::size_t count = static_cast<std::size_t>(out.end - out.begin);
+    assert(count == 5u);
+    assert(out.begin[0].index == 0x2u && read_wide(out.begin[0].path) == u"C:\\Game\\vfs2");
+    assert(out.begin[1].index == 0xau && read_wide(out.begin[1].path) == u"C:\\Game\\vfs0a");
+    assert(out.begin[2].index == 0x1fu && read_wide(out.begin[2].path) == u"C:\\Game\\vfs1F");
+    assert(out.begin[3].index == 0x1234567u &&
+           read_wide(out.begin[3].path) == u"C:\\Game\\vfs1234567");
+    assert(out.begin[4].index == 0u && read_wide(out.begin[4].path) == u"C:\\Game\\vfs");
+
+    // Clean up discovered vector and verify balanced allocations.
+    DirectoryRecordDestroyHooks dh{&mock_find_free, &env};
+    destroy_directory_records(out.begin, out.end, dh);
+    mock_find_free(out.begin, &env);
+    assert(env.mem.allocs.size() == env.mem.frees.size());
+}
+
+struct SecondaryLoaderTestEnv {
+    TrackedAllocEnv mem{};
+    MockFindEnv find_env{};
+    std::vector<std::u16string> loaded_dat_paths;
+    std::vector<std::u16string> opened_zip_paths;
+    std::vector<std::uint32_t> closed_handles;
+    std::vector<void*> freed_vfs_ptrs;
+    std::vector<ArchiveIndex*> disposed_indices;
+    int length_error_calls = 0;
+    std::string last_length_error;
+    std::uint32_t next_handle = 100u;
+    std::uint32_t open_call_for_patch3 = 0u;
+    bool fail_verify_patch2 = false;
+    bool fail_open_second_patch3 = false;
+    bool fail_header_patch35 = false;
+};
+
+void* sec_alloc(std::size_t bytes, void* user_data) {
+    return tracked_alloc(bytes, &static_cast<SecondaryLoaderTestEnv*>(user_data)->mem);
+}
+
+void sec_free(void* ptr, void* user_data) {
+    tracked_free(ptr, &static_cast<SecondaryLoaderTestEnv*>(user_data)->mem);
+}
+
+void sec_array_free(void* ptr, void* user_data) {
+    tracked_array_free(ptr, &static_cast<SecondaryLoaderTestEnv*>(user_data)->mem);
+}
+
+std::int32_t sec_close_handle(std::uint32_t handle, void* user_data) {
+    static_cast<SecondaryLoaderTestEnv*>(user_data)->closed_handles.push_back(handle);
+    return 1;
+}
+
+void sec_vfs_free(void* ptr, void* user_data) {
+    auto* env = static_cast<SecondaryLoaderTestEnv*>(user_data);
+    if (ptr != nullptr) {
+        env->freed_vfs_ptrs.push_back(ptr);
+        tracked_free(ptr, &env->mem);
+    }
+}
+
+bool sec_load_dat_header(VfsSecondaryManager*,
+                         SecondaryMountRecord* mount,
+                         const WideStringStorage* dat_path,
+                         void* user_data) {
+    auto* env = static_cast<SecondaryLoaderTestEnv*>(user_data);
+    env->loaded_dat_paths.push_back(read_wide(*dat_path));
+    if (env->fail_header_patch35 && mount->patch_index == 35u) {
+        return false;
+    }
+    void* raw_idx = tracked_alloc(sizeof(ArchiveIndex), &env->mem);
+    auto* idx = new (raw_idx) ArchiveIndex{};
+    idx->names = reinterpret_cast<const char*>(static_cast<std::uintptr_t>(0x1111u));
+    idx->records = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(0x2222u));
+    idx->entries = reinterpret_cast<ArchiveEntry*>(static_cast<std::uintptr_t>(0x3333u));
+    mount->index = idx;
+    mount->expected_sum = 0x1000u + mount->patch_index;
+    return true;
+}
+
+VfsRecord* sec_open_archive(const char16_t* zip_path, void* user_data) {
+    auto* env = static_cast<SecondaryLoaderTestEnv*>(user_data);
+    const std::u16string zp(zip_path);
+    env->opened_zip_paths.push_back(zp);
+    if (env->fail_open_second_patch3 && zp.find(u"vfs3.zip") != std::u16string::npos) {
+        ++env->open_call_for_patch3;
+        if (env->open_call_for_patch3 == 2u) {
+            return nullptr;
+        }
+    }
+    auto* rec = new (tracked_alloc(sizeof(VfsRecord), &env->mem)) VfsRecord{};
+    auto* inner = new (tracked_alloc(sizeof(VfsRecordInner), &env->mem)) VfsRecordInner{};
+    inner->file_handle = env->next_handle++;
+    inner->secondary_handle = env->next_handle++;
+    rec->inner = inner;
+    return rec;
+}
+
+bool sec_verify_mount(SecondaryMountRecord* mount, void* user_data) {
+    auto* env = static_cast<SecondaryLoaderTestEnv*>(user_data);
+    if (env->fail_verify_patch2 && mount->patch_index == 2u) {
+        return false;
+    }
+    return true;
+}
+
+void sec_length_error(const char* msg, void* user_data) {
+    auto* env = static_cast<SecondaryLoaderTestEnv*>(user_data);
+    ++env->length_error_calls;
+    env->last_length_error = msg != nullptr ? msg : "";
+}
+
+void test_vfs_secondary_loader() {
+    SecondaryLoaderTestEnv env{};
+    env.fail_verify_patch2 = true;
+    env.fail_open_second_patch3 = true;
+    env.fail_header_patch35 = true;
+    env.find_env.entries = {
+        {0u, u"vfs.dat"},   // patch 0 -> succeeds
+        {0u, u"vfs2.dat"},  // patch 2 -> verify fails -> corrupt + bit 2
+        {0u, u"vfs3.dat"},  // patch 3 -> second open fails -> corrupt + bit 3
+        {0u, u"vfs10.dat"}, // patch 16 -> succeeds
+        {0u, u"vfs23.dat"}, // patch 35 -> header fails -> bit 35 (word 1, bit 3)
+    };
+
+    VfsSecondaryLoaderHooks hooks{};
+    // Route discovery through unified adapter so all allocations share env.mem.
+    struct UnifiedEnv {
+        SecondaryLoaderTestEnv* sec = nullptr;
+    } unified{&env};
+    hooks.discover_hooks.find_first_file = [](const char16_t* pat, VfsFindData* fd, void* ud) {
+        return mock_find_first(pat, fd, &static_cast<UnifiedEnv*>(ud)->sec->find_env);
+    };
+    hooks.discover_hooks.find_next_file = [](std::uint32_t h, VfsFindData* fd, void* ud) {
+        return mock_find_next(h, fd, &static_cast<UnifiedEnv*>(ud)->sec->find_env);
+    };
+    hooks.discover_hooks.find_close = [](std::uint32_t h, void* ud) {
+        return mock_find_close(h, &static_cast<UnifiedEnv*>(ud)->sec->find_env);
+    };
+    hooks.discover_hooks.allocate_storage = [](std::size_t n, void* ud) {
+        return sec_alloc(n, static_cast<UnifiedEnv*>(ud)->sec);
+    };
+    hooks.discover_hooks.delete_storage = [](void* p, void* ud) {
+        sec_free(p, static_cast<UnifiedEnv*>(ud)->sec);
+    };
+    hooks.discover_hooks.user_data = &unified;
+    hooks.load_dat_header = &sec_load_dat_header;
+    hooks.open_archive_record = &sec_open_archive;
+    hooks.verify_mount = &sec_verify_mount;
+    hooks.on_length_error = &sec_length_error;
+    hooks.vfs_hooks.close_handle = &sec_close_handle;
+    hooks.vfs_hooks.free_storage = &sec_vfs_free;
+    hooks.vfs_hooks.user_data = &env;
+    hooks.allocate_storage = &sec_alloc;
+    hooks.delete_storage = &sec_free;
+    hooks.delete_array_storage = &sec_array_free;
+    hooks.user_data = &env;
+
+    VfsSecondaryManager manager{};
+    char16_t base_buf[16] = u"C:\\Data\\";
+    WideStringStorage base_dir = make_heap_wide(base_buf, 8u, 15u);
+
+    vfs_secondary_loader(&manager, &base_dir, hooks);
+
+    // Mounted packs sorted descending by patch_index: [16, 0].
+    const std::size_t mounted = static_cast<std::size_t>(manager.mounts.end - manager.mounts.begin);
+    assert(mounted == 2u);
+    assert(manager.mounts.begin[0].patch_index == 16u);
+    assert(manager.mounts.begin[1].patch_index == 0u);
+
+    // Failed bitmap has bits 2, 3, and 35 (word 0: (1<<2)|(1<<3), word 1: (1<<3)).
+    assert(manager.failed_bitmap.word_count == 2u);
+    assert(manager.failed_bitmap.bit_count == 36u);
+    assert(manager.failed_bitmap.words[0] == ((1u << 2u) | (1u << 3u)));
+    assert(manager.failed_bitmap.words[1] == (1u << 3u));
+
+    // Error message holds last corrupt pack (patch 3 failed after patch 2, patch 35 was header failure).
+    assert(read_wide(manager.error_message) == u"'C:\\Data\\vfs3.dat' is corrupt!");
+
+    // Patch 2 (verify fail) closed 2 records (4 handles), patch 3 (partial open) closed 1 record (2 handles).
+    assert(env.closed_handles.size() == 6u);
+    // Two corrupt packs each freed 3 array pointers (names, records, entries).
+    assert(env.mem.array_frees.size() == 6u);
+
+    // Clean up remaining live mounts, error_message, and failed_bitmap.
+    for (std::size_t i = 0u; i < mounted; ++i) {
+        (void)dispose_record(manager.mounts.begin[i].secondary_record, hooks.vfs_hooks);
+        (void)dispose_record(manager.mounts.begin[i].primary_record, hooks.vfs_hooks);
+        sec_free(manager.mounts.begin[i].index, &env);
+    }
+    sec_free(manager.mounts.begin, &env);
+    sec_free(manager.failed_bitmap.words, &env);
+    free_wide_tracked(manager.error_message, env.mem);
+    assert(env.mem.allocs.size() == env.mem.frees.size());
+
+    // Length-error guard when mounts + discovered > kVfsMountVectorMaxCapacity.
+    VfsSecondaryManager overflow_mgr{};
+    auto* fake_base = reinterpret_cast<SecondaryMountRecord*>(static_cast<std::uintptr_t>(0x1000u));
+    overflow_mgr.mounts.begin = fake_base;
+    overflow_mgr.mounts.end = fake_base + kVfsMountVectorMaxCapacity;
+    overflow_mgr.mounts.capacity_end = fake_base + kVfsMountVectorMaxCapacity;
+    vfs_secondary_loader(&overflow_mgr, &base_dir, hooks);
+    assert(env.length_error_calls == 1);
+    assert(env.last_length_error == "vector<T> too long");
+    assert(env.mem.allocs.size() == env.mem.frees.size());
+}
+
+struct OpQueueTestEnv {
+    TrackedAllocEnv mem{};
+    VfsOperationQueue* queue = nullptr;
+    std::vector<void*> ticked;
+    std::vector<std::uint8_t> iterating_during_tick;
+    std::vector<void*> started;
+    int length_error_calls = 0;
+    std::string last_length_error;
+};
+
+void mock_tick_task(void* task, void* user_data) {
+    auto* env = static_cast<OpQueueTestEnv*>(user_data);
+    env->ticked.push_back(task);
+    env->iterating_during_tick.push_back(env->queue->iterating);
+}
+
+void mock_start_task(void* task, void* user_data) {
+    auto* env = static_cast<OpQueueTestEnv*>(user_data);
+    env->started.push_back(task);
+}
+
+void mock_queue_length_error(const char* message, void* user_data) {
+    auto* env = static_cast<OpQueueTestEnv*>(user_data);
+    ++env->length_error_calls;
+    env->last_length_error = message != nullptr ? message : "";
+}
+
+void* mock_queue_alloc(std::size_t bytes, void* user_data) {
+    return tracked_alloc(bytes, &static_cast<OpQueueTestEnv*>(user_data)->mem);
+}
+
+void mock_queue_free(void* ptr, void* user_data) {
+    tracked_free(ptr, &static_cast<OpQueueTestEnv*>(user_data)->mem);
+}
+
+void test_vfs_update_operation_queue() {
+    assert(!vfs_update_operation_queue(nullptr));
+
+    int t1 = 1, t2 = 2, t3 = 3, t4 = 4, t5 = 5;
+    VfsOperationQueue queue{};
+    OpQueueTestEnv env{};
+    env.queue = &queue;
+
+    VfsOperationQueueHooks hooks{};
+    hooks.on_tick_task = &mock_tick_task;
+    hooks.on_start_task = &mock_start_task;
+    hooks.on_length_error = &mock_queue_length_error;
+    hooks.allocate_storage = &mock_queue_alloc;
+    hooks.delete_storage = &mock_queue_free;
+    hooks.user_data = &env;
+
+    // 1. Seed initial active [t1, t2], pending_add [t3, t4], pending_remove [t1], priority_task = t4.
+    void** initial_active = static_cast<void**>(mock_queue_alloc(2u * sizeof(void*), &env));
+    initial_active[0] = &t1;
+    initial_active[1] = &t2;
+    queue.active.begin = initial_active;
+    queue.active.end = initial_active + 2;
+    queue.active.capacity_end = initial_active + 2;
+
+    void* add_buf[2] = {&t3, &t4};
+    queue.pending_add.begin = add_buf;
+    queue.pending_add.end = add_buf + 2;
+    queue.pending_add.capacity_end = add_buf + 2;
+
+    void* rem_buf[2] = {&t1, &t5}; // t5 not present -> ignored
+    queue.pending_remove.begin = rem_buf;
+    queue.pending_remove.end = rem_buf + 2;
+    queue.pending_remove.capacity_end = rem_buf + 2;
+
+    queue.priority_task = &t4;
+
+    assert(vfs_update_operation_queue(&queue, hooks));
+    // Iterating guard was 1 during ticks and 0 afterward.
+    assert(queue.iterating == 0u);
+    assert(env.ticked.size() == 2u && env.ticked[0] == &t1 && env.ticked[1] == &t2);
+    assert(env.iterating_during_tick.size() == 2u && env.iterating_during_tick[0] == 1u &&
+           env.iterating_during_tick[1] == 1u);
+    // Queues drained and priority cleared.
+    assert(queue.pending_add.end == queue.pending_add.begin);
+    assert(queue.pending_remove.end == queue.pending_remove.begin);
+    assert(queue.priority_task == nullptr);
+    // Resulting active order: t4 promoted to front, then [t2, t3].
+    const std::size_t active_n = static_cast<std::size_t>(queue.active.end - queue.active.begin);
+    assert(active_n == 3u);
+    assert(queue.active.begin[0] == &t4);
+    assert(queue.active.begin[1] == &t2);
+    assert(queue.active.begin[2] == &t3);
+    // Front task started because current_task was null.
+    assert(queue.current_task == &t4);
+    assert(env.started.size() == 1u && env.started[0] == &t4);
+
+    // 2. Second update with non-null current_task and brand-new priority_task = t5:
+    //    inserts t5 at front without restarting current_task.
+    queue.priority_task = &t5;
+    assert(vfs_update_operation_queue(&queue, hooks));
+    assert(static_cast<std::size_t>(queue.active.end - queue.active.begin) == 4u);
+    assert(queue.active.begin[0] == &t5);
+    assert(queue.active.begin[1] == &t4);
+    assert(queue.current_task == &t4);
+    assert(env.started.size() == 1u);
+
+    // 3. Duplicate element removal erases only first occurrence.
+    void* dup_add[1] = {&t2};
+    queue.pending_add.begin = dup_add;
+    queue.pending_add.end = dup_add + 1;
+    void* dup_rem[1] = {&t2};
+    queue.pending_remove.begin = dup_rem;
+    queue.pending_remove.end = dup_rem + 1;
+    assert(vfs_update_operation_queue(&queue, hooks));
+    // Active was [t5, t4, t2, t3] -> +t2 -> [t5, t4, t2, t3, t2] -> erase first t2 -> [t5, t4, t3, t2].
+    assert(static_cast<std::size_t>(queue.active.end - queue.active.begin) == 4u);
+    assert(queue.active.begin[0] == &t5 && queue.active.begin[1] == &t4 &&
+           queue.active.begin[2] == &t3 && queue.active.begin[3] == &t2);
+
+    mock_queue_free(queue.active.begin, &env);
+    assert(env.mem.allocs.size() == env.mem.frees.size());
+
+    // 4. Max-capacity length guard triggers "vectorfast<T> too long".
+    VfsOperationQueue full_q{};
+    auto* fake_vec = reinterpret_cast<void**>(static_cast<std::uintptr_t>(0x1000u));
+    full_q.active.begin = fake_vec;
+    full_q.active.end = fake_vec + kVfsPointerVectorMaxCapacity;
+    full_q.active.capacity_end = fake_vec + kVfsPointerVectorMaxCapacity;
+    void* one_add[1] = {&t1};
+    full_q.pending_add.begin = one_add;
+    full_q.pending_add.end = one_add + 1;
+    VfsOperationQueueHooks guard_hooks{};
+    guard_hooks.on_length_error = &mock_queue_length_error;
+    guard_hooks.user_data = &env;
+    assert(!vfs_update_operation_queue(&full_q, guard_hooks));
+    assert(env.length_error_calls == 1);
+    assert(env.last_length_error == "vectorfast<T> too long");
+}
+
 } // namespace
 
 int main() {
@@ -2584,6 +3310,12 @@ int main() {
     test_archive_buffered_read();
     test_save_device_exists_delete_open_create();
     test_save_device_refresh_and_set_name();
+    test_path_compose();
+    test_append_terminated_wide_and_move();
+    test_vfs_directory_path_construct();
+    test_vfs_directory_discover();
+    test_vfs_secondary_loader();
+    test_vfs_update_operation_queue();
     std::printf("PASS: test-vfs\n");
     return 0;
 }

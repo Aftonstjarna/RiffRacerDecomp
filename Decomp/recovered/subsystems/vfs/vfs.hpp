@@ -1,8 +1,10 @@
 #pragma once
 // Consolidated Tier-3 behavioral recovery for Riff Racer VFS record, zlib
 // stream disposal, directory record construction/vector management/rotation,
-// narrow path slash normalization, wide-string buffer swap, archive traversal/
-// reading/verification/range-copy, and save-device lifecycle/I/O.
+// directory discovery, secondary packfile loading, operation queue ticking,
+// wide path composition, narrow path slash normalization, wide-string buffer
+// swap, archive traversal/reading/verification/range-copy, and save-device
+// lifecycle/I/O.
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
 #include <cstddef>
@@ -36,6 +38,13 @@ inline constexpr std::uint32_t kArchiveErrorIoPending = 0x3e5u;
 inline constexpr std::int32_t kArchivePrefetchMaxBytes = 0x20000;
 inline constexpr std::uint32_t kArchiveMemberMaxCapacity = 0x1fffffffu;
 inline constexpr std::uint32_t kArchiveWaitInfinite = 0xffffffffu;
+inline constexpr std::uint32_t kVfsInvalidFindHandle = 0xffffffffu;
+inline constexpr std::uint32_t kVfsFileAttributeDirectory = 0x10u;
+inline constexpr std::uint32_t kVfsBasePackSentinelIndex = 0xffffffffu;
+inline constexpr std::uint32_t kVfsMaxPatchHexDigits = 7u;
+inline constexpr std::uint32_t kVfsMountVectorMaxCapacity = 0x0cccccccu;
+inline constexpr std::uint32_t kVfsPointerVectorMaxCapacity = 0x3fffffffu;
+inline constexpr const char* kVfsFastVectorTooLongMessage = "vectorfast<T> too long";
 
 struct InflateState {
     std::uint8_t reserved_00[0x34]{};
@@ -775,5 +784,228 @@ void save_device_refresh(SaveDevice* device, const SaveDevicePathHooks& hooks);
 void save_device_set_name(SaveDevice* device,
                           const char* narrow_name,
                           const SaveDevicePathHooks& hooks);
+
+/// Explicit hooks for path_compose (original VA 0x536220, Decomp/native/path_compose.S).
+struct PathComposeHooks {
+    WideStringStorage* (*wide_prepend_override)(WideStringStorage* suffix,
+                                                const WideStringStorage* prefix,
+                                                void* user_data) = nullptr;
+    WideMoveConstructFn wide_move_override = nullptr;
+    SaveAllocateFn allocate_storage = nullptr;
+    FreeStorageFn delete_storage = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Prepends prefix into mutable suffix and move-constructs result from the
+/// returned string (original VA 0x536220, RVA 0x136220, Decomp/native/path_compose.S).
+WideStringStorage* path_compose(WideStringStorage* result,
+                                const WideStringStorage* prefix,
+                                WideStringStorage* suffix,
+                                const PathComposeHooks& hooks = {});
+
+/// Explicit hooks for append_terminated_wide_and_move
+/// (original VA 0x561f40, Decomp/native/wide_string_assign_terminated_561f40.S).
+struct WideAppendMoveHooks {
+    WideStringStorage* (*wide_append_override)(WideStringStorage* target,
+                                               const char16_t* units,
+                                               std::uint32_t count,
+                                               void* user_data) = nullptr;
+    WideMoveConstructFn wide_move_override = nullptr;
+    SaveAllocateFn allocate_storage = nullptr;
+    FreeStorageFn delete_storage = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Scans NUL-terminated UTF-16 suffix, appends it onto mutable prefix, and
+/// move-constructs result from the returned string (original VA 0x561f40,
+/// RVA 0x161f40, Decomp/native/wide_string_assign_terminated_561f40.S).
+WideStringStorage* append_terminated_wide_and_move(WideStringStorage* result,
+                                                   WideStringStorage* prefix,
+                                                   const char16_t* suffix,
+                                                   const WideAppendMoveHooks& hooks = {});
+
+/// Explicit hooks for vfs_directory_path_construct
+/// (original VA 0x561d40, Decomp/native/vfs_directory_path_construct.S).
+struct VfsDirectoryPathHooks {
+    bool (*wide_reserve_override)(WideStringStorage* text,
+                                  std::uint32_t target_capacity,
+                                  bool trim,
+                                  void* user_data) = nullptr;
+    WideStringStorage* (*wide_append_string_override)(WideStringStorage* target,
+                                                      const WideStringStorage* source,
+                                                      std::uint32_t offset,
+                                                      std::uint32_t count,
+                                                      void* user_data) = nullptr;
+    WideStringStorage* (*wide_append_pointer_override)(WideStringStorage* target,
+                                                       const char16_t* units,
+                                                       std::uint32_t count,
+                                                       void* user_data) = nullptr;
+    SaveAllocateFn allocate_storage = nullptr;
+    FreeStorageFn delete_storage = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Constructs result by reserving prefix->length + wcslen(suffix), appending
+/// prefix, and appending NUL-terminated UTF-16 suffix (original VA 0x561d40,
+/// RVA 0x161d40, Decomp/native/vfs_directory_path_construct.S).
+WideStringStorage* vfs_directory_path_construct(WideStringStorage* result,
+                                                const WideStringStorage* prefix,
+                                                const char16_t* suffix,
+                                                const VfsDirectoryPathHooks& hooks = {});
+
+/// Portable subset of WIN32_FIND_DATAW used by vfs_directory_discover
+/// (original VA 0x55e130: attributes at +0x00, cFileName[260] at +0x2c).
+struct VfsFindData {
+    std::uint32_t file_attributes = 0;
+    char16_t file_name[260]{};
+};
+
+using VfsFindFirstFileFn = std::uint32_t (*)(const char16_t* pattern,
+                                             VfsFindData* find_data,
+                                             void* user_data);
+using VfsFindNextFileFn = std::int32_t (*)(std::uint32_t handle,
+                                           VfsFindData* find_data,
+                                           void* user_data);
+using VfsFindCloseFn = std::int32_t (*)(std::uint32_t handle, void* user_data);
+
+/// Explicit hooks for vfs_directory_discover (original VA 0x55e130,
+/// Decomp/native/vfs_directory_discover.S).
+struct VfsDirectoryDiscoverHooks {
+    VfsFindFirstFileFn find_first_file = nullptr;
+    VfsFindNextFileFn find_next_file = nullptr;
+    VfsFindCloseFn find_close = nullptr;
+    SaveAllocateFn allocate_storage = nullptr;
+    FreeStorageFn delete_storage = nullptr;
+    DirectoryRecordVectorHooks vector_hooks{};
+    VfsDirectoryPathHooks path_hooks{};
+    DirectoryRecordHooks record_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Discovers "<base_dir>vfs*.dat" packfiles, parses trailing hex patch numbers
+/// (1..7 hex digits, non-zero; bare "vfs.dat" uses sentinel 0xffffffff rewritten
+/// to 0 at end), and populates out_records in ascending patch-index order
+/// (original VA 0x55e130, RVA 0x15e130, Decomp/native/vfs_directory_discover.S).
+void vfs_directory_discover(const WideStringStorage* base_dir,
+                            VfsDirectoryRecordVector* out_records,
+                            const VfsDirectoryDiscoverHooks& hooks);
+
+/// Full 20-byte mounted packfile entry constructed by vfs_secondary_loader
+/// (original offsets +0x00..+0x13 matching MountRecord / ArchiveMember).
+struct SecondaryMountRecord {
+    VfsRecord* primary_record = nullptr;
+    VfsRecord* secondary_record = nullptr;
+    ArchiveIndex* index = nullptr;
+    std::uint32_t patch_index = 0;
+    std::uint32_t expected_sum = 0;
+};
+
+/// Contiguous vector header managing SecondaryMountRecord entries
+/// (original VfsManager offsets +0x48..+0x50).
+struct SecondaryMountVector {
+    SecondaryMountRecord* begin = nullptr;
+    SecondaryMountRecord* end = nullptr;
+    SecondaryMountRecord* capacity_end = nullptr;
+};
+
+/// Dynamic bitset tracking failed packfile indices (original VfsManager +0x58).
+struct VfsFailedBitmap {
+    std::uint32_t* words = nullptr;
+    std::uint32_t word_count = 0;
+    std::uint32_t bit_count = 0;
+};
+
+/// Portable VFS manager subset used by vfs_secondary_loader (original VA 0x55ed80).
+struct VfsSecondaryManager {
+    WideStringStorage error_message{}; // +0x30
+    SecondaryMountVector mounts{};     // +0x48..+0x50
+    VfsFailedBitmap failed_bitmap{};   // +0x58
+};
+
+/// Explicit hooks for vfs_secondary_loader (original VA 0x55ed80,
+/// Decomp/native/vfs_secondary_loader.S).
+struct VfsSecondaryLoaderHooks {
+    void (*discover_override)(const WideStringStorage* base_dir,
+                              VfsDirectoryRecordVector* out_records,
+                              void* user_data) = nullptr;
+    VfsDirectoryDiscoverHooks discover_hooks{};
+    bool (*load_dat_header)(VfsSecondaryManager* manager,
+                            SecondaryMountRecord* mount,
+                            const WideStringStorage* dat_path,
+                            void* user_data) = nullptr;
+    VfsRecord* (*open_archive_record)(const char16_t* zip_path, void* user_data) = nullptr;
+    bool (*verify_mount)(SecondaryMountRecord* mount, void* user_data) = nullptr;
+    std::int32_t (*dispose_record_override)(VfsRecord* record, void* user_data) = nullptr;
+    std::int32_t (*release_storage_override)(VfsRecord* record, void* user_data) = nullptr;
+    void (*dispose_archive_index_override)(ArchiveIndex* index, void* user_data) = nullptr;
+    bool (*ensure_bitmap_bits_override)(VfsFailedBitmap* bitmap,
+                                        std::uint32_t required_bits,
+                                        void* user_data) = nullptr;
+    bool (*reallocate_mounts_override)(SecondaryMountVector* mounts,
+                                       std::uint32_t new_capacity,
+                                       void* user_data) = nullptr;
+    bool (*insert_mount_override)(SecondaryMountVector* mounts,
+                                  std::size_t index,
+                                  const SecondaryMountRecord& record,
+                                  void* user_data) = nullptr;
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    VfsHooks vfs_hooks{};
+    SaveAllocateFn allocate_storage = nullptr;
+    FreeStorageFn delete_storage = nullptr;
+    FreeStorageFn delete_array_storage = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Discovers secondary packfiles under base_dir, reserves mount capacity, loads
+/// each ".dat" header and dual ".zip" archive handles, verifies CRC sums,
+/// inserts valid mounts in descending patch_index order, and records corrupt
+/// messages plus failed-bitmap bits on errors (original VA 0x55ed80,
+/// RVA 0x15ed80, Decomp/native/vfs_secondary_loader.S).
+void vfs_secondary_loader(VfsSecondaryManager* manager,
+                          const WideStringStorage* base_dir,
+                          const VfsSecondaryLoaderHooks& hooks);
+
+/// Contiguous vector header managing opaque task/operation pointers
+/// (original vectorfast<void*> at VfsManager offsets +0x8c, +0x98, +0xa4).
+struct VfsPointerVector {
+    void** begin = nullptr;
+    void** end = nullptr;
+    void** capacity_end = nullptr;
+};
+
+/// Portable VFS per-frame operation queue state used by vfs_update_operation_queue
+/// (original VA 0x561170, Decomp/native/fast_vector_erase.S).
+struct VfsOperationQueue {
+    VfsPointerVector active{};         // +0x8c..+0x94
+    VfsPointerVector pending_remove{}; // +0x98..+0xa0
+    VfsPointerVector pending_add{};    // +0xa4..+0xac
+    void* current_task = nullptr;      // +0xe4
+    void* priority_task = nullptr;     // +0xe8
+    std::uint8_t iterating = 0;        // +0xf0
+};
+
+/// Explicit hooks for vfs_update_operation_queue (original VA 0x561170,
+/// Decomp/native/fast_vector_erase.S).
+struct VfsOperationQueueHooks {
+    void (*on_tick_task)(void* task, void* user_data) = nullptr;
+    void (*on_start_task)(void* task, void* user_data) = nullptr;
+    bool (*reallocate_override)(VfsPointerVector* vector,
+                                std::uint32_t capacity,
+                                void* user_data) = nullptr;
+    bool (*insert_front_override)(VfsPointerVector* vector,
+                                  void* task,
+                                  void* user_data) = nullptr;
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    SaveAllocateFn allocate_storage = nullptr;
+    FreeStorageFn delete_storage = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Ticks active VFS tasks under the iterating guard, drains pending additions
+/// with alias-aware 1.5x growth, erases pending removals with memmove, promotes
+/// priority_task to front of active, and starts active[0] when current_task is
+/// null (original VA 0x561170, RVA 0x161170, Decomp/native/fast_vector_erase.S).
+bool vfs_update_operation_queue(VfsOperationQueue* queue,
+                                const VfsOperationQueueHooks& hooks = {});
 
 } // namespace rr::recovered::vfs

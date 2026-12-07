@@ -124,7 +124,14 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `save_device_exists.S`, `save_device_create.S`, `save_device_open.S`,
    `save_device_delete.S`, `save_device_set_name.S`, and
    `save_device_refresh.S`; completes `save-*` and all
-   `Decomp/native/save_device_*.S` routines).
+   `Decomp/native/save_device_*.S` routines), plus wide path composition,
+   packfile directory discovery, secondary packfile mounting, and per-frame
+   operation queue ticking (`path_compose`, `append_terminated_wide_and_move`,
+   `vfs_directory_path_construct`, `vfs_directory_discover`,
+   `vfs_secondary_loader`, `vfs_update_operation_queue`; `path_compose.S`,
+   `wide_string_assign_terminated_561f40.S`, `vfs_directory_path_construct.S`,
+   `vfs_directory_discover.S`, `vfs_secondary_loader.S`, and
+   `fast_vector_erase.S`; completes all `Decomp/native/vfs_*.S` routines).
 4. **`resource/`** (`integrated`): `ResourceInstance` & `ResourceBase`
    lifecycle, `ResourceManager` construction/singletons/insertion/removal/name-pool/index/bitmap/record24
    helpers (`source-42`..`source-2238` plus `construct_resource_manager`,
