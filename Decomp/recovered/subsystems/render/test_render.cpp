@@ -5288,6 +5288,689 @@ int main() {
         assert(slog.calls == 3 && sb.sampler_bias_bits_9ac[4] == 0u);
     }
 
-    std::cout << "PASS: subsystems/render all 81 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, and sampler-bias suites\n";
+    // 82. floor_float (source-1887, Decomp/native/floor_float.S, VA 0x426d20).
+    {
+        auto bits_of = [](float f) -> std::uint32_t {
+            std::uint32_t b = 0;
+            std::memcpy(&b, &f, sizeof(b));
+            return b;
+        };
+        assert(floor_float(0.0f) == 0.0f && bits_of(floor_float(0.0f)) == 0x00000000u);
+        assert(bits_of(floor_float(-0.0f)) == 0x80000000u);
+        assert(floor_float(3.75f) == 3.0f);
+        assert(floor_float(-3.25f) == -4.0f);
+        assert(floor_float(-4.0f) == -4.0f);
+        assert(floor_float(1080.5f) == 1080.0f);
+        assert(std::isinf(floor_float(std::numeric_limits<float>::infinity())) &&
+               floor_float(std::numeric_limits<float>::infinity()) > 0.0f);
+        assert(std::isinf(floor_float(-std::numeric_limits<float>::infinity())) &&
+               floor_float(-std::numeric_limits<float>::infinity()) < 0.0f);
+        assert(std::isnan(floor_float(std::numeric_limits<float>::quiet_NaN())));
+    }
+
+    // 83. fit_dimensions (Decomp/native/fit_dimensions.S, VA 0x4a1c30).
+    {
+        // Exact 16:9 stays unchanged.
+        std::uint32_t w = 1920u, h = 1080u;
+        fit_dimensions(w, h);
+        assert(w == 1920u && h == 1080u);
+
+        // 16:10 (taller than 16:9) shrinks height to 1080.
+        w = 1920u;
+        h = 1200u;
+        fit_dimensions(w, h);
+        assert(w == 1920u && h == 1080u);
+
+        // 4:3 shrinks height to 576.
+        w = 1024u;
+        h = 768u;
+        fit_dimensions(w, h);
+        assert(w == 1024u && h == 576u);
+
+        // Ultrawide (wider than 16:9) shrinks width to 1920.
+        w = 2560u;
+        h = 1080u;
+        fit_dimensions(w, h);
+        assert(w == 1920u && h == 1080u);
+
+        // Zero dimensions stay zero.
+        w = 0u;
+        h = 0u;
+        fit_dimensions(w, h);
+        assert(w == 0u && h == 0u);
+    }
+
+    // 84. set_viewport_size (Decomp/native/viewport_size.S, VA 0x4a22e0).
+    {
+        ViewportSizeState vp{};
+        WindowState win{};
+        win.unknown_0c[2] = 777u;
+        win.unknown_0c[3] = 888u;
+
+        // fit_aspect_4b8 == 0: pass-through, offsets zeroed, WindowState untouched.
+        vp.fit_aspect_4b8 = 0u;
+        set_viewport_size(vp, 1920u, 1200u, &win);
+        assert(vp.requested_width_48c == 1920u && vp.requested_height_490 == 1200u);
+        assert(vp.viewport_width_494 == 1920u && vp.viewport_height_498 == 1200u);
+        assert(vp.viewport_x_49c == 0u && vp.viewport_y_4a0 == 0u);
+        assert(vp.scaled_height_294 == 118); // 1200 / 10 - 2
+        assert(win.unknown_0c[2] == 777u && win.unknown_0c[3] == 888u);
+
+        // fit_aspect_4b8 == 1: letterbox 1920x1200 -> 1920x1080, offset (0, 60).
+        vp.fit_aspect_4b8 = 1u;
+        set_viewport_size(vp, 1920u, 1200u, &win);
+        assert(vp.requested_width_48c == 1920u && vp.requested_height_490 == 1200u);
+        assert(vp.viewport_width_494 == 1920u && vp.viewport_height_498 == 1080u);
+        assert(vp.viewport_x_49c == 0u && vp.viewport_y_4a0 == 60u);
+        assert(vp.scaled_height_294 == 106); // 1080 / 10 - 2
+        assert(win.unknown_0c[2] == 0u && win.unknown_0c[3] == 60u);
+
+        // fit_aspect_4b8 == 1: pillarbox 2560x1080 -> 1920x1080, offset (320, 0).
+        set_viewport_size(vp, 2560u, 1080u, &win);
+        assert(vp.viewport_width_494 == 1920u && vp.viewport_height_498 == 1080u);
+        assert(vp.viewport_x_49c == 320u && vp.viewport_y_4a0 == 0u);
+        assert(win.unknown_0c[2] == 320u && win.unknown_0c[3] == 0u);
+
+        // Custom fit_dimensions_hook override.
+        int hook_calls = 0;
+        ViewportSizeHooks vhooks{};
+        vhooks.user_data = &hook_calls;
+        vhooks.fit_dimensions_hook = [](std::uint32_t& w, std::uint32_t& h, void* ud) {
+            ++(*static_cast<int*>(ud));
+            w = 800u;
+            h = 450u;
+        };
+        set_viewport_size(vp, 1000u, 650u, &win, vhooks);
+        assert(hook_calls == 1);
+        assert(vp.viewport_width_494 == 800u && vp.viewport_height_498 == 450u);
+        assert(vp.viewport_x_49c == 100u && vp.viewport_y_4a0 == 100u);
+        assert(vp.scaled_height_294 == 43);
+        assert(win.unknown_0c[2] == 100u && win.unknown_0c[3] == 100u);
+    }
+
+    // 85. enumerate_display_modes (Decomp/native/display_modes.S, VA 0x4a29d0).
+    {
+        struct MockD3d9State {
+            std::uint32_t mode_count = 3u;
+            std::vector<std::pair<std::int32_t, D3dDisplayMode>> modes;
+            int msaa_calls = 0;
+            // Allow 2x and 4x completely; fail 3x on step 2 (depth windowed), 8x on step 3 (fs bb), 16x on step 4 (fs depth).
+        } d3d_ctx;
+        d3d_ctx.modes = {
+            {0, D3dDisplayMode{1280u, 720u, 60u, kFormatX8R8G8B8}},
+            {-1, D3dDisplayMode{640u, 480u, 60u, kFormatX8R8G8B8}},
+            {0, D3dDisplayMode{1920u, 1080u, 144u, kFormatX8R8G8B8}},
+        };
+
+        Direct3D9Vtable d3d_vt{};
+        d3d_vt.check_device_multisample_type = [](Direct3D9* self,
+                                                  std::uint32_t adapter,
+                                                  std::uint32_t dev_type,
+                                                  std::uint32_t fmt,
+                                                  std::int32_t windowed,
+                                                  std::uint32_t msaa,
+                                                  std::uint32_t* quality) -> std::int32_t {
+            assert(adapter == 0u && dev_type == 1u && quality == nullptr);
+            auto* ctx = static_cast<MockD3d9State*>(self->user_data);
+            ++ctx->msaa_calls;
+            if (msaa == 2u || msaa == 4u) {
+                return 0;
+            }
+            if (msaa == 3u) {
+                return (windowed == 1 && fmt == 75u) ? -1 : 0; // fail step 2
+            }
+            if (msaa == 8u) {
+                return (windowed == 0 && fmt == 22u) ? -1 : 0; // fail step 3
+            }
+            if (msaa == 16u) {
+                return (windowed == 0 && fmt == 75u) ? -1 : 0; // fail step 4
+            }
+            return -1;
+        };
+        d3d_vt.get_adapter_mode_count = [](Direct3D9* self, std::uint32_t adapter,
+                                           std::uint32_t fmt) -> std::uint32_t {
+            assert(adapter == 0u && fmt == kFormatX8R8G8B8);
+            return static_cast<MockD3d9State*>(self->user_data)->mode_count;
+        };
+        d3d_vt.enum_adapter_modes = [](Direct3D9* self, std::uint32_t adapter,
+                                       std::uint32_t fmt, std::uint32_t idx,
+                                       D3dDisplayMode* out) -> std::int32_t {
+            assert(adapter == 0u && fmt == kFormatX8R8G8B8);
+            const auto& entry = static_cast<MockD3d9State*>(self->user_data)->modes[idx];
+            *out = entry.second;
+            return entry.first;
+        };
+
+        Direct3D9 d3d9{&d3d_vt, &d3d_ctx};
+        DisplayModesState dms{};
+        dms.d3d9_70 = &d3d9;
+        dms.multisample_mask_288 = 0xffffffffu; // must be cleared before probing
+
+        assert(enumerate_display_modes(dms, 0u, 1u, 21u, 22u, 75u));
+        assert(dms.multisample_mask_288 == ((1u << 2u) | (1u << 4u)));
+        // Verify short-circuiting: 2x(4) + 3x(2) + 4x(4) + 8x(3) + 16x(4) + 10 others(1 each) = 27 calls.
+        assert(d3d_ctx.msaa_calls == 27);
+        assert(dms.modes_27c.size() == 2u);
+        assert(dms.modes_27c[0].width == 1280u && dms.modes_27c[0].height == 720u &&
+               dms.modes_27c[0].other[0] == 0u && dms.modes_27c[0].other[1] == 0u &&
+               dms.modes_27c[0].other[2] == 60u && dms.modes_27c[0].other[3] == 0u);
+        assert(dms.modes_27c[1].width == 1920u && dms.modes_27c[1].height == 1080u &&
+               dms.modes_27c[1].other[2] == 144u);
+
+        // Empty modes sets error_54 and returns false.
+        DisplayModesState empty_dms{};
+        empty_dms.d3d9_70 = &d3d9;
+        d3d_ctx.mode_count = 0u;
+        assert(!enumerate_display_modes(empty_dms, 0u, 1u, 21u, 22u, 75u));
+        assert(empty_dms.error_54 == "Failed to find any suitable display modes!");
+
+        // Overflow mode_count triggers length_error hook.
+        d3d_ctx.mode_count = kDisplayModeMaxCount + 1u;
+        std::string len_err;
+        DisplayModesHooks dm_hooks{};
+        dm_hooks.user_data = &len_err;
+        dm_hooks.length_error = [](const char* msg, void* ud) {
+            *static_cast<std::string*>(ud) = msg;
+        };
+        assert(!enumerate_display_modes(empty_dms, 0u, 1u, 21u, 22u, 75u, dm_hooks));
+        assert(len_err == "vector<T> too long");
+    }
+
+    // 86 & 87. create_effect_target (0x4a5530) & create_aux_target_a (0x4a56c0),
+    // plus restore_graphics_device fallback integration.
+    {
+        struct TargetMock {
+            std::int32_t tex_hr = 0;
+            std::int32_t surf_hr = 0;
+            std::uint32_t last_fmt = 0;
+            int tex_calls = 0;
+            int surf_calls = 0;
+            ComResource dummy_tex{};
+            ComResource dummy_surf{};
+        } tm;
+
+        ComResourceVtable tex_vt{};
+        tex_vt.get_surface_level = [](ComResource* self, std::uint32_t level,
+                                      ComResource** out) -> std::int32_t {
+            assert(level == 0u);
+            auto* m = static_cast<TargetMock*>(self->user_data);
+            ++m->surf_calls;
+            if (m->surf_hr >= 0) {
+                *out = &m->dummy_surf;
+            }
+            return m->surf_hr;
+        };
+        tm.dummy_tex.vtable = &tex_vt;
+        tm.dummy_tex.user_data = &tm;
+
+        GraphicsDeviceVtable dev_vt{};
+        dev_vt.create_texture = [](GraphicsDevice* self, std::uint32_t w, std::uint32_t h,
+                                   std::uint32_t levels, std::uint32_t usage, std::uint32_t fmt,
+                                   std::uint32_t pool, ComResource** out, void* shared) -> std::int32_t {
+            assert(w == 1280u && h == 720u && levels == 1u && usage == 1u &&
+                   pool == 0u && shared == nullptr);
+            auto* m = static_cast<TargetMock*>(self->user_data);
+            ++m->tex_calls;
+            m->last_fmt = fmt;
+            if (m->tex_hr >= 0) {
+                *out = &m->dummy_tex;
+            }
+            return m->tex_hr;
+        };
+        GraphicsDevice dev{&dev_vt, &tm};
+
+        GraphicsErrorFormatHooks err_hooks{};
+        err_hooks.lookup_error_text = [](std::int32_t code, void*) -> const char* {
+            return (code == -7) ? "E_TEX" : "E_SURF";
+        };
+
+        GraphicsRenderTargetsState rt{};
+        rt.device_78 = &dev;
+        rt.target_width_23c = 1280u;
+        rt.target_height_240 = 720u;
+        rt.effect_format_1fc = 113u; // D3DFMT_A16B16G16R16F
+
+        // Disabled flags return true without device calls.
+        assert(create_effect_target(rt, err_hooks));
+        assert(create_aux_target_a(rt, err_hooks));
+        assert(tm.tex_calls == 0 && tm.surf_calls == 0);
+
+        // Effect target success.
+        rt.effect_enabled_4bc = 1u;
+        assert(create_effect_target(rt, err_hooks));
+        assert(tm.tex_calls == 1 && tm.surf_calls == 1 && tm.last_fmt == 113u);
+        assert(rt.effect_texture_434 == &tm.dummy_tex && rt.effect_surface_438 == &tm.dummy_surf);
+
+        // Effect target CreateTexture failure.
+        tm.tex_hr = -7;
+        assert(!create_effect_target(rt, err_hooks));
+        assert(rt.error_54 == "Failed to create effect target texture. Error: E_TEX");
+
+        // Effect target GetSurfaceLevel failure.
+        tm.tex_hr = 0;
+        tm.surf_hr = -8;
+        assert(!create_effect_target(rt, err_hooks));
+        assert(rt.error_54 == "Failed to get effect target surface from texture. Error: E_SURF");
+
+        // Aux target A success (always A8R8G8B8 = 0x15).
+        tm.surf_hr = 0;
+        rt.aux_a_enabled_a5e = 1u;
+        assert(create_aux_target_a(rt, err_hooks));
+        assert(tm.last_fmt == kFormatA8R8G8B8);
+        assert(rt.aux_a_texture_43c == &tm.dummy_tex && rt.aux_a_surface_440 == &tm.dummy_surf);
+
+        // Aux target A failure paths.
+        tm.tex_hr = -7;
+        assert(!create_aux_target_a(rt, err_hooks));
+        assert(rt.error_54 == "Failed to create effect target texture. Error: E_TEX");
+        tm.tex_hr = 0;
+        tm.surf_hr = -8;
+        assert(!create_aux_target_a(rt, err_hooks));
+        assert(rt.error_54 == "Failed to get effect target surface from texture. Error: E_SURF");
+
+        // restore_graphics_device invokes create_effect_target and create_aux_target_a fallbacks.
+        tm.tex_hr = 0;
+        tm.surf_hr = 0;
+        tm.tex_calls = 0;
+        rt.effect_texture_434 = nullptr;
+        rt.aux_a_texture_43c = nullptr;
+        GraphicsDeviceRestoreState rst{};
+        rst.device_78 = &dev;
+        rst.render_targets = &rt;
+        GraphicsDeviceRestoreHooks rhooks{};
+        rhooks.create_colour_targets_hook = [](GraphicsDeviceRestoreState&, void*) -> bool { return true; };
+        rhooks.create_aux_target_b_hook = [](GraphicsDeviceRestoreState&, void*) -> bool { return true; };
+        rhooks.allocate_scratch = [](ScratchBuffer&, GraphicsDevice*, std::uint8_t,
+                                     std::uint32_t, std::uint32_t, void*) -> std::int32_t { return 0; };
+        assert(restore_graphics_device(rst, rhooks));
+        assert(tm.tex_calls == 2);
+        assert(rt.effect_texture_434 == &tm.dummy_tex && rt.aux_a_texture_43c == &tm.dummy_tex);
+    }
+
+    // 88. measure_graphics_frame_interval (Decomp/native/graphics_frame_interval.S, VA 0x4a5b00).
+    {
+        struct FrameIntervalMock {
+            std::int32_t mode_hr = 0;
+            std::uint32_t refresh_rate = 60u;
+            int present_calls = 0;
+            std::vector<int> qpc_at_presents;
+            std::int64_t qpc_values[2]{0, 0};
+            int qpc_idx = 0;
+        } fm;
+
+        Direct3D9Vtable d3d_vt{};
+        d3d_vt.get_adapter_display_mode = [](Direct3D9* self, std::uint32_t adapter,
+                                             D3dDisplayMode* out) -> std::int32_t {
+            assert(adapter == 1u);
+            auto* m = static_cast<FrameIntervalMock*>(self->user_data);
+            out->refresh_rate = m->refresh_rate;
+            return m->mode_hr;
+        };
+        GraphicsDeviceVtable dev_vt{};
+        dev_vt.present = [](GraphicsDevice* self, const void* a, const void* b,
+                            void* c, const void* d) -> std::int32_t {
+            assert(a == nullptr && b == nullptr && c == nullptr && d == nullptr);
+            ++static_cast<FrameIntervalMock*>(self->user_data)->present_calls;
+            return 0;
+        };
+
+        Direct3D9 d3d9{&d3d_vt, &fm};
+        GraphicsDevice dev{&dev_vt, &fm};
+        GraphicsFrameIntervalState fis{};
+        fis.adapter_6c = 1u;
+        fis.d3d9_70 = &d3d9;
+        fis.device_78 = &dev;
+        fis.qpc_ticks_per_unit_c00b50 = 10.0; // 10 ticks per microsecond
+
+        GraphicsFrameIntervalHooks fhooks{};
+        fhooks.user_data = &fm;
+        fhooks.query_performance_counter = [](std::int64_t* out, void* ud) -> std::int32_t {
+            auto* m = static_cast<FrameIntervalMock*>(ud);
+            m->qpc_at_presents.push_back(m->present_calls);
+            *out = m->qpc_values[m->qpc_idx++];
+            return 1;
+        };
+
+        // Fast path: 60 Hz => 1000.0f / 60.0f ms, no Present calls.
+        measure_graphics_frame_interval(fis, fhooks);
+        assert(fm.present_calls == 0);
+        assert(std::fabs(fis.frame_interval_4b4 - (1000.0f / 60.0f)) < 1e-5f);
+
+        // Fallback path when refresh_rate == 0: 3 warmup Presents, QPC start, 10 Presents, QPC end.
+        // Test 32-bit low-word wraparound: start_lo = 0xfffffff0, end_lo = 0x001869f0 => delta = 1600000 ticks
+        // / 10.0 = 160000 us / 1000.0f / 10.0f = 16.0f ms per frame.
+        fm.refresh_rate = 0u;
+        fm.qpc_values[0] = static_cast<std::int64_t>(0x00000001fffffff0ULL);
+        fm.qpc_values[1] = static_cast<std::int64_t>(0x00000002001869f0ULL);
+        measure_graphics_frame_interval(fis, fhooks);
+        assert(fm.present_calls == 13);
+        assert((fm.qpc_at_presents == std::vector<int>{3, 13}));
+        assert(std::fabs(fis.frame_interval_4b4 - 16.0f) < 1e-6f);
+    }
+
+    // 89. write_screenshot_capture (Decomp/native/screenshot_capture_write.S, VA 0x4a4fb0).
+    {
+        struct CaptureLog {
+            std::vector<std::string> events;
+            std::int32_t get_rt_hr = 0;
+            std::int32_t lock_hr = 0;
+            std::int32_t open_err = 0;
+            ComResource* last_src = nullptr;
+            ComResource* last_dst = nullptr;
+            std::string opened_name;
+            std::string opened_mode;
+            std::vector<std::uint8_t> written;
+            std::uint8_t pixels[2 * 16]{}; // 2 rows, pitch 16, width 2 (8 bytes/row + 8 padding)
+        } clog;
+
+        ComResource color0{};
+        ComResource color1{};
+        ComResource readback{};
+        ComResourceVtable rb_vt{};
+        rb_vt.lock_rect = [](ComResource* self, SurfaceLockedRect* out,
+                             const void* rect, std::uint32_t flags) -> std::int32_t {
+            assert(rect == nullptr && flags == kLockFlagReadOnly);
+            auto* l = static_cast<CaptureLog*>(self->user_data);
+            l->events.push_back("lock");
+            out->pitch = 16;
+            out->bits = l->pixels;
+            return l->lock_hr;
+        };
+        rb_vt.unlock_rect = [](ComResource* self) -> std::int32_t {
+            static_cast<CaptureLog*>(self->user_data)->events.push_back("unlock");
+            return 0;
+        };
+        readback.vtable = &rb_vt;
+        readback.user_data = &clog;
+
+        GraphicsDeviceVtable dev_vt{};
+        dev_vt.get_render_target_data = [](GraphicsDevice* self, ComResource* src,
+                                           ComResource* dst) -> std::int32_t {
+            auto* l = static_cast<CaptureLog*>(self->user_data);
+            l->events.push_back("get_rt_data");
+            l->last_src = src;
+            l->last_dst = dst;
+            return l->get_rt_hr;
+        };
+        GraphicsDevice dev{&dev_vt, &clog};
+
+        ScreenshotCaptureHooks chooks{};
+        chooks.user_data = &clog;
+        chooks.fopen_s = [](void** out_file, const char* name, const char* mode,
+                            void* ud) -> std::int32_t {
+            auto* l = static_cast<CaptureLog*>(ud);
+            l->events.push_back("fopen_s");
+            l->opened_name = name;
+            l->opened_mode = mode;
+            if (l->open_err == 0) {
+                *out_file = ud;
+            }
+            return l->open_err;
+        };
+        chooks.fwrite = [](const void* ptr, std::size_t sz, std::size_t cnt,
+                           void*, void* ud) -> std::size_t {
+            auto* l = static_cast<CaptureLog*>(ud);
+            const auto* bytes = static_cast<const std::uint8_t*>(ptr);
+            l->written.insert(l->written.end(), bytes, bytes + sz * cnt);
+            return cnt;
+        };
+        chooks.fflush = [](void*, void* ud) -> std::int32_t {
+            static_cast<CaptureLog*>(ud)->events.push_back("fflush");
+            return 0;
+        };
+        chooks.fclose = [](void*, void* ud) -> std::int32_t {
+            static_cast<CaptureLog*>(ud)->events.push_back("fclose");
+            return 0;
+        };
+        chooks.cleanup_pending = [](DevicePendingTargets&, void* ud) {
+            static_cast<CaptureLog*>(ud)->events.push_back("cleanup");
+        };
+
+        DevicePendingTargets pt{};
+        pt.graphics = &dev;
+        pt.resources[2] = &color0;
+        pt.resources[3] = &color1;
+        pt.resources[5] = &readback;
+        pt.viewport.width = 2u;
+        pt.viewport.height = 2u;
+
+        // Unbound => immediate no-op without cleanup.
+        std::uint32_t cap_idx = 7u;
+        pt.bound = 0u;
+        write_screenshot_capture(pt, cap_idx, chooks);
+        assert(clog.events.empty() && cap_idx == 7u);
+
+        // Full success with mode == 1 and color_index == 1 (selects color1).
+        // Row 0 (top):    pixel0 = 0x11223344, pixel1 = 0x00556677
+        // Row 1 (bottom): pixel0 = 0x228899aa, pixel1 = 0x00bbccdd
+        auto put_px = [&](std::size_t off, std::uint32_t v) {
+            clog.pixels[off + 0] = static_cast<std::uint8_t>(v & 0xffu);
+            clog.pixels[off + 1] = static_cast<std::uint8_t>((v >> 8u) & 0xffu);
+            clog.pixels[off + 2] = static_cast<std::uint8_t>((v >> 16u) & 0xffu);
+            clog.pixels[off + 3] = static_cast<std::uint8_t>((v >> 24u) & 0xffu);
+        };
+        put_px(0, 0x11223344u);
+        put_px(4, 0x00556677u);
+        put_px(16, 0x228899aau);
+        put_px(20, 0x00bbccddu);
+
+        pt.bound = 1u;
+        pt.mode = 1u;
+        pt.bound_mode = 1u;
+        pt.color_index = 1u;
+        write_screenshot_capture(pt, cap_idx, chooks);
+        assert(pt.bound == 0u && pt.bound_mode == 0u);
+        assert(clog.last_src == &color1 && clog.last_dst == &readback);
+        assert(clog.opened_name == "capture_7.bmp" && clog.opened_mode == "wb");
+        assert(cap_idx == 8u);
+        assert((clog.events == std::vector<std::string>{
+                    "get_rt_data", "lock", "fopen_s", "fflush", "fclose", "unlock", "cleanup"}));
+        // 14 + 40 + 2 rows * 8 bytes = 70 bytes total.
+        assert(clog.written.size() == 70u);
+        // Check BMP signature "BM" and file size 70 (0x46) and offset 54 (0x36).
+        assert(clog.written[0] == 'B' && clog.written[1] == 'M');
+        assert(clog.written[2] == 70u && clog.written[10] == 0x36u);
+        // Check BITMAPINFOHEADER size=40, w=2, h=2, planes=1, bpp=32, 96 DPI (0x0ec4).
+        assert(clog.written[14] == 40u && clog.written[18] == 2u && clog.written[22] == 2u);
+        assert(clog.written[26] == 1u && clog.written[28] == 32u);
+        assert(clog.written[38] == 0xc4u && clog.written[39] == 0x0eu);
+        // Bottom row written first with alpha forced to 0xff: 0xff8899aa, 0xffbbccdd.
+        assert(clog.written[54] == 0xaau && clog.written[57] == 0xffu);
+        assert(clog.written[58] == 0xddu && clog.written[61] == 0xffu);
+        // Top row written second with alpha forced to 0xff: 0xff223344, 0xff556677.
+        assert(clog.written[62] == 0x44u && clog.written[65] == 0xffu);
+        assert(clog.written[66] == 0x77u && clog.written[69] == 0xffu);
+
+        // fopen_s failure: unlocks and cleans up without incrementing capture index.
+        clog.events.clear();
+        clog.open_err = 13;
+        pt.bound = 1u;
+        pt.mode = 0u; // selects color0 even though color_index == 1
+        write_screenshot_capture(pt, cap_idx, chooks);
+        assert(clog.last_src == &color0 && cap_idx == 8u);
+        assert((clog.events == std::vector<std::string>{
+                    "get_rt_data", "lock", "fopen_s", "unlock", "cleanup"}));
+
+        // GetRenderTargetData failure: skips lock/fopen/unlock, still cleans up.
+        clog.events.clear();
+        clog.get_rt_hr = -1;
+        pt.bound = 1u;
+        write_screenshot_capture(pt, cap_idx, chooks);
+        assert((clog.events == std::vector<std::string>{"get_rt_data", "cleanup"}));
+    }
+
+    // 90. initialize_render_target_dimensions (Decomp/native/render_target_dimensions_initialize.S, VA 0x53d2d0).
+    {
+        RenderTargetDimensions dims{};
+        initialize_render_target_dimensions(dims, 1920, 1080);
+        assert(dims.base_width == 1920 && dims.base_height == 1080);
+
+        const std::int32_t expected_w[23] = {
+            1920, 1920, 960, 1920, 1920, 1920, 1920, 1920, 1920,
+            480, 960, 960, 1920, 960, 480, 240, 1920, 960, 480,
+            320, 320, 960, 960,
+        };
+        const std::int32_t expected_h[23] = {
+            1080, 1080, 540, 1080, 1080, 1080, 1080, 1080, 1080,
+            270, 540, 540, 1080, 540, 270, 135, 1080, 540, 270,
+            180, 180, 540, 540,
+        };
+        for (std::size_t i = 0; i < RenderTargetDimensions::kSlotCount; ++i) {
+            assert(dims.widths[i] == expected_w[i]);
+            assert(dims.heights[i] == expected_h[i]);
+        }
+
+        // Negative odd inputs distinguish arithmetic shift (sar -> -4) from signed division (/ 2 -> -3).
+        initialize_render_target_dimensions(dims, -7, -9);
+        assert(dims.widths[2] == -4 && dims.heights[2] == -5);   // sar 1
+        assert(dims.widths[9] == -2 && dims.heights[9] == -3);   // sar 2
+        assert(dims.widths[15] == -1 && dims.heights[15] == -2); // sar 3
+        assert(dims.widths[19] == 320 && dims.heights[19] == 180);
+        assert(dims.widths[21] == -3 && dims.heights[21] == -4); // signed / 2 toward zero
+        assert(dims.widths[22] == -3 && dims.heights[22] == -4);
+    }
+
+    // 91. format_graphics_error_message (Decomp/native/graphics_error_message.S, VA 0x44f160).
+    {
+        struct FmtLog {
+            char msg[32] = "Device lost";
+            char* freed = nullptr;
+            std::uint32_t last_flags = 0;
+            std::uint32_t last_id = 0;
+            bool provide_buf = true;
+        } flog;
+
+        GraphicsErrorMessageHooks fhooks{};
+        fhooks.user_data = &flog;
+        fhooks.format_message = [](std::uint32_t flags, const void* src, std::uint32_t id,
+                                   std::uint32_t lang, char** out_buf, std::uint32_t min_sz,
+                                   void* args, void* ud) -> std::uint32_t {
+            assert(src == nullptr && lang == 0u && min_sz == 0u && args == nullptr);
+            auto* l = static_cast<FmtLog*>(ud);
+            l->last_flags = flags;
+            l->last_id = id;
+            *out_buf = l->provide_buf ? l->msg : nullptr;
+            return l->provide_buf ? 11u : 0u;
+        };
+        fhooks.local_free = [](char* buf, void* ud) {
+            static_cast<FmtLog*>(ud)->freed = buf;
+        };
+
+        // System FormatMessageA hit copies text and frees buffer with LocalFree.
+        const std::string hit = format_graphics_error_message(0x8876086cu, fhooks);
+        assert(hit == "Device lost");
+        assert(flog.last_flags == kFormatMessageSystemFlags && flog.last_id == 0x8876086cu);
+        assert(flog.freed == flog.msg);
+
+        // Fallback format when FormatMessageA yields null buffer.
+        flog.provide_buf = false;
+        flog.freed = nullptr;
+        const std::string miss = format_graphics_error_message(0x8876086cu, fhooks);
+        assert(miss == "Unknown error 0x8876086c (-2005530516)");
+        assert(flog.freed == nullptr);
+    }
+
+    // 92. construct_cp1252_wide_string (Decomp/native/cp1252_wide_construct.S, VA 0x44f3e0).
+    {
+        // Default Windows-1252 conversion: ASCII + 0x80 (€) + 0x99 (™) + 0xe9 (é).
+        const char sample[] = {'A', '\x80', '\x99', '\xe9', '\0'};
+        const std::u16string wide = construct_cp1252_wide_string(sample);
+        assert(wide.size() == 4u);
+        assert(wide[0] == u'A' && wide[1] == 0x20acu && wide[2] == 0x2122u && wide[3] == 0x00e9u);
+
+        // Two-pass hook sequence and custom allocator/deleter verification.
+        struct CpLog {
+            int calls = 0;
+            std::uint32_t alloc_bytes = 0;
+            bool deleted = false;
+            char16_t storage[8]{};
+        } cplog;
+
+        Cp1252WideHooks chooks{};
+        chooks.user_data = &cplog;
+        chooks.multi_byte_to_wide_char = [](std::uint32_t cp, std::uint32_t flags,
+                                            const char* src, std::int32_t cb,
+                                            char16_t* dst, std::int32_t cch,
+                                            void* ud) -> std::int32_t {
+            assert(cp == kCodePageWindows1252 && flags == 0u && cb == -1);
+            auto* l = static_cast<CpLog*>(ud);
+            ++l->calls;
+            if (dst == nullptr && cch == 0) {
+                return static_cast<std::int32_t>(std::strlen(src) + 1u);
+            }
+            assert(cch == 4);
+            dst[0] = u'O';
+            dst[1] = u'K';
+            dst[2] = u'\0'; // early NUL stops scan before trailing code unit
+            dst[3] = u'X';
+            return 4;
+        };
+        chooks.allocate_array = [](std::uint32_t bytes, void* ud) -> char16_t* {
+            auto* l = static_cast<CpLog*>(ud);
+            l->alloc_bytes = bytes;
+            return l->storage;
+        };
+        chooks.delete_array = [](char16_t* ptr, void* ud) {
+            auto* l = static_cast<CpLog*>(ud);
+            assert(ptr == l->storage);
+            l->deleted = true;
+        };
+
+        const std::u16string hooked = construct_cp1252_wide_string("abc", chooks);
+        assert(cplog.calls == 2 && cplog.alloc_bytes == 8u && cplog.deleted);
+        assert(hooked == u"OK");
+    }
+
+    // 93. show_graphics_startup_wide_message (Decomp/native/graphics_startup_wide_message.S, VA 0x44f4f0).
+    {
+        struct MsgBoxLog {
+            std::uint32_t hwnd = 99u;
+            std::uint32_t type = 0u;
+            std::uint32_t title_id = 0u;
+            std::u16string text;
+            std::u16string caption;
+            int calls = 0;
+            StartupMessageService svc{};
+        } mblog;
+
+        StartupMessageServiceVtable svc_vt{};
+        svc_vt.get_wide_string = [](StartupMessageService* self, std::uint32_t id) -> const char16_t* {
+            static_cast<MsgBoxLog*>(self->user_data)->title_id = id;
+            return u"Riff Racer";
+        };
+        mblog.svc.vtable = &svc_vt;
+        mblog.svc.user_data = &mblog;
+
+        GraphicsStartupMessageHooks mhooks{};
+        mhooks.user_data = &mblog;
+        mhooks.get_service = [](void* ud) -> StartupMessageService* {
+            return &static_cast<MsgBoxLog*>(ud)->svc;
+        };
+        mhooks.message_box_w = [](std::uint32_t hwnd, const char16_t* text,
+                                  const char16_t* caption, std::uint32_t type,
+                                  void* ud) -> std::int32_t {
+            auto* l = static_cast<MsgBoxLog*>(ud);
+            ++l->calls;
+            l->hwnd = hwnd;
+            l->type = type;
+            l->text = text;
+            l->caption = caption;
+            return 1;
+        };
+
+        show_graphics_startup_wide_message("Direct3D init failed \x80", mhooks);
+        assert(mblog.calls == 1);
+        assert(mblog.hwnd == 0u && mblog.type == kMessageBoxIconError);
+        assert(mblog.title_id == kStartupMessageTitleId);
+        assert(mblog.caption == u"Riff Racer");
+        assert(mblog.text == std::u16string(u"Direct3D init failed ") + char16_t(0x20acu));
+
+        // Null service still invokes MessageBoxW with empty caption.
+        mhooks.get_service = nullptr;
+        show_graphics_startup_wide_message("Fatal", mhooks);
+        assert(mblog.calls == 2 && mblog.text == u"Fatal" && mblog.caption.empty());
+    }
+
+    std::cout << "PASS: subsystems/render all 93 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, sampler-bias, viewport, display-mode, frame-interval, screenshot, and error-messaging suites\n";
     return 0;
 }

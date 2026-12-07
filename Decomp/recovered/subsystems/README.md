@@ -44,10 +44,24 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `remove_registered.S`), graphics settings load/save & command-line options
    (`load_graphics_settings`, `save_graphics_settings`,
    `apply_graphics_command_line_options`; `load_graphics.S`, `save_graphics.S`,
-   `graphics_options.S`), graphics error-code formatting and colour/aux-B render
-   target creation (`format_graphics_error_code`, `create_colour_targets`,
-   `create_aux_target_b`; `error_code_narrow_construct.S`, `colour_targets.S`,
-   `aux_target_b.S`), scratch buffer allocate/release (`source-63`,
+   `graphics_options.S`), graphics error/startup messaging
+   (`format_graphics_error_code`, `format_graphics_error_message`,
+   `construct_cp1252_wide_string`, `show_graphics_startup_wide_message`;
+   `error_code_narrow_construct.S`, `graphics_error_message.S`,
+   `cp1252_wide_construct.S`, `graphics_startup_wide_message.S`),
+   colour/effect/aux-A/aux-B render target creation and 23-slot render-target
+   dimension initialization (`create_colour_targets`, `create_effect_target`,
+   `create_aux_target_a`, `create_aux_target_b`,
+   `initialize_render_target_dimensions`; `colour_targets.S`,
+   `effect_target.S`, `aux_target_a.S`, `aux_target_b.S`,
+   `render_target_dimensions_initialize.S`), viewport/aspect fitting, display
+   mode enumeration, frame-interval measurement, and BMP screenshot capture
+   (`floor_float`, `fit_dimensions`, `set_viewport_size`,
+   `enumerate_display_modes`, `measure_graphics_frame_interval`,
+   `write_screenshot_capture`; `source-1887`, `floor_float.S`,
+   `fit_dimensions.S`, `viewport_size.S`, `display_modes.S`,
+   `graphics_frame_interval.S`, `screenshot_capture_write.S`; completes
+   `floor-*`), scratch buffer allocate/release (`source-63`,
    `source-298`), graphics entry release/release-all (`source-293`,
    `source-294`), graphics entry range destroy (`destroy_graphics_range_{430,434,438}`,
    `graphics_range_destroy_{430,434,438}.S`), graphics table disposal

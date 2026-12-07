@@ -12,7 +12,11 @@
 //   graphics_table_dispose_438,shutdown_buffer_records_destroy,window_handles_cleanup,
 //   graphics_shutdown,window_mode,window_dispatch,remove_registered,load_graphics,
 //   save_graphics,graphics_options,device_restore,colour_targets,aux_target_b,
-//   device_sampler_bias_update,error_code_narrow_construct}.S,
+//   device_sampler_bias_update,error_code_narrow_construct,floor_float,
+//   fit_dimensions,viewport_size,display_modes,effect_target,aux_target_a,
+//   graphics_frame_interval,screenshot_capture_write,
+//   render_target_dimensions_initialize,graphics_error_message,
+//   cp1252_wide_construct,graphics_startup_wide_message}.S,
 // and consolidated oracle-verified batches:
 //   Shader: source-56, source-60, source-200, source-203, source-249, source-251,
 //           source-252, source-253, source-383, source-570
@@ -20,8 +24,8 @@
 //           source-458, source-586, source-588, source-589
 //   Window / Buffer / GraphicsEntry: source-46, source-63, source-166,
 //           source-245, source-293, source-294, source-298
-//   Graphics Vector / Record48 / ModelViewer: source-452, source-2043,
-//           source-2160, source-2161, source-2163
+//   Graphics Vector / Record48 / ModelViewer / Math: source-452, source-1887,
+//           source-2043, source-2160, source-2161, source-2163
 //   Graphics Record24/28/44/48/68 Containers: source-374, source-375,
 //           source-376, source-392, source-420, source-424, source-445,
 //           source-567, source-568, source-917, source-1311, source-1888
@@ -29,6 +33,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace rr::recovered::render {
 
@@ -183,6 +188,11 @@ struct ConstantTable {
     void* user_data = nullptr;
 };
 
+struct SurfaceLockedRect {
+    std::int32_t pitch = 0;
+    void* bits = nullptr;
+};
+
 struct ComResource;
 
 struct ComResourceVtable {
@@ -190,6 +200,11 @@ struct ComResourceVtable {
     std::int32_t (*get_surface_level)(ComResource* self,
                                       std::uint32_t level,
                                       ComResource** out_surface) = nullptr;
+    std::int32_t (*lock_rect)(ComResource* self,
+                              SurfaceLockedRect* out_locked_rect,
+                              const void* rect,
+                              std::uint32_t flags) = nullptr;
+    std::int32_t (*unlock_rect)(ComResource* self) = nullptr;
 };
 
 struct ComResource {
@@ -263,6 +278,14 @@ struct GraphicsDeviceVtable {
     std::int32_t (*create_query)(GraphicsDevice* self,
                                  std::uint32_t query_type,
                                  ComResource** out_query) = nullptr;
+    std::int32_t (*present)(GraphicsDevice* self,
+                            const void* source_rect,
+                            const void* dest_rect,
+                            void* dest_window_override,
+                            const void* dirty_region) = nullptr;
+    std::int32_t (*get_render_target_data)(GraphicsDevice* self,
+                                           ComResource* render_target,
+                                           ComResource* dest_surface) = nullptr;
 };
 
 struct GraphicsDevice {
@@ -1859,6 +1882,13 @@ struct GraphicsRenderTargetsState {
     ComResource* aux_b_texture_444 = nullptr;  // +0x444
     ComResource* aux_b_surface_448 = nullptr;  // +0x448
     std::uint8_t aux_b_enabled_a5f = 0;        // +0xa5f
+    std::uint32_t effect_format_1fc = 0;       // +0x1fc
+    ComResource* effect_texture_434 = nullptr; // +0x434
+    ComResource* effect_surface_438 = nullptr; // +0x438
+    ComResource* aux_a_texture_43c = nullptr;  // +0x43c
+    ComResource* aux_a_surface_440 = nullptr;  // +0x440
+    std::uint8_t effect_enabled_4bc = 0;       // +0x4bc
+    std::uint8_t aux_a_enabled_a5e = 0;        // +0xa5e
 };
 
 struct GraphicsRestorable;
@@ -1996,5 +2026,258 @@ void update_device_sampler_bias(DeviceSamplerBiasState& state,
                                 std::uint32_t unused_arg,
                                 std::uint32_t value_bits,
                                 const DeviceSamplerBiasHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Consolidated Viewport, Display Modes, Effect/Aux-A Targets, Frame Interval,
+// Screenshot Capture, Target Dimensions, and Error/Startup Messaging (12)
+// ---------------------------------------------------------------------------
+
+inline constexpr float kViewportFitAspectRatio = 1.7777777910232544f; // 0xa065d0 (16/9)
+inline constexpr float kViewportFitRoundingHalf = 0.5f;               // 0xa06508
+inline constexpr std::uint32_t kFormatX8R8G8B8 = 0x16u;
+inline constexpr std::uint32_t kDisplayModeMaxCount = 0x0aaaaaaau;
+inline constexpr std::uint32_t kMultiSampleMinSamples = 2u;
+inline constexpr std::uint32_t kMultiSampleCount = 15u;
+inline constexpr float kFrameIntervalMsPerSecond = 1000.0f;           // 0xa0680c
+inline constexpr float kFrameIntervalSampleCount = 10.0f;             // 0xa0675c
+inline constexpr std::size_t kFrameIntervalWarmupPresents = 3u;
+inline constexpr std::size_t kFrameIntervalMeasuredPresents = 10u;
+inline constexpr std::uint32_t kLockFlagReadOnly = 0x10u;
+inline constexpr std::uint16_t kBmpSignature = 0x4d42u;
+inline constexpr std::uint32_t kBmpFileHeaderSize = 14u;
+inline constexpr std::uint32_t kBmpInfoHeaderSize = 40u;
+inline constexpr std::uint32_t kBmpPixelDataOffset = 0x36u;
+inline constexpr std::uint32_t kBmpPixelsPerMeter96Dpi = 0xec4u;
+inline constexpr std::uint32_t kBmpOpaqueAlphaMask = 0xff000000u;
+inline constexpr std::uint32_t kFormatMessageSystemFlags = 0x1300u;
+inline constexpr std::uint32_t kCodePageWindows1252 = 1252u;          // 0x4e4
+inline constexpr std::uint32_t kMessageBoxIconError = 0x10u;
+inline constexpr std::uint32_t kStartupMessageTitleId = 1u;
+
+struct ViewportSizeState {
+    std::int32_t scaled_height_294 = 0;     // +0x294 (fitted_height / 10 - 2)
+    std::uint32_t requested_width_48c = 0;  // +0x48c
+    std::uint32_t requested_height_490 = 0; // +0x490
+    std::uint32_t viewport_width_494 = 0;   // +0x494
+    std::uint32_t viewport_height_498 = 0;  // +0x498
+    std::uint32_t viewport_x_49c = 0;       // +0x49c
+    std::uint32_t viewport_y_4a0 = 0;       // +0x4a0
+    std::uint8_t fit_aspect_4b8 = 0;        // +0x4b8
+};
+
+struct ViewportSizeHooks {
+    void (*fit_dimensions_hook)(std::uint32_t& width,
+                                std::uint32_t& height,
+                                void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct D3dDisplayMode {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t refresh_rate = 0;
+    std::uint32_t format = 0;
+};
+static_assert(sizeof(D3dDisplayMode) == 16, "D3dDisplayMode size mismatch");
+
+struct Direct3D9;
+
+struct Direct3D9Vtable {
+    std::uint32_t (*get_adapter_mode_count)(Direct3D9* self,
+                                            std::uint32_t adapter,
+                                            std::uint32_t format) = nullptr;
+    std::int32_t (*enum_adapter_modes)(Direct3D9* self,
+                                       std::uint32_t adapter,
+                                       std::uint32_t format,
+                                       std::uint32_t mode_index,
+                                       D3dDisplayMode* out_mode) = nullptr;
+    std::int32_t (*get_adapter_display_mode)(Direct3D9* self,
+                                             std::uint32_t adapter,
+                                             D3dDisplayMode* out_mode) = nullptr;
+    std::int32_t (*check_device_multisample_type)(Direct3D9* self,
+                                                  std::uint32_t adapter,
+                                                  std::uint32_t device_type,
+                                                  std::uint32_t surface_format,
+                                                  std::int32_t windowed,
+                                                  std::uint32_t multisample_type,
+                                                  std::uint32_t* out_quality) = nullptr;
+};
+
+struct Direct3D9 {
+    const Direct3D9Vtable* vtable = nullptr;
+    void* user_data = nullptr;
+};
+
+struct DisplayModesState {
+    std::string error_54;                   // +0x54
+    Direct3D9* d3d9_70 = nullptr;           // +0x70
+    std::vector<DisplayMode> modes_27c;     // +0x27c..+0x284
+    std::uint32_t multisample_mask_288 = 0; // +0x288
+};
+
+struct DisplayModesHooks {
+    void (*length_error)(const char* message, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsFrameIntervalState {
+    std::uint32_t adapter_6c = 0;           // +0x6c
+    Direct3D9* d3d9_70 = nullptr;           // +0x70
+    GraphicsDevice* device_78 = nullptr;    // +0x78
+    float frame_interval_4b4 = 0.0f;        // +0x4b4
+    double qpc_ticks_per_unit_c00b50 = 1.0; // global 0xc00b50
+};
+
+struct GraphicsFrameIntervalHooks {
+    std::int32_t (*query_performance_counter)(std::int64_t* out_counter,
+                                              void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct ScreenshotCaptureHooks {
+    std::int32_t (*fopen_s)(void** out_file,
+                            const char* filename,
+                            const char* mode,
+                            void* user_data) = nullptr;
+    std::size_t (*fwrite)(const void* ptr,
+                          std::size_t size,
+                          std::size_t count,
+                          void* file,
+                          void* user_data) = nullptr;
+    std::int32_t (*fflush)(void* file, void* user_data) = nullptr;
+    std::int32_t (*fclose)(void* file, void* user_data) = nullptr;
+    void (*cleanup_pending)(DevicePendingTargets& targets,
+                            void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct RenderTargetDimensions {
+    static constexpr std::size_t kSlotCount = 23;
+    static constexpr std::int32_t kFixedThumbnailWidth = 320;  // 0x140
+    static constexpr std::int32_t kFixedThumbnailHeight = 180; // 0xb4
+
+    std::int32_t base_width = 0;        // +0x08
+    std::int32_t base_height = 0;       // +0x0c
+    std::int32_t widths[kSlotCount]{};  // +0x1c..+0x77
+    std::int32_t heights[kSlotCount]{}; // +0x78..+0xd3
+};
+
+struct GraphicsErrorMessageHooks {
+    std::uint32_t (*format_message)(std::uint32_t flags,
+                                    const void* source,
+                                    std::uint32_t message_id,
+                                    std::uint32_t language_id,
+                                    char** out_buffer,
+                                    std::uint32_t min_size,
+                                    void* arguments,
+                                    void* user_data) = nullptr;
+    void (*local_free)(char* buffer, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct Cp1252WideHooks {
+    std::int32_t (*multi_byte_to_wide_char)(std::uint32_t code_page,
+                                            std::uint32_t flags,
+                                            const char* multi_byte_str,
+                                            std::int32_t cb_multi_byte,
+                                            char16_t* wide_char_str,
+                                            std::int32_t cch_wide_char,
+                                            void* user_data) = nullptr;
+    char16_t* (*allocate_array)(std::uint32_t bytes, void* user_data) = nullptr;
+    void (*delete_array)(char16_t* ptr, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct StartupMessageService;
+
+struct StartupMessageServiceVtable {
+    const char16_t* (*get_wide_string)(StartupMessageService* self,
+                                       std::uint32_t string_id) = nullptr; // +0x0c
+};
+
+struct StartupMessageService {
+    const StartupMessageServiceVtable* vtable = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsStartupMessageHooks {
+    Cp1252WideHooks cp1252_hooks{};
+    StartupMessageService* (*get_service)(void* user_data) = nullptr;
+    std::int32_t (*message_box_w)(std::uint32_t hwnd,
+                                  const char16_t* text,
+                                  const char16_t* caption,
+                                  std::uint32_t type,
+                                  void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// source-1887: floor-float (Decomp/native/floor_float.S, VA 0x426d20):
+// widens float to binary64, applies floor(), and rounds back to binary32.
+float floor_float(float value);
+
+// Decomp/native/fit_dimensions.S (VA 0x4a1c30): fits (width, height) to 16:9 aspect ratio
+// (0xa065d0) using floor_float(x + 0.5f) rounding.
+void fit_dimensions(std::uint32_t& width, std::uint32_t& height);
+
+// Decomp/native/viewport_size.S (VA 0x4a22e0): updates requested/fitted viewport dimensions,
+// letterbox/pillarbox offsets (+0x49c/+0x4a0 and WindowState +0x14/+0x18), and scaled height (+0x294).
+void set_viewport_size(ViewportSizeState& state,
+                       std::uint32_t width,
+                       std::uint32_t height,
+                       WindowState* window_bfcc28 = nullptr,
+                       const ViewportSizeHooks& hooks = {});
+
+// Decomp/native/display_modes.S (VA 0x4a29d0): probes 2..16x multisample mask (+0x288)
+// and enumerates D3DFMT_X8R8G8B8 display modes into +0x27c, setting error +0x54 if none found.
+bool enumerate_display_modes(DisplayModesState& state,
+                             std::uint32_t adapter,
+                             std::uint32_t device_type,
+                             std::uint32_t windowed_format,
+                             std::uint32_t fullscreen_format,
+                             std::uint32_t depth_format,
+                             const DisplayModesHooks& hooks = {});
+
+// Decomp/native/effect_target.S (VA 0x4a5530): optionally creates effect render-target
+// texture (+0x434) and surface (+0x438) using effect_format_1fc when effect_enabled_4bc is set.
+bool create_effect_target(GraphicsRenderTargetsState& state,
+                          const GraphicsErrorFormatHooks& hooks = {});
+
+// Decomp/native/aux_target_a.S (VA 0x4a56c0): optionally creates A8R8G8B8 auxiliary
+// render-target A texture (+0x43c) and surface (+0x440) when aux_a_enabled_a5e is set.
+bool create_aux_target_a(GraphicsRenderTargetsState& state,
+                         const GraphicsErrorFormatHooks& hooks = {});
+
+// Decomp/native/graphics_frame_interval.S (VA 0x4a5b00): computes frame interval in ms (+0x4b4)
+// from adapter refresh rate (1000.0f / refresh_rate) or 3 warmup + 10 timed Present() calls.
+void measure_graphics_frame_interval(GraphicsFrameIntervalState& state,
+                                     const GraphicsFrameIntervalHooks& hooks = {});
+
+// Decomp/native/screenshot_capture_write.S (VA 0x4a4fb0): reads back bound color surface,
+// forces opaque alpha (0xff000000), writes bottom-up 32-bit BMP "capture_%d.bmp", flushes/closes,
+// increments capture_index_c0d440, unlocks readback surface, and cleans up pending targets.
+void write_screenshot_capture(DevicePendingTargets& targets,
+                              std::uint32_t& capture_index_c0d440,
+                              const ScreenshotCaptureHooks& hooks = {});
+
+// Decomp/native/render_target_dimensions_initialize.S (VA 0x53d2d0): stores base dimensions
+// (+0x08/+0x0c) and populates all 23 derived render-target (width, height) pairs (+0x1c/+0x78).
+void initialize_render_target_dimensions(RenderTargetDimensions& dims,
+                                         std::int32_t base_width,
+                                         std::int32_t base_height);
+
+// Decomp/native/graphics_error_message.S (VA 0x44f160): formats a Win32/Direct3D error code
+// via FormatMessageA (0x1300) + LocalFree, falling back to "Unknown error 0x%08x (%d)".
+std::string format_graphics_error_message(std::uint32_t error_code,
+                                          const GraphicsErrorMessageHooks& hooks = {});
+
+// Decomp/native/cp1252_wide_construct.S (VA 0x44f3e0): converts NUL-terminated Windows-1252
+// text into a UTF-16 string via two-pass MultiByteToWideChar(1252, 0, ..., -1, ...).
+std::u16string construct_cp1252_wide_string(const char* narrow_text,
+                                            const Cp1252WideHooks& hooks = {});
+
+// Decomp/native/graphics_startup_wide_message.S (VA 0x44f4f0): converts narrow startup error
+// message to UTF-16, fetches localized title ID 1 from the service, and displays MessageBoxW(MB_ICONERROR).
+void show_graphics_startup_wide_message(const std::string& narrow_message,
+                                        const GraphicsStartupMessageHooks& hooks = {});
 
 } // namespace rr::recovered::render

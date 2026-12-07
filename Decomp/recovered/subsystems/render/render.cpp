@@ -1,7 +1,10 @@
 #include "render.hpp"
 
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <new>
 
 namespace rr::recovered::render {
@@ -3060,14 +3063,24 @@ bool restore_graphics_device(GraphicsDeviceRestoreState& state,
             }
         }
 
-        if (hooks.create_effect_target != nullptr &&
-            !hooks.create_effect_target(state, hooks.user_data)) {
-            break;
+        if (hooks.create_effect_target != nullptr) {
+            if (!hooks.create_effect_target(state, hooks.user_data)) {
+                break;
+            }
+        } else if (state.render_targets != nullptr) {
+            if (!create_effect_target(*state.render_targets, hooks.error_hooks)) {
+                break;
+            }
         }
 
-        if (hooks.create_aux_target_a != nullptr &&
-            !hooks.create_aux_target_a(state, hooks.user_data)) {
-            break;
+        if (hooks.create_aux_target_a != nullptr) {
+            if (!hooks.create_aux_target_a(state, hooks.user_data)) {
+                break;
+            }
+        } else if (state.render_targets != nullptr) {
+            if (!create_aux_target_a(*state.render_targets, hooks.error_hooks)) {
+                break;
+            }
         }
 
         if (hooks.create_aux_target_b_hook != nullptr) {
@@ -3146,6 +3159,613 @@ void update_device_sampler_bias(DeviceSamplerBiasState& state,
                                 kSamplerStateMipMapLodBias,
                                 value_bits,
                                 hooks.user_data);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Consolidated Viewport, Display Modes, Effect/Aux-A Targets, Frame Interval,
+// Screenshot Capture, Target Dimensions, and Error/Startup Messaging (12)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+inline void write_le16(std::uint8_t* p, std::uint16_t v) {
+    p[0] = static_cast<std::uint8_t>(v & 0xffu);
+    p[1] = static_cast<std::uint8_t>((v >> 8u) & 0xffu);
+}
+
+inline std::int32_t trunc_float_to_i32(float value) {
+    // Matches x86 cvttss2si / __ftol2_sse: integer indefinite (0x80000000) on NaN or overflow.
+    if (!std::isfinite(value) || value < -2147483648.0f || value >= 2147483648.0f) {
+        return std::numeric_limits<std::int32_t>::min();
+    }
+    return static_cast<std::int32_t>(value);
+}
+
+inline std::uint32_t trunc_double_to_u32(double value) {
+    // Matches MSVC __dtoui3 (0x8f9131) for finite non-negative in-range doubles;
+    // returns 0x80000000u on non-finite or out-of-range inputs without C++ UB.
+    if (!std::isfinite(value) || value < 0.0 || value >= 4294967296.0) {
+        return 0x80000000u;
+    }
+    return static_cast<std::uint32_t>(value);
+}
+
+inline std::int32_t arith_shift_right(std::int32_t value, std::uint8_t shift) {
+    if (shift == 0u) {
+        return value;
+    }
+    const std::uint32_t bits = static_cast<std::uint32_t>(value);
+    if (value >= 0) {
+        return static_cast<std::int32_t>(bits >> shift);
+    }
+    const std::uint32_t sign_fill = ~0u << (32u - shift);
+    return static_cast<std::int32_t>((bits >> shift) | sign_fill);
+}
+
+inline char16_t cp1252_byte_to_utf16(std::uint8_t byte) {
+    if (byte < 0x80u || byte >= 0xa0u) {
+        return static_cast<char16_t>(byte);
+    }
+    static constexpr char16_t kCp1252Upper80To9f[32] = {
+        0x20acu, 0x0081u, 0x201au, 0x0192u, 0x201eu, 0x2026u, 0x2020u, 0x2021u,
+        0x02c6u, 0x2030u, 0x0160u, 0x2039u, 0x0152u, 0x008du, 0x017du, 0x008fu,
+        0x0090u, 0x2018u, 0x2019u, 0x201cu, 0x201du, 0x2022u, 0x2013u, 0x2014u,
+        0x02dcu, 0x2122u, 0x0161u, 0x203au, 0x0153u, 0x009du, 0x017eu, 0x0178u,
+    };
+    return kCp1252Upper80To9f[byte - 0x80u];
+}
+
+inline std::int32_t default_cp1252_to_wide(const char* narrow_text,
+                                           char16_t* wide_buf,
+                                           std::int32_t cch_wide) {
+    const std::size_t len_with_nul = std::strlen(narrow_text) + 1u;
+    if (wide_buf == nullptr || cch_wide == 0) {
+        return static_cast<std::int32_t>(len_with_nul);
+    }
+    if (cch_wide < static_cast<std::int32_t>(len_with_nul)) {
+        return 0;
+    }
+    for (std::size_t i = 0; i < len_with_nul; ++i) {
+        wide_buf[i] = cp1252_byte_to_utf16(static_cast<std::uint8_t>(narrow_text[i]));
+    }
+    return static_cast<std::int32_t>(len_with_nul);
+}
+
+} // namespace
+
+float floor_float(float value) {
+    const double widened = static_cast<double>(value);
+    const double rounded = std::floor(widened);
+    return static_cast<float>(rounded);
+}
+
+void fit_dimensions(std::uint32_t& width, std::uint32_t& height) {
+    const float width_f = static_cast<float>(static_cast<double>(width));
+    const float candidate_h_f =
+        floor_float(width_f / kViewportFitAspectRatio + kViewportFitRoundingHalf);
+    const std::int32_t candidate_h = trunc_float_to_i32(candidate_h_f);
+    if (static_cast<std::uint32_t>(candidate_h) <= height) {
+        height = static_cast<std::uint32_t>(candidate_h);
+        return;
+    }
+
+    const float height_f = static_cast<float>(static_cast<double>(height));
+    const float candidate_w_f =
+        floor_float(height_f * kViewportFitAspectRatio + kViewportFitRoundingHalf);
+    width = static_cast<std::uint32_t>(trunc_float_to_i32(candidate_w_f));
+}
+
+void set_viewport_size(ViewportSizeState& state,
+                       std::uint32_t width,
+                       std::uint32_t height,
+                       WindowState* window_bfcc28,
+                       const ViewportSizeHooks& hooks) {
+    state.requested_width_48c = width;
+    state.requested_height_490 = height;
+
+    if (state.fit_aspect_4b8 == 0u) {
+        state.viewport_x_49c = 0u;
+        state.viewport_y_4a0 = 0u;
+        state.viewport_width_494 = width;
+        state.viewport_height_498 = height;
+        state.scaled_height_294 = static_cast<std::int32_t>(height) / 10 - 2;
+        return;
+    }
+
+    std::uint32_t fitted_w = width;
+    std::uint32_t fitted_h = height;
+    if (hooks.fit_dimensions_hook != nullptr) {
+        hooks.fit_dimensions_hook(fitted_w, fitted_h, hooks.user_data);
+    } else {
+        fit_dimensions(fitted_w, fitted_h);
+    }
+
+    state.viewport_width_494 = fitted_w;
+    state.viewport_height_498 = fitted_h;
+    state.scaled_height_294 = static_cast<std::int32_t>(fitted_h) / 10 - 2;
+
+    const std::uint32_t offset_x = static_cast<std::uint32_t>(width - fitted_w) >> 1u;
+    const std::uint32_t offset_y = static_cast<std::uint32_t>(height - fitted_h) >> 1u;
+    state.viewport_x_49c = offset_x;
+    state.viewport_y_4a0 = offset_y;
+
+    if (window_bfcc28 != nullptr) {
+        // WindowState +0x14 (unknown_0c[2]) and +0x18 (unknown_0c[3]).
+        window_bfcc28->unknown_0c[2] = offset_x;
+        window_bfcc28->unknown_0c[3] = offset_y;
+    }
+}
+
+bool enumerate_display_modes(DisplayModesState& state,
+                             std::uint32_t adapter,
+                             std::uint32_t device_type,
+                             std::uint32_t windowed_format,
+                             std::uint32_t fullscreen_format,
+                             std::uint32_t depth_format,
+                             const DisplayModesHooks& hooks) {
+    state.multisample_mask_288 = 0u;
+    if (state.d3d9_70 == nullptr || state.d3d9_70->vtable == nullptr) {
+        return false;
+    }
+
+    const Direct3D9Vtable& vt = *state.d3d9_70->vtable;
+    if (vt.check_device_multisample_type != nullptr) {
+        for (std::uint32_t i = 0; i < kMultiSampleCount; ++i) {
+            const std::uint32_t msaa_type = kMultiSampleMinSamples + i;
+            if (vt.check_device_multisample_type(
+                    state.d3d9_70, adapter, device_type, windowed_format, 1, msaa_type, nullptr) < 0) {
+                continue;
+            }
+            if (vt.check_device_multisample_type(
+                    state.d3d9_70, adapter, device_type, depth_format, 1, msaa_type, nullptr) < 0) {
+                continue;
+            }
+            if (vt.check_device_multisample_type(
+                    state.d3d9_70, adapter, device_type, fullscreen_format, 0, msaa_type, nullptr) < 0) {
+                continue;
+            }
+            if (vt.check_device_multisample_type(
+                    state.d3d9_70, adapter, device_type, depth_format, 0, msaa_type, nullptr) < 0) {
+                continue;
+            }
+            state.multisample_mask_288 |= (1u << msaa_type);
+        }
+    }
+
+    const std::uint32_t mode_count =
+        (vt.get_adapter_mode_count != nullptr)
+            ? vt.get_adapter_mode_count(state.d3d9_70, adapter, kFormatX8R8G8B8)
+            : 0u;
+
+    if (state.modes_27c.capacity() < mode_count) {
+        if (mode_count > kDisplayModeMaxCount) {
+            if (hooks.length_error != nullptr) {
+                hooks.length_error("vector<T> too long", hooks.user_data);
+            }
+            return false;
+        }
+        state.modes_27c.reserve(mode_count);
+    }
+
+    if (vt.enum_adapter_modes != nullptr) {
+        for (std::uint32_t idx = 0; idx < mode_count; ++idx) {
+            D3dDisplayMode mode{};
+            if (vt.enum_adapter_modes(state.d3d9_70, adapter, kFormatX8R8G8B8, idx, &mode) >= 0) {
+                DisplayMode entry{};
+                entry.width = mode.width;
+                entry.height = mode.height;
+                entry.other[0] = 0u;
+                entry.other[1] = 0u;
+                entry.other[2] = mode.refresh_rate;
+                entry.other[3] = 0u;
+                state.modes_27c.push_back(entry);
+            }
+        }
+    }
+
+    if (state.modes_27c.empty()) {
+        state.error_54 = "Failed to find any suitable display modes!";
+        return false;
+    }
+    return true;
+}
+
+bool create_effect_target(GraphicsRenderTargetsState& state,
+                          const GraphicsErrorFormatHooks& hooks) {
+    if (state.effect_enabled_4bc == 0u) {
+        return true;
+    }
+
+    if (state.device_78 == nullptr || state.device_78->vtable == nullptr ||
+        state.device_78->vtable->create_texture == nullptr) {
+        return false;
+    }
+
+    const std::int32_t tex_hr = state.device_78->vtable->create_texture(
+        state.device_78,
+        state.target_width_23c,
+        state.target_height_240,
+        1u,
+        1u,
+        state.effect_format_1fc,
+        0u,
+        &state.effect_texture_434,
+        nullptr);
+    if (tex_hr < 0) {
+        state.error_54 =
+            std::string("Failed to create effect target texture. Error: ") +
+            format_graphics_error_code(tex_hr, hooks);
+        return false;
+    }
+
+    ComResource* const texture = state.effect_texture_434;
+    if (texture == nullptr || texture->vtable == nullptr ||
+        texture->vtable->get_surface_level == nullptr) {
+        return false;
+    }
+    const std::int32_t surf_hr = texture->vtable->get_surface_level(
+        texture, 0u, &state.effect_surface_438);
+    if (surf_hr < 0) {
+        state.error_54 =
+            std::string("Failed to get effect target surface from texture. Error: ") +
+            format_graphics_error_code(surf_hr, hooks);
+        return false;
+    }
+
+    return true;
+}
+
+bool create_aux_target_a(GraphicsRenderTargetsState& state,
+                         const GraphicsErrorFormatHooks& hooks) {
+    if (state.aux_a_enabled_a5e == 0u) {
+        return true;
+    }
+
+    if (state.device_78 == nullptr || state.device_78->vtable == nullptr ||
+        state.device_78->vtable->create_texture == nullptr) {
+        return false;
+    }
+
+    const std::int32_t tex_hr = state.device_78->vtable->create_texture(
+        state.device_78,
+        state.target_width_23c,
+        state.target_height_240,
+        1u,
+        1u,
+        kFormatA8R8G8B8,
+        0u,
+        &state.aux_a_texture_43c,
+        nullptr);
+    if (tex_hr < 0) {
+        state.error_54 =
+            std::string("Failed to create effect target texture. Error: ") +
+            format_graphics_error_code(tex_hr, hooks);
+        return false;
+    }
+
+    ComResource* const texture = state.aux_a_texture_43c;
+    if (texture == nullptr || texture->vtable == nullptr ||
+        texture->vtable->get_surface_level == nullptr) {
+        return false;
+    }
+    const std::int32_t surf_hr = texture->vtable->get_surface_level(
+        texture, 0u, &state.aux_a_surface_440);
+    if (surf_hr < 0) {
+        state.error_54 =
+            std::string("Failed to get effect target surface from texture. Error: ") +
+            format_graphics_error_code(surf_hr, hooks);
+        return false;
+    }
+
+    return true;
+}
+
+void measure_graphics_frame_interval(GraphicsFrameIntervalState& state,
+                                     const GraphicsFrameIntervalHooks& hooks) {
+    if (state.d3d9_70 != nullptr && state.d3d9_70->vtable != nullptr &&
+        state.d3d9_70->vtable->get_adapter_display_mode != nullptr) {
+        D3dDisplayMode mode{};
+        const std::int32_t hr = state.d3d9_70->vtable->get_adapter_display_mode(
+            state.d3d9_70, state.adapter_6c, &mode);
+        if (hr >= 0 && mode.refresh_rate != 0u) {
+            const float rate_f = static_cast<float>(static_cast<double>(mode.refresh_rate));
+            state.frame_interval_4b4 = kFrameIntervalMsPerSecond / rate_f;
+            return;
+        }
+    }
+
+    auto present_once = [&]() {
+        if (state.device_78 != nullptr && state.device_78->vtable != nullptr &&
+            state.device_78->vtable->present != nullptr) {
+            state.device_78->vtable->present(
+                state.device_78, nullptr, nullptr, nullptr, nullptr);
+        }
+    };
+
+    for (std::size_t i = 0; i < kFrameIntervalWarmupPresents; ++i) {
+        present_once();
+    }
+
+    std::int64_t start_qpc = 0;
+    if (hooks.query_performance_counter != nullptr) {
+        hooks.query_performance_counter(&start_qpc, hooks.user_data);
+    }
+
+    for (std::size_t i = 0; i < kFrameIntervalMeasuredPresents; ++i) {
+        present_once();
+    }
+
+    std::int64_t end_qpc = 0;
+    if (hooks.query_performance_counter != nullptr) {
+        hooks.query_performance_counter(&end_qpc, hooks.user_data);
+    }
+
+    // Original subtracts low 32-bit words of LARGE_INTEGER ([ebp-0x28] - [ebp-0x20]).
+    const std::uint32_t delta_lo = static_cast<std::uint32_t>(
+        static_cast<std::uint64_t>(end_qpc) - static_cast<std::uint64_t>(start_qpc));
+    const double scaled = static_cast<double>(delta_lo) / state.qpc_ticks_per_unit_c00b50;
+    const std::uint32_t scaled_u32 = trunc_double_to_u32(scaled);
+    const float scaled_f = static_cast<float>(static_cast<double>(scaled_u32));
+    state.frame_interval_4b4 =
+        (scaled_f / kFrameIntervalMsPerSecond) / kFrameIntervalSampleCount;
+}
+
+void write_screenshot_capture(DevicePendingTargets& targets,
+                              std::uint32_t& capture_index_c0d440,
+                              const ScreenshotCaptureHooks& hooks) {
+    if (targets.bound == 0u) {
+        return;
+    }
+
+    const std::uint32_t color_slot = (targets.mode != 0u) ? targets.color_index : 0u;
+    targets.bound = 0u;
+    targets.bound_mode = 0u;
+
+    auto run_cleanup = [&]() {
+        if (hooks.cleanup_pending != nullptr) {
+            hooks.cleanup_pending(targets, hooks.user_data);
+        } else {
+            cleanup_pending_targets(targets);
+        }
+    };
+
+    ComResource* const source_surface =
+        (2u + color_slot < DevicePendingTargets::kResourceCount)
+            ? targets.resources[2u + color_slot]
+            : nullptr;
+    ComResource* const readback_surface = targets.resources[5];
+
+    if (targets.graphics == nullptr || targets.graphics->vtable == nullptr ||
+        targets.graphics->vtable->get_render_target_data == nullptr) {
+        run_cleanup();
+        return;
+    }
+    if (targets.graphics->vtable->get_render_target_data(
+            targets.graphics, source_surface, readback_surface) < 0) {
+        run_cleanup();
+        return;
+    }
+
+    if (readback_surface == nullptr || readback_surface->vtable == nullptr ||
+        readback_surface->vtable->lock_rect == nullptr) {
+        run_cleanup();
+        return;
+    }
+    SurfaceLockedRect locked{};
+    if (readback_surface->vtable->lock_rect(
+            readback_surface, &locked, nullptr, kLockFlagReadOnly) < 0) {
+        run_cleanup();
+        return;
+    }
+
+    char filename[256]{};
+    std::snprintf(filename,
+                  sizeof(filename),
+                  "capture_%d.bmp",
+                  static_cast<std::int32_t>(capture_index_c0d440));
+
+    void* file = nullptr;
+    const std::int32_t open_err =
+        (hooks.fopen_s != nullptr)
+            ? hooks.fopen_s(&file, filename, "wb", hooks.user_data)
+            : -1;
+    if (open_err == 0) {
+        const std::uint32_t width = targets.viewport.width;
+        const std::uint32_t height = targets.viewport.height;
+        const std::uint32_t row_bytes = width * 4u;
+        const std::uint32_t file_size = row_bytes * height + kBmpPixelDataOffset;
+
+        std::uint8_t file_header[kBmpFileHeaderSize]{};
+        write_le16(file_header + 0x00u, kBmpSignature);
+        write_le32(file_header + 0x02u, file_size);
+        write_le16(file_header + 0x06u, 0u);
+        write_le16(file_header + 0x08u, 0u);
+        write_le32(file_header + 0x0au, kBmpPixelDataOffset);
+
+        std::uint8_t info_header[kBmpInfoHeaderSize]{};
+        write_le32(info_header + 0x00u, kBmpInfoHeaderSize);
+        write_le32(info_header + 0x04u, width);
+        write_le32(info_header + 0x08u, height);
+        write_le16(info_header + 0x0cu, 1u);
+        write_le16(info_header + 0x0eu, 32u);
+        write_le32(info_header + 0x10u, 0u);
+        write_le32(info_header + 0x14u, 0u);
+        write_le32(info_header + 0x18u, kBmpPixelsPerMeter96Dpi);
+        write_le32(info_header + 0x1cu, kBmpPixelsPerMeter96Dpi);
+        write_le32(info_header + 0x20u, 0u);
+        write_le32(info_header + 0x24u, 0u);
+
+        if (hooks.fwrite != nullptr) {
+            hooks.fwrite(file_header, 1u, kBmpFileHeaderSize, file, hooks.user_data);
+            hooks.fwrite(info_header, 1u, kBmpInfoHeaderSize, file, hooks.user_data);
+        }
+
+        if (height != 0u && locked.bits != nullptr) {
+            auto* const bits_base = static_cast<std::uint8_t*>(locked.bits);
+            for (std::uint32_t row_idx = height; row_idx > 0u; --row_idx) {
+                std::uint8_t* const row =
+                    bits_base + static_cast<std::ptrdiff_t>(locked.pitch) *
+                                    static_cast<std::ptrdiff_t>(row_idx - 1u);
+                for (std::uint32_t x = 0u; x < width; ++x) {
+                    const std::size_t off = static_cast<std::size_t>(x) * 4u;
+                    write_le32(row + off, read_le32(row + off) | kBmpOpaqueAlphaMask);
+                }
+                if (hooks.fwrite != nullptr) {
+                    hooks.fwrite(row, 1u, row_bytes, file, hooks.user_data);
+                }
+            }
+        }
+
+        if (hooks.fflush != nullptr) {
+            hooks.fflush(file, hooks.user_data);
+        }
+        if (hooks.fclose != nullptr) {
+            hooks.fclose(file, hooks.user_data);
+        }
+        ++capture_index_c0d440;
+    }
+
+    if (readback_surface->vtable->unlock_rect != nullptr) {
+        readback_surface->vtable->unlock_rect(readback_surface);
+    }
+    run_cleanup();
+}
+
+void initialize_render_target_dimensions(RenderTargetDimensions& dims,
+                                         std::int32_t base_width,
+                                         std::int32_t base_height) {
+    // Derived from switch jump table 0x53d39c and 17-byte index table 0x53d3ac.
+    static constexpr std::uint8_t kShiftForSlot[19] = {
+        0u, 0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 2u, 1u, 1u, 0u, 1u, 2u, 3u, 0u, 1u, 2u,
+    };
+
+    dims.base_width = base_width;
+    dims.base_height = base_height;
+
+    for (std::size_t i = 0; i < RenderTargetDimensions::kSlotCount; ++i) {
+        if (i == 19u || i == 20u) {
+            dims.widths[i] = RenderTargetDimensions::kFixedThumbnailWidth;
+            dims.heights[i] = RenderTargetDimensions::kFixedThumbnailHeight;
+        } else if (i == 21u || i == 22u) {
+            dims.widths[i] = base_width / 2;
+            dims.heights[i] = base_height / 2;
+        } else {
+            const std::uint8_t shift = kShiftForSlot[i];
+            dims.widths[i] = arith_shift_right(base_width, shift);
+            dims.heights[i] = arith_shift_right(base_height, shift);
+        }
+    }
+}
+
+std::string format_graphics_error_message(std::uint32_t error_code,
+                                          const GraphicsErrorMessageHooks& hooks) {
+    char* buffer = nullptr;
+    if (hooks.format_message != nullptr) {
+        hooks.format_message(kFormatMessageSystemFlags,
+                             nullptr,
+                             error_code,
+                             0u,
+                             &buffer,
+                             0u,
+                             nullptr,
+                             hooks.user_data);
+    }
+
+    if (buffer != nullptr) {
+        std::string result(buffer);
+        if (hooks.local_free != nullptr) {
+            hooks.local_free(buffer, hooks.user_data);
+        }
+        return result;
+    }
+
+    char fallback[128]{};
+    std::snprintf(fallback,
+                  sizeof(fallback),
+                  "Unknown error 0x%08x (%d)",
+                  error_code,
+                  static_cast<std::int32_t>(error_code));
+    return std::string(fallback);
+}
+
+std::u16string construct_cp1252_wide_string(const char* narrow_text,
+                                            const Cp1252WideHooks& hooks) {
+    if (narrow_text == nullptr) {
+        return {};
+    }
+
+    const std::int32_t required =
+        (hooks.multi_byte_to_wide_char != nullptr)
+            ? hooks.multi_byte_to_wide_char(
+                  kCodePageWindows1252, 0u, narrow_text, -1, nullptr, 0, hooks.user_data)
+            : default_cp1252_to_wide(narrow_text, nullptr, 0);
+    if (required <= 0) {
+        return {};
+    }
+
+    const std::uint32_t count_u32 = static_cast<std::uint32_t>(required);
+    const std::uint32_t alloc_bytes =
+        (count_u32 > 0x7fffffffu) ? 0xffffffffu : (count_u32 * 2u);
+
+    if (hooks.allocate_array != nullptr) {
+        char16_t* const buffer = hooks.allocate_array(alloc_bytes, hooks.user_data);
+        if (buffer == nullptr) {
+            return {};
+        }
+
+        if (hooks.multi_byte_to_wide_char != nullptr) {
+            hooks.multi_byte_to_wide_char(
+                kCodePageWindows1252, 0u, narrow_text, -1, buffer, required, hooks.user_data);
+        } else {
+            default_cp1252_to_wide(narrow_text, buffer, required);
+        }
+
+        std::size_t len = 0u;
+        while (len < static_cast<std::size_t>(count_u32) && buffer[len] != u'\0') {
+            ++len;
+        }
+        std::u16string result(buffer, len);
+        if (hooks.delete_array != nullptr) {
+            hooks.delete_array(buffer, hooks.user_data);
+        }
+        return result;
+    }
+
+    std::vector<char16_t> buffer(static_cast<std::size_t>(count_u32), u'\0');
+    if (hooks.multi_byte_to_wide_char != nullptr) {
+        hooks.multi_byte_to_wide_char(
+            kCodePageWindows1252, 0u, narrow_text, -1, buffer.data(), required, hooks.user_data);
+    } else {
+        default_cp1252_to_wide(narrow_text, buffer.data(), required);
+    }
+
+    std::size_t len = 0u;
+    while (len < buffer.size() && buffer[len] != u'\0') {
+        ++len;
+    }
+    return std::u16string(buffer.data(), len);
+}
+
+void show_graphics_startup_wide_message(const std::string& narrow_message,
+                                        const GraphicsStartupMessageHooks& hooks) {
+    const std::u16string wide_message =
+        construct_cp1252_wide_string(narrow_message.c_str(), hooks.cp1252_hooks);
+
+    const char16_t* raw_title = nullptr;
+    if (hooks.get_service != nullptr) {
+        StartupMessageService* const service = hooks.get_service(hooks.user_data);
+        if (service != nullptr && service->vtable != nullptr &&
+            service->vtable->get_wide_string != nullptr) {
+            raw_title = service->vtable->get_wide_string(service, kStartupMessageTitleId);
+        }
+    }
+    const std::u16string wide_title =
+        (raw_title != nullptr) ? std::u16string(raw_title) : std::u16string();
+
+    if (hooks.message_box_w != nullptr) {
+        hooks.message_box_w(
+            0u, wide_message.c_str(), wide_title.c_str(), kMessageBoxIconError, hooks.user_data);
     }
 }
 
