@@ -1291,4 +1291,222 @@ void accumulate_body_vector_pair(RigidBodyState& body, const Vec3& vector, const
     accumulate_scaled_matrix_vector(body, Vec3{cx, cy, cz});
 }
 
+namespace {
+
+inline float default_abs_float(float value) {
+    // Mirrors VA 0x426CF0 (abs_float.S): widen to double, clear sign bit, narrow to float.
+    double widened = static_cast<double>(value);
+    std::uint64_t bits = 0u;
+    std::memcpy(&bits, &widened, sizeof(bits));
+    bits &= 0x7fffffffffffffffULL;
+    std::memcpy(&widened, &bits, sizeof(widened));
+    return static_cast<float>(widened);
+}
+
+inline float default_sqrt_float(float value) {
+    // Mirrors VA 0x426D60 (sqrt_float_bridge.S): widen to double, sqrt, narrow to float.
+    return static_cast<float>(std::sqrt(static_cast<double>(value)));
+}
+
+inline void invoke_normalize_vec3(Vec3* vec, const MatrixBasisHooks& hooks) {
+    if (hooks.normalize_vec3 != nullptr) {
+        hooks.normalize_vec3(vec, hooks.user_data);
+    } else {
+        normalize_vector3(vec);
+    }
+}
+
+} // namespace
+
+Matrix3x4* construct_matrix3x4_identity(Matrix3x4* dst) {
+    // VA 0x422650 (source-1348): clear all 12 floats, then write identity diagonal and return dst.
+    for (float& v : dst->values) {
+        v = 0.0f;
+    }
+    dst->values[0] = 1.0f;
+    dst->values[4] = 1.0f;
+    dst->values[8] = 1.0f;
+    return dst;
+}
+
+void initialize_matrix3x4_identity(Matrix3x4* dst) {
+    // VA 0x422700 (source-765): 12 ordered stores writing a 3x3 identity basis + 3 trailing zeros.
+    dst->values[0] = 1.0f;
+    dst->values[1] = 0.0f;
+    dst->values[2] = 0.0f;
+    dst->values[3] = 0.0f;
+    dst->values[4] = 1.0f;
+    dst->values[5] = 0.0f;
+    dst->values[6] = 0.0f;
+    dst->values[7] = 0.0f;
+    dst->values[8] = 1.0f;
+    dst->values[9] = 0.0f;
+    dst->values[10] = 0.0f;
+    dst->values[11] = 0.0f;
+}
+
+void normalize_vector3(Vec3* vec, const Vector3NormalizeHooks& hooks) {
+    // VA 0x426D90 (vector3_normalize.S): sequential |x|, |y|, |z| check against
+    // kVectorNormalizeEpsilon (1.0e-6f at VA 0xA0641C) via comiss + jb (NaN takes
+    // the non-degenerate normalize branch).
+    auto call_abs = [&](float value) -> float {
+        return hooks.abs_fn != nullptr ? hooks.abs_fn(value, hooks.user_data)
+                                       : default_abs_float(value);
+    };
+    auto call_sqrt = [&](float value) -> float {
+        return hooks.sqrt_fn != nullptr ? hooks.sqrt_fn(value, hooks.user_data)
+                                        : default_sqrt_float(value);
+    };
+
+    const float x = vec->x;
+    bool non_degenerate = !(kVectorNormalizeEpsilon >= call_abs(x - 0.0f));
+    if (!non_degenerate) {
+        non_degenerate = !(kVectorNormalizeEpsilon >= call_abs(vec->y - 0.0f));
+    }
+    if (!non_degenerate) {
+        non_degenerate = !(kVectorNormalizeEpsilon >= call_abs(vec->z - 0.0f));
+    }
+
+    if (!non_degenerate) {
+        vec->x = 0.0f;
+        vec->y = 0.0f;
+        vec->z = 1.0f;
+        return;
+    }
+
+    // Exact SSE sum-of-squares order: ((y*y) + (x*x)) + (z*z).
+    const float y = vec->y;
+    const float z = vec->z;
+    const float sum_sq = ((y * y) + (x * x)) + (z * z);
+    const float length = call_sqrt(sum_sq);
+    // Exact x87 `fld1; fdivrp st(1), st; fstp DWORD` reciprocal narrowed to binary32.
+    const float inv_length = static_cast<float>(1.0 / static_cast<double>(length));
+    vec->x = x * inv_length;
+    vec->y = inv_length * vec->y;
+    vec->z = vec->z * inv_length;
+}
+
+void* matrix48_row_pointer_bytes(void* base, std::uint32_t row_index) {
+    // VA 0x438410 (matrix_row_pointer.S): base + (row_index << 4) with 32-bit shift.
+    const std::uint32_t byte_offset = static_cast<std::uint32_t>(row_index << 4u);
+    return static_cast<std::uint8_t*>(base) + byte_offset;
+}
+
+const void* matrix48_row_pointer_bytes(const void* base, std::uint32_t row_index) {
+    const std::uint32_t byte_offset = static_cast<std::uint32_t>(row_index << 4u);
+    return static_cast<const std::uint8_t*>(base) + byte_offset;
+}
+
+float* matrix48_row_pointer(Matrix48* matrix, std::uint32_t row_index) {
+    return &matrix->rows[row_index][0];
+}
+
+const float* matrix48_row_pointer(const Matrix48* matrix, std::uint32_t row_index) {
+    return &matrix->rows[row_index][0];
+}
+
+void build_matrix_basis_from_vectors(Matrix3x4* dst,
+                                     const Vec3& forward,
+                                     const Vec3& up,
+                                     const MatrixBasisHooks& hooks) {
+    // VA 0x4582A0 (matrix_basis_from_vectors.S):
+    // 1. Copy forward into row 2 (+0x18..+0x20) and normalize via VA 0x426D90.
+    copy_u32_word(&dst->values[6], &forward.x);
+    copy_u32_word(&dst->values[7], &forward.y);
+    copy_u32_word(&dst->values[8], &forward.z);
+
+    Vec3 z_axis{dst->values[6], dst->values[7], dst->values[8]};
+    invoke_normalize_vec3(&z_axis, hooks);
+    dst->values[6] = z_axis.x;
+    dst->values[7] = z_axis.y;
+    dst->values[8] = z_axis.z;
+
+    // 2. Read up after row-2 normalization; compute row 0 = normalize(cross(up, z_axis)).
+    const float ux = up.x;
+    const float uy = up.y;
+    const float uz = up.z;
+    const float zx = dst->values[6];
+    const float zy = dst->values[7];
+    const float zz = dst->values[8];
+
+    Vec3 x_axis{
+        (uy * zz) - (uz * zy),
+        (uz * zx) - (ux * zz),
+        (ux * zy) - (uy * zx),
+    };
+    dst->values[0] = x_axis.x;
+    dst->values[1] = x_axis.y;
+    dst->values[2] = x_axis.z;
+
+    invoke_normalize_vec3(&x_axis, hooks);
+    dst->values[0] = x_axis.x;
+    dst->values[1] = x_axis.y;
+    dst->values[2] = x_axis.z;
+
+    // 3. Compute row 1 (+0x0C..+0x14) = cross(z_axis, x_axis) in exact operand order.
+    const float xx = dst->values[0];
+    const float xy = dst->values[1];
+    const float xz = dst->values[2];
+    const float r2x = dst->values[6];
+    const float r2y = dst->values[7];
+    const float r2z = dst->values[8];
+
+    dst->values[3] = (xz * r2y) - (xy * r2z);
+    dst->values[4] = (xx * r2z) - (xz * r2x);
+    dst->values[5] = (xy * r2x) - (xx * r2y);
+}
+
+void copy_matrix48_storage_bytes(void* dst48, const void* src48) {
+    // VA 0x467E10 (source-690): 3 rows x 4 sequential DWORD transfers (48 bytes),
+    // preserving forward overlap propagation and raw bit patterns including padding.
+    const auto* input = static_cast<const std::uint8_t*>(src48);
+    auto* output = static_cast<std::uint8_t*>(dst48);
+    for (std::size_t row = 0u; row < 3u; ++row) {
+        for (std::size_t col = 0u; col < 4u; ++col) {
+            const std::size_t offset = row * 16u + col * 4u;
+            copy_u32_word(output + offset, input + offset);
+        }
+    }
+}
+
+void copy_matrix48_storage(Matrix48* dst, const Matrix48* src) {
+    copy_matrix48_storage_bytes(dst, src);
+}
+
+Matrix48* matrix48_absolute(const Matrix48* src,
+                            Matrix48* dst,
+                            const MatrixAbsoluteHooks& hooks) {
+    // VA 0x47AD90 (matrix3_absolute.S): evaluate abs_float in reverse order
+    // (rows[2][2] down to rows[0][0]) into temporaries before storing any field,
+    // zeroing padding words rows[0..2][3]. Safe when dst == src.
+    auto call_abs = [&](float value) -> float {
+        return hooks.abs_fn != nullptr ? hooks.abs_fn(value, hooks.user_data)
+                                       : default_abs_float(value);
+    };
+
+    const float t22 = call_abs(src->rows[2][2]);
+    const float t21 = call_abs(src->rows[2][1]);
+    const float t20 = call_abs(src->rows[2][0]);
+    const float t12 = call_abs(src->rows[1][2]);
+    const float t11 = call_abs(src->rows[1][1]);
+    const float t10 = call_abs(src->rows[1][0]);
+    const float t02 = call_abs(src->rows[0][2]);
+    const float t01 = call_abs(src->rows[0][1]);
+    const float t00 = call_abs(src->rows[0][0]);
+
+    dst->rows[0][0] = t00;
+    dst->rows[0][1] = t01;
+    dst->rows[0][2] = t02;
+    store_zero_word(&dst->rows[0][3]);
+    dst->rows[1][0] = t10;
+    dst->rows[1][1] = t11;
+    dst->rows[1][2] = t12;
+    store_zero_word(&dst->rows[1][3]);
+    dst->rows[2][0] = t20;
+    dst->rows[2][1] = t21;
+    dst->rows[2][2] = t22;
+    store_zero_word(&dst->rows[2][3]);
+    return dst;
+}
+
 } // namespace rr::recovered::vehicle

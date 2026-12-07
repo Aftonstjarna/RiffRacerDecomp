@@ -1431,6 +1431,366 @@ void test_body_vector_pair_and_scaled_matrix_accumulate() {
     }
 }
 
+void test_matrix3x4_identity_and_row_pointer() {
+    // source-1348: construct_matrix3x4_identity (VA 0x422650)
+    {
+        struct GuardedMatrix3x4 {
+            std::uint32_t before[4];
+            Matrix3x4 m;
+            std::uint32_t after[4];
+        };
+        GuardedMatrix3x4 fixture{};
+        for (std::uint32_t k = 0u; k < 4u; ++k) {
+            fixture.before[k] = 0x11110000u + k;
+            fixture.after[k] = 0x22220000u + k;
+        }
+        const std::uint32_t poison[12] = {
+            0x80000000u, 0x7f800001u, 0x7fc12345u, 0xff800000u,
+            0xdeadbeefu, 0x00000001u, 0xffffffffu, 0xbf800000u,
+            0x42424242u, 0x80000000u, 0x7f800000u, 0x12345678u,
+        };
+        for (std::size_t k = 0u; k < 12u; ++k) {
+            fixture.m.values[k] = bits_to_float(poison[k]);
+        }
+
+        assert(construct_matrix3x4_identity(&fixture.m) == &fixture.m);
+        for (std::size_t k = 0u; k < 12u; ++k) {
+            const std::uint32_t expected = (k == 0u || k == 4u || k == 8u) ? 0x3f800000u : 0u;
+            assert(float_bits(fixture.m.values[k]) == expected);
+        }
+        for (std::uint32_t k = 0u; k < 4u; ++k) {
+            assert(fixture.before[k] == 0x11110000u + k);
+            assert(fixture.after[k] == 0x22220000u + k);
+        }
+    }
+
+    // source-765: initialize_matrix3x4_identity (VA 0x422700)
+    {
+        struct GuardedMatrix3x4 {
+            std::uint32_t before[4];
+            Matrix3x4 m;
+            std::uint32_t after[4];
+        };
+        GuardedMatrix3x4 fixture{};
+        for (std::uint32_t k = 0u; k < 4u; ++k) {
+            fixture.before[k] = 0xaaaa0000u + k;
+            fixture.after[k] = 0xbbbb0000u + k;
+        }
+        for (std::size_t k = 0u; k < 12u; ++k) {
+            fixture.m.values[k] = bits_to_float(0x80000000u | static_cast<std::uint32_t>(k + 1u));
+        }
+
+        initialize_matrix3x4_identity(&fixture.m);
+        for (std::size_t k = 0u; k < 12u; ++k) {
+            const std::uint32_t expected = (k == 0u || k == 4u || k == 8u) ? 0x3f800000u : 0u;
+            assert(float_bits(fixture.m.values[k]) == expected);
+        }
+        for (std::uint32_t k = 0u; k < 4u; ++k) {
+            assert(fixture.before[k] == 0xaaaa0000u + k);
+            assert(fixture.after[k] == 0xbbbb0000u + k);
+        }
+    }
+
+    // Decomp/native/matrix_row_pointer.S (VA 0x438410)
+    {
+        Matrix48 m{};
+        for (std::uint32_t r = 0u; r < 3u; ++r) {
+            assert(matrix48_row_pointer(&m, r) == &m.rows[r][0]);
+            const Matrix48& cm = m;
+            assert(matrix48_row_pointer(&cm, r) == &cm.rows[r][0]);
+            assert(matrix48_row_pointer_bytes(&m, r) == static_cast<void*>(&m.rows[r][0]));
+            assert(matrix48_row_pointer_bytes(&cm, r) == static_cast<const void*>(&cm.rows[r][0]));
+        }
+        // 32-bit `shl eax, 4` wraparound semantics on byte helper.
+        std::uint8_t buf[64]{};
+        assert(matrix48_row_pointer_bytes(buf, 0x10000000u) == buf);
+        assert(matrix48_row_pointer_bytes(buf, 0x10000002u) == buf + 32u);
+    }
+}
+
+void test_vector3_normalize_and_basis_from_vectors() {
+    // Decomp/native/vector3_normalize.S (VA 0x426D90)
+    {
+        // Standard normalization.
+        Vec3 v{3.0f, 4.0f, 0.0f};
+        normalize_vector3(&v);
+        assert(vec_approx_equal(v, Vec3{0.6f, 0.8f, 0.0f}, 1e-6f));
+
+        Vec3 v2{1.0f, 2.0f, -2.0f};
+        normalize_vector3(&v2);
+        assert(vec_approx_equal(v2, Vec3{1.0f / 3.0f, 2.0f / 3.0f, -2.0f / 3.0f}, 1e-6f));
+
+        // Degenerate vectors (zeros, negative zeros, exact epsilon) -> (0, 0, 1).
+        Vec3 zero{0.0f, 0.0f, 0.0f};
+        normalize_vector3(&zero);
+        assert(float_bits(zero.x) == 0u);
+        assert(float_bits(zero.y) == 0u);
+        assert(float_bits(zero.z) == 0x3f800000u);
+
+        Vec3 neg_zero{bits_to_float(0x80000000u), bits_to_float(0x80000000u), bits_to_float(0x80000000u)};
+        normalize_vector3(&neg_zero);
+        assert(float_bits(neg_zero.x) == 0u);
+        assert(float_bits(neg_zero.y) == 0u);
+        assert(float_bits(neg_zero.z) == 0x3f800000u);
+
+        Vec3 at_eps{kVectorNormalizeEpsilon, -kVectorNormalizeEpsilon, kVectorNormalizeEpsilon};
+        normalize_vector3(&at_eps);
+        assert(float_bits(at_eps.x) == 0u);
+        assert(float_bits(at_eps.y) == 0u);
+        assert(float_bits(at_eps.z) == 0x3f800000u);
+
+        // Short-circuit order and hook invocation verification.
+        struct HookLog {
+            int abs_calls = 0;
+            int sqrt_calls = 0;
+            float last_sqrt_input = 0.0f;
+        };
+        auto run_with_log = [](Vec3 input, HookLog& log) {
+            Vector3NormalizeHooks hooks;
+            hooks.user_data = &log;
+            hooks.abs_fn = [](float val, void* ud) -> float {
+                ++static_cast<HookLog*>(ud)->abs_calls;
+                return std::fabs(val);
+            };
+            hooks.sqrt_fn = [](float val, void* ud) -> float {
+                auto* l = static_cast<HookLog*>(ud);
+                ++l->sqrt_calls;
+                l->last_sqrt_input = val;
+                return static_cast<float>(std::sqrt(static_cast<double>(val)));
+            };
+            normalize_vector3(&input, hooks);
+            return input;
+        };
+
+        // |x| > epsilon short-circuits after 1 abs call.
+        HookLog log_x;
+        const Vec3 res_x = run_with_log(Vec3{2.0e-6f, 0.0f, 0.0f}, log_x);
+        assert(log_x.abs_calls == 1);
+        assert(log_x.sqrt_calls == 1);
+        assert(vec_approx_equal(res_x, Vec3{1.0f, 0.0f, 0.0f}, 1e-6f));
+
+        // |x| <= eps, |y| > eps -> 2 abs calls.
+        HookLog log_y;
+        const Vec3 res_y = run_with_log(Vec3{0.0f, -2.0e-6f, 0.0f}, log_y);
+        assert(log_y.abs_calls == 2);
+        assert(log_y.sqrt_calls == 1);
+        assert(vec_approx_equal(res_y, Vec3{0.0f, -1.0f, 0.0f}, 1e-6f));
+
+        // |x|,|y| <= eps, |z| > eps -> 3 abs calls.
+        HookLog log_z;
+        const Vec3 res_z = run_with_log(Vec3{0.0f, 0.0f, -2.0e-6f}, log_z);
+        assert(log_z.abs_calls == 3);
+        assert(log_z.sqrt_calls == 1);
+        assert(vec_approx_equal(res_z, Vec3{0.0f, 0.0f, -1.0f}, 1e-6f));
+
+        // Degenerate -> 3 abs calls, 0 sqrt calls.
+        HookLog log_deg;
+        const Vec3 res_deg = run_with_log(Vec3{5.0e-7f, -5.0e-7f, 5.0e-7f}, log_deg);
+        assert(log_deg.abs_calls == 3);
+        assert(log_deg.sqrt_calls == 0);
+        assert(vec_bit_equal(res_deg, Vec3{0.0f, 0.0f, 1.0f}));
+
+        // NaN takes the non-degenerate branch (comiss sets CF=1 for unordered, so jb branches).
+        Vec3 nan_v{bits_to_float(0x7fc00000u), 0.0f, 0.0f};
+        normalize_vector3(&nan_v);
+        assert(std::isnan(nan_v.x));
+        assert(std::isnan(nan_v.y));
+        assert(std::isnan(nan_v.z));
+    }
+
+    // Decomp/native/matrix_basis_from_vectors.S (VA 0x4582A0)
+    {
+        Matrix3x4 mat{};
+        mat.values[9] = 10.5f;
+        mat.values[10] = bits_to_float(0x80000000u); // -0.0f sentinel in untouched translation
+        mat.values[11] = -3.25f;
+
+        // Canonical forward = (0, 0, 2), up = (0, 3, 0) -> identity 3x3 basis, translation preserved.
+        build_matrix_basis_from_vectors(&mat, Vec3{0.0f, 0.0f, 2.0f}, Vec3{0.0f, 3.0f, 0.0f});
+        assert(vec_approx_equal(Vec3{mat.values[0], mat.values[1], mat.values[2]}, Vec3{1.0f, 0.0f, 0.0f}, 1e-6f));
+        assert(vec_approx_equal(Vec3{mat.values[3], mat.values[4], mat.values[5]}, Vec3{0.0f, 1.0f, 0.0f}, 1e-6f));
+        assert(vec_approx_equal(Vec3{mat.values[6], mat.values[7], mat.values[8]}, Vec3{0.0f, 0.0f, 1.0f}, 1e-6f));
+        assert(float_bits(mat.values[9]) == float_bits(10.5f));
+        assert(float_bits(mat.values[10]) == 0x80000000u);
+        assert(float_bits(mat.values[11]) == float_bits(-3.25f));
+
+        // Non-trivial oblique forward and up vectors produce right-handed orthonormal rows.
+        Matrix3x4 oblique{};
+        build_matrix_basis_from_vectors(&oblique, Vec3{1.0f, 1.0f, 0.0f}, Vec3{0.0f, 1.0f, 0.0f});
+        const Vec3 r0{oblique.values[0], oblique.values[1], oblique.values[2]};
+        const Vec3 r1{oblique.values[3], oblique.values[4], oblique.values[5]};
+        const Vec3 r2{oblique.values[6], oblique.values[7], oblique.values[8]};
+        const float inv_sqrt2 = static_cast<float>(1.0 / std::sqrt(2.0));
+        assert(vec_approx_equal(r2, Vec3{inv_sqrt2, inv_sqrt2, 0.0f}, 1e-6f));
+        assert(vec_approx_equal(r0, Vec3{0.0f, 0.0f, -1.0f}, 1e-6f));
+        assert(vec_approx_equal(r1, Vec3{-inv_sqrt2, inv_sqrt2, 0.0f}, 1e-6f));
+
+        // Degenerate forward falls back to row2 = (0, 0, 1) and still builds valid basis.
+        Matrix3x4 deg{};
+        build_matrix_basis_from_vectors(&deg, Vec3{0.0f, 0.0f, 0.0f}, Vec3{0.0f, 1.0f, 0.0f});
+        assert(vec_approx_equal(Vec3{deg.values[0], deg.values[1], deg.values[2]}, Vec3{1.0f, 0.0f, 0.0f}, 1e-6f));
+        assert(vec_approx_equal(Vec3{deg.values[3], deg.values[4], deg.values[5]}, Vec3{0.0f, 1.0f, 0.0f}, 1e-6f));
+        assert(vec_approx_equal(Vec3{deg.values[6], deg.values[7], deg.values[8]}, Vec3{0.0f, 0.0f, 1.0f}, 1e-6f));
+
+        // Hook logs both normalize_vec3 calls in exact order (row 2 first, then row 0).
+        struct BasisLog {
+            int calls = 0;
+            Vec3 seen[2]{};
+        } log;
+        MatrixBasisHooks hooks;
+        hooks.user_data = &log;
+        hooks.normalize_vec3 = [](Vec3* vec, void* ud) {
+            auto* l = static_cast<BasisLog*>(ud);
+            assert(l->calls < 2);
+            l->seen[l->calls++] = *vec;
+            normalize_vector3(vec);
+        };
+        Matrix3x4 hooked{};
+        build_matrix_basis_from_vectors(&hooked, Vec3{0.0f, 0.0f, 4.0f}, Vec3{0.0f, 5.0f, 0.0f}, hooks);
+        assert(log.calls == 2);
+        assert(vec_bit_equal(log.seen[0], Vec3{0.0f, 0.0f, 4.0f}));
+        assert(vec_approx_equal(log.seen[1], Vec3{5.0f, 0.0f, 0.0f}, 1e-6f));
+    }
+}
+
+void test_matrix48_copy_storage_and_absolute() {
+    // source-690: copy_matrix48_storage (VA 0x467E10)
+    {
+        struct GuardedMatrix48 {
+            std::uint32_t before[4];
+            Matrix48 m;
+            std::uint32_t after[4];
+        };
+        GuardedMatrix48 dst{};
+        Matrix48 src{};
+        for (std::uint32_t k = 0u; k < 4u; ++k) {
+            dst.before[k] = 0x55550000u + k;
+            dst.after[k] = 0x66660000u + k;
+        }
+        const std::uint32_t words[12] = {
+            0x7f800001u, 0x80000000u, 0x3f800000u, 0xdeadbeefu,
+            0x7fc12345u, 0xff800000u, 0x00000001u, 0xcafebabeu,
+            0xbf800000u, 0x007fffffu, 0x7f800000u, 0xfeedfaceu,
+        };
+        for (std::size_t r = 0u; r < 3u; ++r) {
+            for (std::size_t c = 0u; c < 4u; ++c) {
+                src.rows[r][c] = bits_to_float(words[r * 4u + c]);
+            }
+        }
+
+        copy_matrix48_storage(&dst.m, &src);
+        for (std::size_t r = 0u; r < 3u; ++r) {
+            for (std::size_t c = 0u; c < 4u; ++c) {
+                assert(float_bits(dst.m.rows[r][c]) == words[r * 4u + c]);
+            }
+        }
+        for (std::uint32_t k = 0u; k < 4u; ++k) {
+            assert(dst.before[k] == 0x55550000u + k);
+            assert(dst.after[k] == 0x66660000u + k);
+        }
+
+        // Overlapping forward propagation: dst = src + 4 propagates word 0 across all 12 words.
+        std::uint32_t overlap[16];
+        for (std::uint32_t k = 0u; k < 16u; ++k) {
+            overlap[k] = 0x100u + k;
+        }
+        copy_matrix48_storage_bytes(overlap + 1u, overlap);
+        assert(overlap[0] == 0x100u);
+        for (std::uint32_t k = 1u; k <= 12u; ++k) {
+            assert(overlap[k] == 0x100u);
+        }
+        assert(overlap[13] == 0x10du);
+
+        // Overlapping forward shift by 16 bytes: row 0 propagates into rows 1 and 2.
+        for (std::uint32_t k = 0u; k < 16u; ++k) {
+            overlap[k] = 0x200u + k;
+        }
+        copy_matrix48_storage_bytes(overlap + 4u, overlap);
+        for (std::uint32_t r = 1u; r <= 3u; ++r) {
+            for (std::uint32_t c = 0u; c < 4u; ++c) {
+                assert(overlap[r * 4u + c] == 0x200u + c);
+            }
+        }
+    }
+
+    // Decomp/native/matrix3_absolute.S (VA 0x47AD90)
+    {
+        Matrix48 src{};
+        src.rows[0][0] = -1.5f;
+        src.rows[0][1] = 2.25f;
+        src.rows[0][2] = bits_to_float(0x80000000u); // -0.0f -> +0.0f
+        src.rows[0][3] = -99.0f;                     // padding ignored, output zeroed
+        src.rows[1][0] = bits_to_float(0xff800000u); // -inf -> +inf
+        src.rows[1][1] = -0.125f;
+        src.rows[1][2] = 0.0f;
+        src.rows[1][3] = bits_to_float(0xdeadbeefu);
+        src.rows[2][0] = bits_to_float(0xffc01234u); // -qNaN -> +qNaN
+        src.rows[2][1] = -7.0f;
+        src.rows[2][2] = 3.5f;
+        src.rows[2][3] = -1.0f;
+
+        Matrix48 dst{};
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                dst.rows[r][c] = bits_to_float(0xffffffffu);
+            }
+        }
+
+        assert(matrix48_absolute(&src, &dst) == &dst);
+        assert(float_bits(dst.rows[0][0]) == float_bits(1.5f));
+        assert(float_bits(dst.rows[0][1]) == float_bits(2.25f));
+        assert(float_bits(dst.rows[0][2]) == 0u);
+        assert(float_bits(dst.rows[0][3]) == 0u);
+        assert(float_bits(dst.rows[1][0]) == 0x7f800000u);
+        assert(float_bits(dst.rows[1][1]) == float_bits(0.125f));
+        assert(float_bits(dst.rows[1][2]) == 0u);
+        assert(float_bits(dst.rows[1][3]) == 0u);
+        assert((float_bits(dst.rows[2][0]) & 0x80000000u) == 0u && std::isnan(dst.rows[2][0]));
+        assert(float_bits(dst.rows[2][1]) == float_bits(7.0f));
+        assert(float_bits(dst.rows[2][2]) == float_bits(3.5f));
+        assert(float_bits(dst.rows[2][3]) == 0u);
+
+        // In-place aliasing (dst == src) matches out-of-place bit-for-bit.
+        Matrix48 inplace = src;
+        assert(matrix48_absolute(&inplace, &inplace) == &inplace);
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                assert(float_bits(inplace.rows[r][c]) == float_bits(dst.rows[r][c]));
+            }
+        }
+
+        // Hook verifies exact reverse evaluation order: [2][2] down to [0][0].
+        struct AbsOrderLog {
+            std::vector<float> inputs;
+        } log;
+        MatrixAbsoluteHooks hooks;
+        hooks.user_data = &log;
+        hooks.abs_fn = [](float val, void* ud) -> float {
+            static_cast<AbsOrderLog*>(ud)->inputs.push_back(val);
+            return std::fabs(val);
+        };
+        Matrix48 ordered_src{};
+        ordered_src.rows[0][0] = -1.0f;
+        ordered_src.rows[0][1] = -2.0f;
+        ordered_src.rows[0][2] = -3.0f;
+        ordered_src.rows[1][0] = -4.0f;
+        ordered_src.rows[1][1] = -5.0f;
+        ordered_src.rows[1][2] = -6.0f;
+        ordered_src.rows[2][0] = -7.0f;
+        ordered_src.rows[2][1] = -8.0f;
+        ordered_src.rows[2][2] = -9.0f;
+        Matrix48 ordered_dst{};
+        assert(matrix48_absolute(&ordered_src, &ordered_dst, hooks) == &ordered_dst);
+        assert(log.inputs.size() == 9u);
+        const float expected_order[9] = {
+            -9.0f, -8.0f, -7.0f, -6.0f, -5.0f, -4.0f, -3.0f, -2.0f, -1.0f,
+        };
+        for (std::size_t k = 0u; k < 9u; ++k) {
+            assert(float_bits(log.inputs[k]) == float_bits(expected_order[k]));
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1455,6 +1815,9 @@ int main() {
     test_affine48_to_matrix64_and_basis_initializers();
     test_physics_allocation_release_and_body_construction_record();
     test_body_vector_pair_and_scaled_matrix_accumulate();
+    test_matrix3x4_identity_and_row_pointer();
+    test_vector3_normalize_and_basis_from_vectors();
+    test_matrix48_copy_storage_and_absolute();
     std::cout << "PASS: test-vehicle\n";
     return 0;
 }

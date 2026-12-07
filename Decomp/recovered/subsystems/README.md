@@ -255,10 +255,16 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `extract_matrix48_column`, `copy_matrix64`, `affine48_to_matrix64`,
    `vector3_dot_sse`, `initialize_matrix48_basis`, `initialize_matrix64_basis`,
    `release_physics_allocation`, `initialize_body_construction_record`,
-   `accumulate_scaled_matrix_vector`, and `accumulate_body_vector_pair`;
-   `Decomp/native/physics_allocation_release.S` and
-   `source-384`..`source-610`; completes `body-*`, `affine48-*`, `matrix-*`,
-   `matrix48-*`, `matrix64-*`, and `vector3-*`).
+   `accumulate_scaled_matrix_vector`, `accumulate_body_vector_pair`,
+   `construct_matrix3x4_identity`, `initialize_matrix3x4_identity`,
+   `normalize_vector3`, `matrix48_row_pointer`,
+   `build_matrix_basis_from_vectors`, `copy_matrix48_storage`, and
+   `matrix48_absolute`; `Decomp/native/physics_allocation_release.S`,
+   `vector3_normalize.S`, `matrix_row_pointer.S`,
+   `matrix_basis_from_vectors.S`, `matrix3_absolute.S`, and
+   `source-384`..`source-1348`; completes `body-*`, `affine48-*`, `matrix-*`,
+   `matrix3-*`, `matrix48-*`, `matrix64-*`, and `vector3-*` batch clusters plus
+   all `Decomp/native/{matrix,matrix3,matrix48,matrix64,vector3}_*.S` routines).
 8. **`ui/`** (`integrated`): consolidates 32 UI, screen-focus, sprite-record,
    named-record, and viewport routines (`anchor_coordinates`, `update_layout`,
    `set_sprite_frame`, `set_focus_id`, `find_focused_item`,

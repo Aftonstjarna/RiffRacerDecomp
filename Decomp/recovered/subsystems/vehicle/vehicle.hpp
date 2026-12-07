@@ -6,7 +6,11 @@
 // ReRiff/NativeLinux/reference/vehicle-behavior-methods.json,
 // ReRiff/NativeLinux/vehicle_{suspension,tires,behavior}.hpp,
 // Decomp/native/physics_allocation_release.S,
-// Decomp/recovered/batches/source-{384,514,530,532,569,576,577,579,590,591,610},
+// Decomp/native/vector3_normalize.S,
+// Decomp/native/matrix_row_pointer.S,
+// Decomp/native/matrix_basis_from_vectors.S,
+// Decomp/native/matrix3_absolute.S,
+// Decomp/recovered/batches/source-{384,514,530,532,569,576,577,579,590,591,610,690,765,1348},
 // gaVehiclePhys.phys_applySuspAndTyreForces_HI / elMatrix.{setToYRotMatrix,operator*=}.
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -44,18 +48,29 @@ inline constexpr std::uint32_t kGetTotalForceRva = 0x3BA20u;
 inline constexpr std::uint32_t kApplyTorqueRva = 0x3BB50u;                // vtable slot +36
 inline constexpr std::uint32_t kSteerYRotRva = 0x58420u;                  // elMatrix::setToYRotMatrix
 inline constexpr std::uint32_t kMatrixMulAssignRva = 0x59300u;            // elMatrix::operator*=
-inline constexpr std::uint32_t kVector3ConstructRefsRva = 0x26F00u;       // source-384
-inline constexpr std::uint32_t kMatrix3ConstructRefsRva = 0x26F30u;       // source-532
-inline constexpr std::uint32_t kMatrixColumn3ExtractRva = 0x26FA0u;       // source-530
-inline constexpr std::uint32_t kMatrix64CopyRva = 0x26FD0u;               // source-514
-inline constexpr std::uint32_t kAffine48ToMatrix64Rva = 0x271A0u;         // source-579
-inline constexpr std::uint32_t kVector3DotSseRva = 0x383E0u;              // source-569
-inline constexpr std::uint32_t kMatrix48InitializeBasisRva = 0x38420u;    // source-577
-inline constexpr std::uint32_t kMatrix64InitializeBasisRva = 0x38480u;    // source-576
-inline constexpr std::uint32_t kPhysicsAllocationReleaseRva = 0x38540u;   // physics_allocation_release.S
-inline constexpr std::uint32_t kBodyConstructionRecordInitRva = 0x38560u; // source-610
-inline constexpr std::uint32_t kMatrixScaledVectorAccumRva = 0x385F0u;    // source-590
-inline constexpr std::uint32_t kBodyVectorPairAccumRva = 0x386F0u;        // source-591
+inline constexpr std::uint32_t kMatrix3IdentityConstructRva = 0x22650u;    // source-1348
+inline constexpr std::uint32_t kMatrix3IdentityInitRva = 0x22700u;         // source-765
+inline constexpr std::uint32_t kVector3NormalizeRva = 0x26D90u;            // vector3_normalize.S
+inline constexpr std::uint32_t kVector3ConstructRefsRva = 0x26F00u;        // source-384
+inline constexpr std::uint32_t kMatrix3ConstructRefsRva = 0x26F30u;        // source-532
+inline constexpr std::uint32_t kMatrixColumn3ExtractRva = 0x26FA0u;        // source-530
+inline constexpr std::uint32_t kMatrix64CopyRva = 0x26FD0u;                // source-514
+inline constexpr std::uint32_t kAffine48ToMatrix64Rva = 0x271A0u;          // source-579
+inline constexpr std::uint32_t kVector3DotSseRva = 0x383E0u;               // source-569
+inline constexpr std::uint32_t kMatrixRowPointerRva = 0x38410u;            // matrix_row_pointer.S
+inline constexpr std::uint32_t kMatrix48InitializeBasisRva = 0x38420u;     // source-577
+inline constexpr std::uint32_t kMatrix64InitializeBasisRva = 0x38480u;     // source-576
+inline constexpr std::uint32_t kPhysicsAllocationReleaseRva = 0x38540u;    // physics_allocation_release.S
+inline constexpr std::uint32_t kBodyConstructionRecordInitRva = 0x38560u;  // source-610
+inline constexpr std::uint32_t kMatrixScaledVectorAccumRva = 0x385F0u;     // source-590
+inline constexpr std::uint32_t kBodyVectorPairAccumRva = 0x386F0u;         // source-591
+inline constexpr std::uint32_t kMatrixBasisFromVectorsRva = 0x582A0u;      // matrix_basis_from_vectors.S
+inline constexpr std::uint32_t kMatrix3CopyStorageRva = 0x67E10u;          // source-690
+inline constexpr std::uint32_t kMatrix3AbsoluteRva = 0x7AD90u;             // matrix3_absolute.S
+
+// Exact .rdata epsilon constant at VA 0xA0641C (0x358637BD = 1.0e-6f) used by
+// vector3_normalize.S (VA 0x426D90).
+inline constexpr float kVectorNormalizeEpsilon = 1.0e-6f;
 
 // Collision/body flags at +0xCC tested via `test BYTE PTR [eax+0xcc], 0x3`.
 inline constexpr std::uint32_t kCollisionFlagStatic = 0x1u;
@@ -688,5 +703,73 @@ void accumulate_scaled_matrix_vector(RigidBodyState& body, const Vec3& vector);
 /// vector after linear_velocity stores and delegating angular accumulation to
 /// accumulate_scaled_matrix_vector (source-591, VA 0x4386f0).
 void accumulate_body_vector_pair(RigidBodyState& body, const Vec3& vector, const Vec3& arm);
+
+// Explicit hooks for vector3_normalize.S (VA 0x426D90),
+// matrix_basis_from_vectors.S (VA 0x4582A0), and matrix3_absolute.S (VA 0x47AD90).
+using FloatUnaryCallbackFn = float (*)(float value, void* user_data);
+using NormalizeVector3Fn = void (*)(Vec3* vec, void* user_data);
+
+struct Vector3NormalizeHooks {
+    FloatUnaryCallbackFn abs_fn = nullptr;  // VA 0x426CF0 (defaults to abs_float semantics)
+    FloatUnaryCallbackFn sqrt_fn = nullptr; // VA 0x426D60 (defaults to sqrt_float_bridge semantics)
+    void* user_data = nullptr;
+};
+
+struct MatrixBasisHooks {
+    NormalizeVector3Fn normalize_vec3 = nullptr; // VA 0x426D90 (defaults to normalize_vector3)
+    void* user_data = nullptr;
+};
+
+struct MatrixAbsoluteHooks {
+    FloatUnaryCallbackFn abs_fn = nullptr; // VA 0x426CF0 (defaults to abs_float semantics)
+    void* user_data = nullptr;
+};
+
+/// Initializes twelve consecutive floats of a Matrix3x4 to a 3x3 identity basis
+/// followed by three positive zeros and returns dst (source-1348, VA 0x422650).
+Matrix3x4* construct_matrix3x4_identity(Matrix3x4* dst);
+
+/// Resets twelve consecutive floats of a Matrix3x4 to a 3x3 identity basis
+/// followed by three positive zeros without reading prior contents
+/// (source-765, VA 0x422700).
+void initialize_matrix3x4_identity(Matrix3x4* dst);
+
+/// Normalizes a 3D vector in place using exact VA 0x426D90 semantics:
+/// checks |x|, |y|, |z| sequentially against kVectorNormalizeEpsilon (1.0e-6f at
+/// VA 0xA0641C; NaN takes the non-degenerate branch); if all three are <= epsilon,
+/// writes (0.0f, 0.0f, 1.0f); otherwise scales by 1.0 / sqrt((y*y + x*x) + z*z)
+/// (Decomp/native/vector3_normalize.S, VA 0x426D90).
+void normalize_vector3(Vec3* vec, const Vector3NormalizeHooks& hooks = {});
+
+/// Returns base + (row_index << 4) using 32-bit shift semantics for 16-byte
+/// matrix rows (Decomp/native/matrix_row_pointer.S, VA 0x438410).
+void* matrix48_row_pointer_bytes(void* base, std::uint32_t row_index);
+const void* matrix48_row_pointer_bytes(const void* base, std::uint32_t row_index);
+float* matrix48_row_pointer(Matrix48* matrix, std::uint32_t row_index);
+const float* matrix48_row_pointer(const Matrix48* matrix, std::uint32_t row_index);
+
+/// Builds an orthonormal 3x3 basis in Matrix3x4 values[0..8] from forward and up
+/// vectors without modifying trailing values[9..11]: copies forward to row 2 and
+/// normalizes, sets row 0 = normalize(cross(up, row 2)), and sets row 1 =
+/// cross(row 2, row 0) in exact original operand order
+/// (Decomp/native/matrix_basis_from_vectors.S, VA 0x4582A0).
+void build_matrix_basis_from_vectors(Matrix3x4* dst,
+                                     const Vec3& forward,
+                                     const Vec3& up,
+                                     const MatrixBasisHooks& hooks = {});
+
+/// Copies 48 bytes (three 16-byte rows including padding) as twelve sequential
+/// 32-bit DWORD transfers, preserving forward overlap propagation and raw bit
+/// patterns (source-690, VA 0x467E10).
+void copy_matrix48_storage_bytes(void* dst48, const void* src48);
+void copy_matrix48_storage(Matrix48* dst, const Matrix48* src);
+
+/// Computes componentwise abs_float (VA 0x426CF0) on a 3x3 padded Matrix48 in
+/// exact reverse input order (rows[2][2] down to rows[0][0]) before writing any
+/// output field, zeroing padding words rows[0..2][3] and returning dst
+/// (Decomp/native/matrix3_absolute.S, VA 0x47AD90).
+Matrix48* matrix48_absolute(const Matrix48* src,
+                            Matrix48* dst,
+                            const MatrixAbsoluteHooks& hooks = {});
 
 } // namespace rr::recovered::vehicle

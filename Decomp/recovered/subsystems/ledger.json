@@ -404,6 +404,10 @@
         "ReRiff/NativeLinux/vehicle_behavior.hpp",
         "ReRiff/NativeLinux/PHYSICS-RECOVERY.md",
         "Decomp/native/physics_allocation_release.S",
+        "Decomp/native/vector3_normalize.S",
+        "Decomp/native/matrix_row_pointer.S",
+        "Decomp/native/matrix_basis_from_vectors.S",
+        "Decomp/native/matrix3_absolute.S",
         "Decomp/recovered/batches/source-384",
         "Decomp/recovered/batches/source-514",
         "Decomp/recovered/batches/source-530",
@@ -414,9 +418,12 @@
         "Decomp/recovered/batches/source-579",
         "Decomp/recovered/batches/source-590",
         "Decomp/recovered/batches/source-591",
-        "Decomp/recovered/batches/source-610"
+        "Decomp/recovered/batches/source-610",
+        "Decomp/recovered/batches/source-690",
+        "Decomp/recovered/batches/source-765",
+        "Decomp/recovered/batches/source-1348"
       ],
-      "notes": "Portable C++17 elPhysBody / btRigidBody integration and full PHYSICS-RECOVERY.md gaVehiclePhys/gaPlayerLocal/gaNodeTracker dynamics (Spring, pedals, pace, lane count, input state machine, drive, skid, yaw damping, suspension, combined tires, steered wheel frames, and apply_four_wheel_forces), plus consolidated rigid-body impulse/construction/allocation-release and basis/transform helpers (construct_vector3_from_refs, construct_matrix48_from_refs, extract_matrix48_column, copy_matrix64, affine48_to_matrix64, vector3_dot_sse, initialize_matrix48_basis, initialize_matrix64_basis, release_physics_allocation, initialize_body_construction_record, accumulate_scaled_matrix_vector, and accumulate_body_vector_pair; completes body-*, affine48-*, matrix-*, matrix48-*, matrix64-*, and vector3-*)."
+      "notes": "Portable C++17 elPhysBody / btRigidBody integration and full PHYSICS-RECOVERY.md gaVehiclePhys/gaPlayerLocal/gaNodeTracker dynamics (Spring, pedals, pace, lane count, input state machine, drive, skid, yaw damping, suspension, combined tires, steered wheel frames, and apply_four_wheel_forces), plus consolidated rigid-body impulse/construction/allocation-release and basis/transform helpers (construct_vector3_from_refs, construct_matrix48_from_refs, extract_matrix48_column, copy_matrix64, affine48_to_matrix64, vector3_dot_sse, initialize_matrix48_basis, initialize_matrix64_basis, release_physics_allocation, initialize_body_construction_record, accumulate_scaled_matrix_vector, accumulate_body_vector_pair, construct_matrix3x4_identity, initialize_matrix3x4_identity, normalize_vector3, matrix48_row_pointer, build_matrix_basis_from_vectors, copy_matrix48_storage, and matrix48_absolute; completes body-*, affine48-*, matrix-*, matrix3-*, matrix48-*, matrix64-*, and vector3-* batch clusters plus all Decomp/native/{matrix,matrix3,matrix48,matrix64,vector3}_*.S routines)."
     },
     "ui": {
       "status": "integrated",
