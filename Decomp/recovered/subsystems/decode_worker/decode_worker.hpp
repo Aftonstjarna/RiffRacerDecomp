@@ -31,6 +31,30 @@ inline constexpr std::uint32_t kStreamFlagSuppressPositionAccounting = 0x08u;
 inline constexpr std::uint32_t kStreamFlagAlternateInput = 0x40u;
 inline constexpr std::int32_t kAudioBufferAppendAllocFailureStatus = -2;
 inline constexpr double kAudioDecoderDefaultOutscale = -1.0; // Game.exe VA 0xa068d8
+inline constexpr std::uint32_t kAudioFeedBackendTableAddress = 0x00baf500u;
+inline constexpr std::uint32_t kAudioSpecialCallbackAddress = 0x005ae540u;
+inline constexpr std::uint32_t kAudioFallbackCallback4c68 = 0x005ae660u;
+inline constexpr std::uint32_t kAudioFallbackCallback4c28 = 0x005ae750u;
+inline constexpr std::int32_t kAudioInvalidCallbackStatus = 0x25;
+inline constexpr std::int32_t kAudioNullFeedBufferStatus = 0x1f;
+inline constexpr std::int32_t kAudioNeedMoreStatus = 0x12;
+inline constexpr std::int32_t kAudioCallbackValidateDiagnosticLine = 0x149;
+inline constexpr std::size_t kAudioSampleRateCount = 9u;
+inline constexpr std::size_t kAudioEncodingCount = 12u;
+inline constexpr std::size_t kAudioCallbackTableEntries = 16u;
+inline constexpr std::size_t kAudioCallbackInitDwordCount = 64u;
+inline constexpr std::size_t kAudioSynthesisWindowBaseCount = 257u;
+inline constexpr std::size_t kAudioSynthesisWindowFloatCount = 544u;
+inline constexpr std::size_t kAudioCoefficientRowCount = 27u;
+inline constexpr std::size_t kAudioCoefficientRowEntries = 63u;
+inline constexpr std::size_t kAudioCoefficientRowStrideFloats = 64u;
+inline constexpr std::size_t kAudioId3CopyMaxBytes = 0x100u;
+inline constexpr std::uint32_t kOggMemoryReadCallbackAddress = 0x004f8ff0u;
+inline constexpr std::uint32_t kOggMemorySeekCallbackAddress = 0x004f9030u;
+inline constexpr std::uint32_t kOggMemoryCloseCallbackAddress = 0x00000000u;
+inline constexpr std::uint32_t kOggMemoryTellCallbackAddress = 0x004f9070u;
+inline constexpr std::size_t kOggScratchBufferBytes = 0x40000u;
+inline constexpr std::int32_t kOggReadChunkSamples = 0x8000;
 
 /// Partial layout of the decode worker thread object (VAs 0x48d6e0, 0x48d7d0, 0x48d800).
 /// unknown_4c[0] corresponds to +0x4c (primary text first byte) and
@@ -965,5 +989,326 @@ std::int32_t audio_buffer_append(AudioChunkBuffer* buffer,
 /// or freeing overflow, and latching saved_cursor = cursor (original VA 0x58e180).
 void audio_buffer_commit_consumed(AudioChunkBuffer* buffer,
                                   const AudioBufferCacheHooks& hooks = {});
+
+/// Read-only format tables for sample-rate and encoding selection
+/// (original Game.exe .rdata tables at 0x9ee8f0 and 0x9ee890).
+struct AudioFormatTables {
+    const std::int32_t* sample_rates = nullptr;    // 9 entries (VA 0x9ee8f0)
+    const std::uint32_t* encoding_table = nullptr; // 12 entries (VA 0x9ee890)
+};
+
+/// Request/output struct for audio_configuration_select (original VA 0x55ca20).
+struct AudioConfigurationRequest {
+    std::uint32_t encoding = 0;   // +0x00 (output written on match)
+    std::uint32_t unknown_04 = 0; // +0x04
+    std::int32_t channels = 0;    // +0x08 (1 = mono, 2 = stereo)
+    std::int32_t sample_rate = 0; // +0x0c
+};
+static_assert(offsetof(AudioConfigurationRequest, channels) == 0x08,
+              "AudioConfigurationRequest channels offset");
+static_assert(offsetof(AudioConfigurationRequest, sample_rate) == 0x0c,
+              "AudioConfigurationRequest sample_rate offset");
+static_assert(sizeof(AudioConfigurationRequest) == 0x10,
+              "AudioConfigurationRequest size");
+
+/// Hooks for audio_selected_callback_validate (original VA 0x58e820).
+struct AudioCallbackValidateHooks {
+    const std::uint32_t* callback_table = nullptr; // 16 entries (VA 0x9eea10..0x9eea50)
+    int (*table_contains)(std::uint32_t callback_address, void* user_data) = nullptr;
+    void (*report_diagnostic)(std::int32_t line, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Hooks for audio_decoder_init_callback_table (original VA 0x58ea20,
+/// decode_worker_constant_init.S).
+struct AudioDecoderCallbackInitHooks {
+    const std::uint32_t* source_table = nullptr; // 64 dwords (VA 0x9eea10..0x9eeb10)
+    void (*copy_table)(std::uint32_t* dst_64_dwords,
+                       const std::uint32_t* src_table,
+                       void* user_data) = nullptr;
+    bool has_reference_first = false;
+    std::uint32_t reference_first = 0; // defaults to source_table[0] (VA 0x9eea10)
+    void (*report_diagnostic)(void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Hooks and table inputs for audio_synthesis_window_initialize (original VA 0x590c40).
+struct AudioSynthesisWindowHooks {
+    float* synthesis_window = nullptr;          // 544 floats (original *(decoder + 0x2444))
+    const std::int32_t* intwinbase = nullptr;   // 257 signed ints (original VA 0x9eed90)
+    double scale_constant = 1.0 / 2147483648.0; // original VA 0xa068c8
+};
+
+/// Hooks and constants for audio_coefficient_row_generate (original VA 0x5963d0).
+struct AudioCoefficientRowHooks {
+    double base = 2.0;                   // original VA 0xa06620
+    double exponent_divisor = 4.0;       // original VA 0xa06638
+    const double* row_scales = nullptr;  // 27 doubles (original VA 0x9f10d0)
+    double (*pow_fn)(double base_val, double exp_val, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Hooks for audio_coefficient_rows_initialize (original VA 0x596390).
+struct AudioCoefficientRowsHooks {
+    float* (*generate_row)(AudioDecoder* decoder,
+                           float* out_row,
+                           std::int32_t row_index,
+                           void* user_data) = nullptr;
+    AudioCoefficientRowHooks row_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Reference-counted resource handle used by decode_request_prepare (original VA 0x48d870).
+struct DecodeRequestResource {
+    std::uint32_t ref_count = 0; // original +0x04
+    void* opaque = nullptr;
+};
+
+/// Hooks for decode_request_prepare (original VA 0x48d870, decode_request_prepare.S).
+struct DecodeRequestPrepareHooks {
+    void** buffer_3c = nullptr; // portable native pointer paired with worker->unknown_3c
+    void** buffer_44 = nullptr; // portable native pointer paired with worker->unknown_44
+    void (*reset_text)(InlineNarrowText* text, void* user_data) = nullptr;
+    void (*delete_array)(void* block, void* user_data) = nullptr;
+    void (*assign_text)(InlineNarrowText* dst,
+                        const InlineNarrowText* src,
+                        std::uint32_t offset,
+                        std::uint32_t count,
+                        void* user_data) = nullptr;
+    const char* (*resolve_text_cstr)(const InlineNarrowText* text, void* user_data) = nullptr;
+    void (*open_resource)(const char* path,
+                          std::uint32_t mode,
+                          DecodeRequestResource** out_resource,
+                          void* user_data) = nullptr;
+    bool (*resource_is_valid)(DecodeRequestResource* resource, void* user_data) = nullptr;
+    std::uint32_t (*resource_size)(DecodeRequestResource* resource, void* user_data) = nullptr;
+    void* (*allocate_array)(std::size_t bytes, void* user_data) = nullptr;
+    void (*resource_read)(DecodeRequestResource* resource,
+                          void* dst,
+                          std::uint32_t bytes,
+                          void* user_data) = nullptr;
+    void (*destroy_resource)(DecodeRequestResource* resource,
+                             std::uint32_t delete_flag,
+                             void* user_data) = nullptr;
+    std::int32_t (*reset_event)(std::uint32_t handle, void* user_data) = nullptr;
+    std::int32_t (*set_event)(std::uint32_t handle, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Portable ID3v2 header view for decode_mp3_buffer (original offsets +0x04 title, +0x08 artist).
+struct AudioId3v2Metadata {
+    std::uint32_t version = 0;     // original +0x00
+    AudioStorage* title = nullptr; // original +0x04
+    AudioStorage* artist = nullptr; // original +0x08
+};
+
+/// Portable ID3v1 128-byte tag view for decode_mp3_buffer (original +0x03 title, +0x21 artist).
+struct AudioId3v1Metadata {
+    char tag[3]{};     // +0x00..+0x02
+    char title[30]{};  // +0x03..+0x20
+    char artist[30]{}; // +0x21..+0x3e
+    char rest[65]{};   // +0x3f..+0x7f
+};
+static_assert(offsetof(AudioId3v1Metadata, title) == 0x03, "AudioId3v1Metadata title offset");
+static_assert(offsetof(AudioId3v1Metadata, artist) == 0x21, "AudioId3v1Metadata artist offset");
+static_assert(sizeof(AudioId3v1Metadata) == 128, "AudioId3v1Metadata size");
+
+/// Hooks for decode_mp3_buffer (original VA 0x4f87e0, decode_worker_name_free.S).
+struct Mp3DecodeHooks {
+    std::uint32_t* initialized_flag = nullptr; // original global VA 0xbfcd24
+    void (*init_stage_1)(void* user_data) = nullptr; // VA 0x596220
+    void (*init_stage_2)(void* user_data) = nullptr; // VA 0x590fc0
+    void (*init_stage_3)(void* user_data) = nullptr; // VA 0x590ad0
+    AudioDecoder* (*create_decoder)(std::uint32_t ready_flag, void* user_data) = nullptr;
+    DecoderFactoryHooks factory_hooks{};
+    std::int32_t (*close_reset)(AudioDecoder* decoder, void* user_data) = nullptr;
+    AudioDecoderCloseHooks close_hooks{};
+    void (*init_feed_backend)(AudioDecoder* decoder, void* user_data) = nullptr; // [0xbaf500]
+    int (*reset_format_state_fn)(AudioDecoder* decoder, void* user_data) = nullptr;
+    DecoderResetHooks format_reset_hooks{};
+    std::int32_t (*configure_format)(AudioDecoder* decoder,
+                                     std::uint32_t target_sample_rate,
+                                     void* user_data) = nullptr; // VA 0x55d0e0
+    std::int32_t (*append_buffer)(AudioDecoder* decoder,
+                                  const void* source,
+                                  std::int32_t count,
+                                  void* user_data) = nullptr;
+    AudioStreamAppendHooks stream_append_hooks{};
+    std::int32_t (*query_length)(AudioDecoder* decoder, void* user_data) = nullptr; // VA 0x55c720
+    std::int32_t (*decode_chunk)(AudioDecoder* decoder,
+                                 const void** out_chunk,
+                                 std::uint32_t* out_bytes,
+                                 void* user_data) = nullptr; // VA 0x55c360
+    std::int32_t (*get_id3)(AudioDecoder* decoder,
+                            AudioId3v1Metadata** out_v1,
+                            AudioId3v2Metadata** out_v2,
+                            void* user_data) = nullptr; // VA 0x55c910
+    void (*destroy_decoder)(AudioDecoder* decoder, void* user_data) = nullptr; // VA 0x58a800
+    void (*free_decoder)(void* decoder, void* user_data) = nullptr;            // 0x92d3a4
+    void* (*allocate_array)(std::size_t bytes, void* user_data) = nullptr;     // VA 0x8f87c8
+    void (*delete_array)(void* block, void* user_data) = nullptr;              // 0x92d4a0
+    void* (*copy_bytes)(void* dst, const void* src, std::size_t bytes, void* user_data) = nullptr;
+    char* (*copy_text)(char* dst, const char* src, std::size_t max_bytes, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Memory-stream descriptor passed to ov_open_callbacks in decode_ogg_vorbis_buffer
+/// (original VA 0x4f8a90).
+struct OggMemoryStream {
+    const std::uint8_t* data = nullptr; // [ebp-0x318]
+    std::uint32_t size = 0;             // [ebp-0x314]
+    std::uint32_t position = 0;         // [ebp-0x310]
+};
+
+/// Callback table passed to ov_open_callbacks in decode_ogg_vorbis_buffer.
+struct OggVorbisCallbackTable {
+    std::uint32_t read_address = kOggMemoryReadCallbackAddress;
+    std::uint32_t seek_address = kOggMemorySeekCallbackAddress;
+    std::uint32_t close_address = kOggMemoryCloseCallbackAddress;
+    std::uint32_t tell_address = kOggMemoryTellCallbackAddress;
+};
+
+/// Minimal vorbis_info view for decode_ogg_vorbis_buffer (original 32-byte entry, rate at +0x08).
+struct OggVorbisInfo {
+    std::int32_t version = 0;     // +0x00
+    std::int32_t channels = 0;    // +0x04
+    std::int32_t rate = 0;        // +0x08
+    std::int32_t reserved[5]{};   // +0x0c..+0x1f
+};
+static_assert(offsetof(OggVorbisInfo, rate) == 0x08, "OggVorbisInfo rate offset");
+static_assert(sizeof(OggVorbisInfo) == 0x20, "OggVorbisInfo size");
+
+/// Minimal OggVorbis_File view for decode_ogg_vorbis_buffer (original VA 0x4f8a90).
+struct OggVorbisFileState {
+    std::int32_t seekable = 0;          // original [ebp-0x2d8]
+    std::int32_t links = 0;             // original [ebp-0x284]
+    std::int32_t current_link = 0;      // original [ebp-0x27c]
+    const OggVorbisInfo* vi = nullptr;  // original [ebp-0x294]
+    void* opaque = nullptr;
+};
+
+/// Portable libresample handle view matching the 5-call free order at 0x4f8d65..0x4f8d8a.
+struct OggResamplerState {
+    void* field_00 = nullptr; // original +0x00 (freed 3rd)
+    void* field_04 = nullptr; // original +0x04 (freed 4th)
+    void* field_2c = nullptr; // original +0x2c (freed 1st)
+    void* field_40 = nullptr; // original +0x40 (freed 2nd)
+    void* opaque = nullptr;
+};
+
+/// Hooks for decode_ogg_vorbis_buffer (original VA 0x4f8a90, decode_worker_record_destroy.S).
+struct OggDecodeHooks {
+    std::int32_t (*open_callbacks)(OggMemoryStream* stream,
+                                   OggVorbisFileState* vf,
+                                   const OggVorbisCallbackTable& callbacks,
+                                   void* user_data) = nullptr; // VA 0x564210
+    std::int64_t (*pcm_total)(OggVorbisFileState* vf,
+                              std::int32_t link,
+                              void* user_data) = nullptr; // VA 0x564290
+    OggResamplerState* (*resampler_open)(double ratio, void* user_data) = nullptr; // VA 0x5623e0
+    std::int32_t (*read_samples)(OggVorbisFileState* vf,
+                                 float* dst,
+                                 std::int32_t max_samples,
+                                 void* user_data) = nullptr; // VA 0x565430
+    std::int32_t (*resampler_process)(OggResamplerState* resampler,
+                                      double ratio,
+                                      const float* in_buffer,
+                                      std::int32_t in_count,
+                                      std::int32_t last_flag,
+                                      std::int32_t* in_used,
+                                      float* out_buffer,
+                                      std::int32_t out_capacity,
+                                      void* user_data) = nullptr; // VA 0x562630
+    void (*ov_clear)(OggVorbisFileState* vf, void* user_data) = nullptr; // VA 0x5640c0
+    void* (*allocate_array)(std::size_t bytes, void* user_data) = nullptr; // VA 0x8f87c8
+    void (*delete_array)(void* block, void* user_data) = nullptr;          // 0x92d4a0
+    void (*free_block)(void* block, void* user_data) = nullptr;            // 0x92d3a4
+    void* (*copy_bytes)(void* dst, const void* src, std::size_t bytes, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Looks up sample_rate in the 9-entry standard sample-rate table (VA 0x9ee8f0),
+/// falling back to custom rate at format_state +0x08 (index 9) or -1 (original VA 0x55c9f0).
+std::int32_t audio_sample_rate_index(const DecodeFormatState* format_state,
+                                     std::int32_t sample_rate,
+                                     const AudioFormatTables& tables = {});
+
+/// Selects the first enabled encoding in [encoding_begin, encoding_end) from
+/// AudioDecoder::format_state.format_table for (config->channels - 1, rate_index),
+/// writing config->encoding from the encoding table (VA 0x9ee890) and returning 1 or 0
+/// (original VA 0x55ca20).
+std::int32_t audio_configuration_select(const AudioDecoder* decoder,
+                                        AudioConfigurationRequest* config,
+                                        std::int32_t encoding_begin,
+                                        std::int32_t encoding_end,
+                                        const AudioFormatTables& tables = {});
+
+/// Scans the 4x4 (16-entry) callback table (VA 0x9eea10..0x9eea50) for callback_address,
+/// returning 1 if present and 0 otherwise (original VA 0x58e7e0).
+int audio_callback_table_contains(std::uint32_t callback_address,
+                                  const std::uint32_t* callback_table);
+
+/// Validates decoder->stereo_callback_address (or fallback at +0x4ba4 when equal to
+/// kAudioSpecialCallbackAddress) against the callback table; sets +0x4ca4/+0x4ca8 = 1
+/// and returns 0 on match, or reports diagnostic (unless flags & 0x20), sets
+/// last_error = 0x25, and returns -1 (original VA 0x58e820).
+std::int32_t audio_selected_callback_validate(AudioDecoder* decoder,
+                                              const AudioCallbackValidateHooks& hooks);
+
+/// Copies 64 dwords into AudioDecoder +0x4ba4..+0x4ca3, sets +0x4ca4/+0x4ca8 = 1,
+/// overrides fallback slots (+0x4ba8/+0x4c68/+0x4c28) if +0x4ba4 differs from table[0],
+/// optionally reports diagnostic when unmuted and format_id != 0, and returns 1
+/// (original VA 0x58ea20, decode_worker_constant_init.S).
+std::int32_t audio_decoder_init_callback_table(AudioDecoder* decoder,
+                                               const AudioDecoderCallbackInitHooks& hooks);
+
+/// Initializes the 544-float synthesis window from the 257-entry signed base table
+/// (VA 0x9eed90) using gain from +0x4d68 (or +0x6eb8 when < 0.0) scaled by
+/// scale_constant (VA 0xa068c8), flipping sign every 64 steps (original VA 0x590c40).
+void audio_synthesis_window_initialize(const AudioDecoder* decoder,
+                                       const AudioSynthesisWindowHooks& hooks);
+
+/// Generates 63 float coefficients pow(base, (3 - i) / exponent_divisor) * row_scales[row_index]
+/// into out_row and returns out_row + 63 (original VA 0x5963d0).
+float* audio_coefficient_row_generate(AudioDecoder* decoder,
+                                      float* out_row,
+                                      std::int32_t row_index,
+                                      const AudioCoefficientRowHooks& hooks = {});
+
+/// Populates all 27 coefficient rows (each 63 floats + trailing 0 dword = 0x100 bytes)
+/// at AudioDecoder +0x3098..+0x4b97 (original VA 0x596390).
+void audio_coefficient_rows_initialize(AudioDecoder* decoder,
+                                       const AudioCoefficientRowsHooks& hooks = {});
+
+/// Prepares a DecodeWorkerThread request: resets text, frees old +0x3c/+0x44 buffers,
+/// zeroes +0x3c..+0x48 and +0x4c/+0x14c flags, assigns non-aliased path, opens and reads
+/// resource via manager/resource vslots, releases resource, and signals idle/request events
+/// (original VA 0x48d870, decode_request_prepare.S).
+bool decode_request_prepare(DecodeWorkerThread* worker,
+                            const InlineNarrowText* path_text,
+                            std::uint32_t request_value,
+                            const DecodeRequestPrepareHooks& hooks);
+
+/// Decodes an in-memory MP3 buffer into a dynamically grown float PCM buffer and extracts
+/// ID3v2 (with ID3v1 fallback) title/artist tags up to 256 bytes each
+/// (original VA 0x4f87e0, decode_worker_name_free.S).
+bool decode_mp3_buffer(const std::uint8_t* input_data,
+                       std::uint32_t input_size,
+                       std::uint32_t target_sample_rate,
+                       float** out_samples,
+                       std::uint32_t* out_sample_count,
+                       char* out_title,
+                       char* out_artist,
+                       const Mp3DecodeHooks& hooks);
+
+/// Decodes and resamples an in-memory Ogg Vorbis buffer using 2x128 KiB ping-pong scratch
+/// halves, flushing the resampler and freeing resampler sub-buffers in original order
+/// (original VA 0x4f8a90, decode_worker_record_destroy.S).
+bool decode_ogg_vorbis_buffer(const std::uint8_t* input_data,
+                              std::uint32_t input_size,
+                              std::uint32_t target_sample_rate,
+                              float** out_samples,
+                              std::uint32_t* out_sample_count,
+                              const OggDecodeHooks& hooks);
 
 } // namespace rr::recovered::decode_worker

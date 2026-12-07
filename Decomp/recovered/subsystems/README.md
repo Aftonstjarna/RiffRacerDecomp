@@ -150,13 +150,20 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `reference-*`), and `copy_retain_pointer_slot_range`.
 5. **`decode_worker/`** (`integrated`): `DecodeWorkerThread`
    (`construct_decode_worker`, `cleanup_decode_worker`,
-   `scalar_deleting_destructor`), unified `0x6FC8`-byte `AudioDecoder`
+   `scalar_deleting_destructor`, `decode_request_prepare`), in-memory MP3 + ID3
+   and Ogg Vorbis + ping-pong resample decode pipelines (`decode_mp3_buffer`,
+   `decode_ogg_vorbis_buffer`), unified `0x6FC8`-byte `AudioDecoder`
    lifecycle (`create_audio_decoder`, `reset_format_state`,
    `get_name_buffers`, `update_name_state`, `clear_decoder_metadata`,
    `audio_unavailable_callback`, `audio_decoder_reset_buffers`,
    `audio_decoder_reset_stream`, `audio_decoder_reset_state`,
    `audio_decoder_close_reset`; completes all `Decomp/native/audio_decoder_*.S`
-   routines), `AudioStorage` resize (`audio_storage_resize`), complete
+   routines), sample-rate/configuration/callback-table/synthesis-window/coefficient-row
+   initialization (`audio_sample_rate_index`, `audio_configuration_select`,
+   `audio_callback_table_contains`, `audio_selected_callback_validate`,
+   `audio_decoder_init_callback_table`, `audio_synthesis_window_initialize`,
+   `audio_coefficient_row_generate`, `audio_coefficient_rows_initialize`),
+   `AudioStorage` resize (`audio_storage_resize`), complete
    `AudioRecord32` and `AudioRecord36` metadata-array lifecycles
    (`audio_record32_{dispose_buffers,array_clear,append,remove_last}`,
    `audio_record36_{dispose_buffers,array_clear,append,remove_last}`; completes
@@ -181,9 +188,10 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    (`audio_unity_arrays_initialize`), even-entry index compaction
    (`audio_index_compact_even`), stereo bridge, and Q15 resample phase & output
    count (`audio_resample_phase_at_count`, `audio_resample_output_count`,
-   `source-246`..`source-2240` plus reviewed `Decomp/native/audio_*.S`;
-   completes the `audio-*` and `buffer-*` batch clusters as well as all
-   `Decomp/native/audio_{buffer,decoder,record32,record36}_*.S` routines).
+   `source-246`..`source-2240` plus reviewed `Decomp/native/audio_*.S` and
+   `Decomp/native/decode_*.S`; completes the `audio-*` and `buffer-*` batch
+   clusters as well as all `Decomp/native/audio_*.S` and non-EH
+   `Decomp/native/decode_*.S` routines).
 6. **`network/`** (`integrated`): `WsNetworkCloudStorage`, `WsNetworkHTTP`,
    `HttpConnection` reset, HTTP response string erase / request header append /
    prefix string construct (`construct_http_string_prefix`), cloud device

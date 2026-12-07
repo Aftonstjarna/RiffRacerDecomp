@@ -1,6 +1,7 @@
 #include "decode_worker.hpp"
 
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -3528,6 +3529,917 @@ void test_audio_buffer_append_and_commit_consumed() {
     }
 }
 
+void write_u32_le_test(std::uint8_t* dst, std::uint32_t value) {
+    dst[0] = static_cast<std::uint8_t>(value & 0xffu);
+    dst[1] = static_cast<std::uint8_t>((value >> 8u) & 0xffu);
+    dst[2] = static_cast<std::uint8_t>((value >> 16u) & 0xffu);
+    dst[3] = static_cast<std::uint8_t>((value >> 24u) & 0xffu);
+}
+
+void write_f64_test(std::uint8_t* dst, double value) {
+    std::memcpy(dst, &value, sizeof(value));
+}
+
+void test_audio_sample_rate_index_and_configuration_select() {
+    DecodeFormatState fmt{};
+    assert(audio_sample_rate_index(&fmt, 8000) == 0);
+    assert(audio_sample_rate_index(&fmt, 44100) == 7);
+    assert(audio_sample_rate_index(&fmt, 48000) == 8);
+    assert(audio_sample_rate_index(&fmt, 96000) == -1);
+    assert(audio_sample_rate_index(nullptr, 96000) == -1);
+    assert(audio_sample_rate_index(&fmt, 0) == -1);
+
+    // Custom rate at format_state +0x08 returns index 9.
+    write_u32_le_test(&fmt.unknown_08[0], 96000u);
+    assert(audio_sample_rate_index(&fmt, 96000) == 9);
+    assert(audio_sample_rate_index(&fmt, 32000) == 6);
+    assert(audio_sample_rate_index(&fmt, 88200) == -1);
+
+    // Custom sample-rate and encoding tables.
+    const std::int32_t custom_rates[kAudioSampleRateCount] = {
+        1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000};
+    const std::uint32_t custom_encs[kAudioEncodingCount] = {
+        0x101u, 0x102u, 0x103u, 0x104u, 0x105u, 0x106u,
+        0x107u, 0x108u, 0x109u, 0x10au, 0x10bu, 0x10cu};
+    AudioFormatTables tables{custom_rates, custom_encs};
+    assert(audio_sample_rate_index(&fmt, 5000, tables) == 4);
+
+    auto decoder = std::make_unique<AudioDecoder>();
+    write_u32_le_test(&decoder->format_state.unknown_08[0], 96000u);
+
+    // Enable stereo (channels=2 -> channel_index=1), custom rate (rate_index=9), encoding slot 5.
+    // Offset = (1 * 10 + 9) * 12 + 5 = 233.
+    decoder->format_state.format_table[233] = 1u;
+    // Also enable mono (channels=1 -> channel_index=0), rate 44100 (index 7), encoding slots 3 and 7.
+    decoder->format_state.format_table[(0 * 10 + 7) * 12 + 3] = 1u;
+    decoder->format_state.format_table[(0 * 10 + 7) * 12 + 7] = 1u;
+
+    AudioConfigurationRequest req{};
+    req.encoding = 0xdeadbeefu;
+    req.channels = 2;
+    req.sample_rate = 96000;
+    assert(audio_configuration_select(decoder.get(), &req, 0, 12, tables) == 1);
+    assert(req.encoding == 0x106u);
+
+    // Range excluding slot 5 fails and preserves req.encoding.
+    req.encoding = 0x12345678u;
+    assert(audio_configuration_select(decoder.get(), &req, 0, 5, tables) == 0);
+    assert(req.encoding == 0x12345678u);
+    assert(audio_configuration_select(decoder.get(), &req, 6, 6, tables) == 0);
+
+    // Default tables: mono 44100 picks first enabled slot in [4, 10) -> slot 7 (0x0004u).
+    req.channels = 1;
+    req.sample_rate = 44100;
+    assert(audio_configuration_select(decoder.get(), &req, 4, 10) == 1);
+    assert(req.encoding == 0x0004u);
+
+    // Unknown rate returns 0 and leaves req.encoding untouched.
+    req.sample_rate = 12345;
+    req.encoding = 0xfeedfaceu;
+    assert(audio_configuration_select(decoder.get(), &req, 0, 12) == 0);
+    assert(req.encoding == 0xfeedfaceu);
+}
+
+struct CallbackDiagEnv {
+    std::vector<std::int32_t> lines;
+    int init_diag_calls = 0;
+};
+
+void spy_callback_diag(std::int32_t line, void* user_data) {
+    auto* env = static_cast<CallbackDiagEnv*>(user_data);
+    env->lines.push_back(line);
+}
+
+void spy_init_diag(void* user_data) {
+    auto* env = static_cast<CallbackDiagEnv*>(user_data);
+    env->init_diag_calls += 1;
+}
+
+void test_audio_callback_table_validate_and_init() {
+    const std::uint32_t table16[kAudioCallbackTableEntries] = {
+        0x1000u, 0x1004u, 0x1008u, 0x100cu,
+        0x2000u, 0x2004u, 0x2008u, 0x200cu,
+        0x3000u, 0x3004u, 0x3008u, 0x300cu,
+        0x4000u, 0x4004u, 0x4008u, 0x400cu,
+    };
+    assert(audio_callback_table_contains(0x1000u, nullptr) == 0);
+    assert(audio_callback_table_contains(0x1000u, table16) == 1);
+    assert(audio_callback_table_contains(0x3008u, table16) == 1);
+    assert(audio_callback_table_contains(0x400cu, table16) == 1);
+    assert(audio_callback_table_contains(0x5000u, table16) == 0);
+
+    auto decoder = std::make_unique<AudioDecoder>();
+    CallbackDiagEnv env{};
+    AudioCallbackValidateHooks vhooks{table16, nullptr, &spy_callback_diag, &env};
+
+    // Direct stereo_callback_address match.
+    decoder->stereo_callback_address = 0x2008u;
+    assert(audio_selected_callback_validate(decoder.get(), vhooks) == 0);
+    assert(read_u32_le_test(&decoder->unknown_4BA4[0x4ca4u - 0x4ba4u]) == 1u);
+    assert(read_u32_le_test(&decoder->unknown_4BA4[0x4ca8u - 0x4ba4u]) == 1u);
+    assert(env.lines.empty());
+
+    // Special address 0x5ae540 falls back to dword at +0x4ba4.
+    write_u32_le_test(&decoder->unknown_4BA4[0x4ca4u - 0x4ba4u], 0u);
+    write_u32_le_test(&decoder->unknown_4BA4[0x4ca8u - 0x4ba4u], 0u);
+    write_u32_le_test(&decoder->unknown_4BA4[0], 0x400cu);
+    decoder->stereo_callback_address = kAudioSpecialCallbackAddress;
+    assert(audio_selected_callback_validate(decoder.get(), vhooks) == 0);
+    assert(read_u32_le_test(&decoder->unknown_4BA4[0x4ca4u - 0x4ba4u]) == 1u);
+    assert(read_u32_le_test(&decoder->unknown_4BA4[0x4ca8u - 0x4ba4u]) == 1u);
+
+    // Invalid callback with unmuted flags logs line 0x149 and sets last_error = 0x25.
+    decoder->stereo_callback_address = 0x9999u;
+    decoder->format_state.flags = 0u;
+    decoder->last_error = 0;
+    assert(audio_selected_callback_validate(decoder.get(), vhooks) == -1);
+    assert(decoder->last_error == kAudioInvalidCallbackStatus);
+    assert(env.lines.size() == 1u && env.lines[0] == kAudioCallbackValidateDiagnosticLine);
+
+    // Invalid callback with quiet flag (0x20) suppresses diagnostic.
+    decoder->format_state.flags = 0x20u;
+    decoder->last_error = 0;
+    assert(audio_selected_callback_validate(decoder.get(), vhooks) == -1);
+    assert(decoder->last_error == kAudioInvalidCallbackStatus);
+    assert(env.lines.size() == 1u);
+
+    // audio_decoder_init_callback_table (VA 0x58ea20): matching first entry.
+    std::uint32_t table64[kAudioCallbackInitDwordCount]{};
+    for (std::size_t i = 0u; i < kAudioCallbackInitDwordCount; ++i) {
+        table64[i] = 0x700000u + static_cast<std::uint32_t>(i * 4u);
+    }
+    decoder->format_state.flags = 0u;
+    decoder->format_state.format_id = 2;
+    AudioDecoderCallbackInitHooks ihooks{};
+    ihooks.source_table = table64;
+    ihooks.report_diagnostic = &spy_init_diag;
+    ihooks.user_data = &env;
+    assert(audio_decoder_init_callback_table(decoder.get(), ihooks) == 1);
+    for (std::size_t i = 0u; i < kAudioCallbackInitDwordCount; ++i) {
+        assert(read_u32_le_test(&decoder->unknown_4BA4[i * 4u]) == table64[i]);
+    }
+    assert(read_u32_le_test(&decoder->unknown_4BA4[0x4ca4u - 0x4ba4u]) == 1u);
+    assert(read_u32_le_test(&decoder->unknown_4BA4[0x4ca8u - 0x4ba4u]) == 1u);
+    assert(env.init_diag_calls == 1);
+
+    // Differing reference_first triggers fallback overrides at +0x4ba8/+0x4c68/+0x4c28;
+    // quiet flag suppresses diagnostic.
+    ihooks.has_reference_first = true;
+    ihooks.reference_first = 0xdead0000u;
+    decoder->format_state.flags = 0x20u;
+    assert(audio_decoder_init_callback_table(decoder.get(), ihooks) == 1);
+    assert(read_u32_le_test(&decoder->unknown_4BA4[0x4ba8u - 0x4ba4u]) ==
+           kAudioSpecialCallbackAddress);
+    assert(read_u32_le_test(&decoder->unknown_4BA4[0x4c68u - 0x4ba4u]) ==
+           kAudioFallbackCallback4c68);
+    assert(read_u32_le_test(&decoder->unknown_4BA4[0x4c28u - 0x4ba4u]) ==
+           kAudioFallbackCallback4c28);
+    assert(env.init_diag_calls == 1);
+
+    // format_id == 0 also suppresses diagnostic even when unmuted.
+    decoder->format_state.flags = 0u;
+    decoder->format_state.format_id = 0;
+    assert(audio_decoder_init_callback_table(decoder.get(), ihooks) == 1);
+    assert(env.init_diag_calls == 1);
+}
+
+void test_audio_synthesis_window_and_coefficient_rows() {
+    auto decoder = std::make_unique<AudioDecoder>();
+
+    // 1. audio_synthesis_window_initialize (VA 0x590c40).
+    std::int32_t intwinbase[kAudioSynthesisWindowBaseCount]{};
+    for (std::size_t i = 0u; i < kAudioSynthesisWindowBaseCount; ++i) {
+        intwinbase[i] = static_cast<std::int32_t>(i + 1u);
+    }
+
+    float decwin[kAudioSynthesisWindowFloatCount]{};
+    // Case A: +0x4d68 >= 0.0 -> uses +0x4d68 directly.
+    write_f64_test(&decoder->unknown_4D50[0x4d68u - 0x4d50u], 2.0);
+    write_f64_test(&decoder->unknown_6EB8[0], 100.0);
+    AudioSynthesisWindowHooks swhooks{decwin, intwinbase, 0.5};
+    audio_synthesis_window_initialize(decoder.get(), swhooks);
+    // gain = 2.0 * 0.5 = 1.0.
+    // step 0: dst_index=0, src=0 -> intwinbase[0]=1 -> decwin[0] = decwin[16] = 1.0f.
+    assert(decwin[0] == 1.0f);
+    // step 1: dst_index=32, src=1 -> intwinbase[1]=2 -> decwin[32] = decwin[48] = 2.0f.
+    assert(decwin[32] == 2.0f);
+    // step 64 (after sign flip at step 63): dst_index=2, src=64 -> intwinbase[64]=65 -> -65.0f.
+    assert(decwin[2] == -65.0f);
+    // step 256 (reverse start, 4 sign flips -> +1.0): dst_index=8, src=256 -> intwinbase[256]=257 -> +257.0f.
+    assert(decwin[8] == 257.0f);
+    // step 496 (k=15, j=16): dst_index = 15 + 16*32 = 527 < 528; src = 256 - (496 - 256) = 16 -> intwinbase[16]=17;
+    // sign flips at 63,127,191,255,319,383,447 (7 flips -> negative) -> decwin[527] = decwin[543] = -17.0f.
+    assert(decwin[527] == -17.0f);
+    assert(decwin[543] == -17.0f);
+
+    // Case B: +0x4d68 < 0.0 -> falls back to +0x6eb8 (4.0 * 0.5 = 2.0).
+    write_f64_test(&decoder->unknown_4D50[0x4d68u - 0x4d50u], -1.0);
+    write_f64_test(&decoder->unknown_6EB8[0], 4.0);
+    audio_synthesis_window_initialize(decoder.get(), swhooks);
+    assert(decwin[0] == 2.0f);
+    assert(decwin[2] == -130.0f);
+
+    // 2. audio_coefficient_row_generate (VA 0x5963d0) and audio_coefficient_rows_initialize (VA 0x596390).
+    double row_scales[kAudioCoefficientRowCount]{};
+    for (std::size_t r = 0u; r < kAudioCoefficientRowCount; ++r) {
+        row_scales[r] = static_cast<double>(r + 1u);
+    }
+
+    float single_row[kAudioCoefficientRowStrideFloats]{};
+    single_row[63] = 777.0f;
+    AudioCoefficientRowHooks rhooks{2.0, 4.0, row_scales, nullptr, nullptr};
+    float* end_ptr = audio_coefficient_row_generate(decoder.get(), single_row, 2, rhooks);
+    assert(end_ptr == &single_row[63]);
+    assert(single_row[63] == 777.0f); // generate itself does not touch slot 63
+    // i=0: exp=3/4, scale=3.0 -> float(pow(2.0, 0.75) * 3.0)
+    assert(single_row[0] == static_cast<float>(std::pow(2.0, 3.0 / 4.0) * 3.0));
+    // i=3: exp=0/4, scale=3.0 -> 3.0f
+    assert(single_row[3] == 3.0f);
+    // i=62: exp=-59/4, scale=3.0
+    assert(single_row[62] == static_cast<float>(std::pow(2.0, -59.0 / 4.0) * 3.0));
+
+    // Sentinel bytes immediately before +0x3098 and after +0x4b97 must remain untouched.
+    constexpr std::size_t kTableOff = 0x3098u - 0x2574u;
+    std::memset(decoder->unknown_2574, 0xA5, sizeof(decoder->unknown_2574));
+    AudioCoefficientRowsHooks rshooks{};
+    rshooks.row_hooks = rhooks;
+    audio_coefficient_rows_initialize(decoder.get(), rshooks);
+
+    assert(decoder->unknown_2574[kTableOff - 1u] == 0xA5u);
+    assert(decoder->unknown_2574[kTableOff + kAudioCoefficientRowCount * 0x100u] == 0xA5u);
+    for (std::size_t r = 0u; r < kAudioCoefficientRowCount; ++r) {
+        float row_vals[kAudioCoefficientRowStrideFloats]{};
+        std::memcpy(row_vals, &decoder->unknown_2574[kTableOff + r * 0x100u], sizeof(row_vals));
+        const double expected_scale = static_cast<double>(r + 1u);
+        assert(row_vals[3] == static_cast<float>(expected_scale));
+        assert(read_u32_le_test(&decoder->unknown_2574[kTableOff + r * 0x100u + 63u * 4u]) == 0u);
+    }
+}
+
+struct RequestPrepareTestEnv {
+    std::vector<std::string> events;
+    std::vector<void*> deleted_arrays;
+    std::string opened_path;
+    std::uint32_t opened_mode = 0;
+    DecodeRequestResource* resource_to_return = nullptr;
+    bool resource_valid = true;
+    std::uint32_t resource_bytes = 0;
+    std::vector<std::uint8_t> payload;
+    std::string heap_text;
+    std::uint32_t reset_event_handle = 0;
+    std::uint32_t set_event_handle = 0;
+    std::uint32_t destroyed_flag = 0;
+    std::vector<std::uint8_t> allocated;
+};
+
+void spy_req_reset_text(rr::recovered::InlineNarrowText* text, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("reset_text");
+    text->buffer[0] = 0u;
+    text->length = 0u;
+}
+
+void spy_req_delete_array(void* block, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("delete_array");
+    env->deleted_arrays.push_back(block);
+}
+
+void spy_req_assign_text(rr::recovered::InlineNarrowText* dst,
+                         const rr::recovered::InlineNarrowText* src,
+                         std::uint32_t offset,
+                         std::uint32_t count,
+                         void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    assert(offset == 0u && count == 0xffffffffu);
+    env->events.push_back("assign_text");
+    *dst = *src;
+}
+
+const char* spy_req_resolve_cstr(const rr::recovered::InlineNarrowText*, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("resolve_cstr");
+    return env->heap_text.c_str();
+}
+
+void spy_req_open(const char* path,
+                  std::uint32_t mode,
+                  DecodeRequestResource** out_res,
+                  void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("open_resource");
+    env->opened_path = path != nullptr ? path : "";
+    env->opened_mode = mode;
+    *out_res = env->resource_to_return;
+}
+
+bool spy_req_valid(DecodeRequestResource*, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("resource_valid");
+    return env->resource_valid;
+}
+
+std::uint32_t spy_req_size(DecodeRequestResource*, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("resource_size");
+    return env->resource_bytes;
+}
+
+void* spy_req_alloc(std::size_t bytes, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("alloc_array");
+    env->allocated.assign(bytes, 0u);
+    return env->allocated.data();
+}
+
+void spy_req_read(DecodeRequestResource*, void* dst, std::uint32_t bytes, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("resource_read");
+    if (bytes > 0u && !env->payload.empty()) {
+        std::memcpy(dst, env->payload.data(), bytes);
+    }
+}
+
+void spy_req_destroy(DecodeRequestResource*, std::uint32_t flag, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("destroy_resource");
+    env->destroyed_flag = flag;
+}
+
+std::int32_t spy_req_reset_event(std::uint32_t handle, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("reset_event");
+    env->reset_event_handle = handle;
+    return 1;
+}
+
+std::int32_t spy_req_set_event(std::uint32_t handle, void* ud) {
+    auto* env = static_cast<RequestPrepareTestEnv*>(ud);
+    env->events.push_back("set_event");
+    env->set_event_handle = handle;
+    return 1;
+}
+
+void test_decode_request_prepare() {
+    // 1. Happy path with SSO string, old buffers freed, resource destroyed before events.
+    {
+        DecodeWorkerThread worker{};
+        worker.request_event = 0x1111u;
+        worker.idle_event = 0x2222u;
+        worker.unknown_40 = 99u;
+        worker.unknown_48 = 77u;
+        worker.unknown_4c[0] = 0xAAu;
+        worker.unknown_4c[1] = 0x55u;
+        worker.unknown_4c[0x100] = 0xBBu;
+
+        int dummy_a = 1;
+        int dummy_b = 2;
+        void* buf_3c = &dummy_a;
+        void* buf_44 = &dummy_b;
+
+        rr::recovered::InlineNarrowText path{};
+        std::memcpy(path.buffer, "song.mp3", 9);
+        path.length = 8u;
+        path.capacity = 15u;
+
+        DecodeRequestResource res{};
+        res.ref_count = 1u;
+
+        RequestPrepareTestEnv env{};
+        env.resource_to_return = &res;
+        env.resource_valid = true;
+        env.resource_bytes = 4u;
+        env.payload = {0x10u, 0x20u, 0x30u, 0x40u};
+
+        DecodeRequestPrepareHooks hooks{};
+        hooks.buffer_3c = &buf_3c;
+        hooks.buffer_44 = &buf_44;
+        hooks.reset_text = &spy_req_reset_text;
+        hooks.delete_array = &spy_req_delete_array;
+        hooks.assign_text = &spy_req_assign_text;
+        hooks.resolve_text_cstr = &spy_req_resolve_cstr;
+        hooks.open_resource = &spy_req_open;
+        hooks.resource_is_valid = &spy_req_valid;
+        hooks.resource_size = &spy_req_size;
+        hooks.allocate_array = &spy_req_alloc;
+        hooks.resource_read = &spy_req_read;
+        hooks.destroy_resource = &spy_req_destroy;
+        hooks.reset_event = &spy_req_reset_event;
+        hooks.set_event = &spy_req_set_event;
+        hooks.user_data = &env;
+
+        assert(decode_request_prepare(&worker, &path, 0x42u, hooks));
+        assert(worker.unknown_38 == 0x42u);
+        assert(worker.unknown_3c == 0u && buf_3c == nullptr);
+        assert(worker.unknown_40 == 0u);
+        assert(worker.unknown_48 == 4u);
+        assert(buf_44 == env.allocated.data());
+        assert(env.allocated == env.payload);
+        assert(worker.unknown_4c[0] == 0u);
+        assert(worker.unknown_4c[1] == 0x55u);
+        assert(worker.unknown_4c[0x100] == 0u);
+        assert(env.deleted_arrays.size() == 2u && env.deleted_arrays[0] == &dummy_a &&
+               env.deleted_arrays[1] == &dummy_b);
+        assert(env.opened_path == "song.mp3" && env.opened_mode == 1u);
+        assert(res.ref_count == 0u && env.destroyed_flag == 1u);
+        assert(env.reset_event_handle == 0x2222u && env.set_event_handle == 0x1111u);
+        const std::vector<std::string> expected_order = {
+            "reset_text",       "delete_array",  "delete_array",
+            "assign_text",      "open_resource", "resource_valid",
+            "resource_size",    "alloc_array",   "resource_read",
+            "destroy_resource", "reset_event",   "set_event",
+        };
+        assert(env.events == expected_order);
+    }
+
+    // 2. Self-alias skips assign_text; heap text (capacity >= 16) uses resolve_text_cstr;
+    //    invalid resource releases without signaling events.
+    {
+        DecodeWorkerThread worker{};
+        worker.text.capacity = 32u;
+        DecodeRequestResource res{};
+        res.ref_count = 2u;
+
+        RequestPrepareTestEnv env{};
+        env.resource_to_return = &res;
+        env.resource_valid = false;
+        env.heap_text = "music/long_track_name_exceeds_sso.ogg";
+
+        DecodeRequestPrepareHooks hooks{};
+        hooks.reset_text = &spy_req_reset_text;
+        hooks.delete_array = &spy_req_delete_array;
+        hooks.assign_text = &spy_req_assign_text;
+        hooks.resolve_text_cstr = &spy_req_resolve_cstr;
+        hooks.open_resource = &spy_req_open;
+        hooks.resource_is_valid = &spy_req_valid;
+        hooks.destroy_resource = &spy_req_destroy;
+        hooks.reset_event = &spy_req_reset_event;
+        hooks.set_event = &spy_req_set_event;
+        hooks.user_data = &env;
+
+        assert(!decode_request_prepare(&worker, &worker.text, 7u, hooks));
+        assert(env.opened_path == env.heap_text);
+        // ref_count decremented 2 -> 1 so destroy_resource is NOT called.
+        assert(res.ref_count == 1u);
+        assert(env.reset_event_handle == 0u && env.set_event_handle == 0u);
+        const std::vector<std::string> expected_order = {
+            "reset_text", "delete_array", "delete_array",
+            "resolve_cstr", "open_resource", "resource_valid",
+        };
+        assert(env.events == expected_order);
+    }
+
+    // 3. Null resource returns false without calling resource_valid or destroy_resource.
+    {
+        DecodeWorkerThread worker{};
+        RequestPrepareTestEnv env{};
+        env.resource_to_return = nullptr;
+        DecodeRequestPrepareHooks hooks{};
+        hooks.delete_array = &spy_req_delete_array;
+        hooks.open_resource = &spy_req_open;
+        hooks.resource_is_valid = &spy_req_valid;
+        hooks.destroy_resource = &spy_req_destroy;
+        hooks.user_data = &env;
+        assert(!decode_request_prepare(&worker, &worker.text, 0u, hooks));
+        assert(env.events.size() == 3u && env.events[2] == "open_resource");
+    }
+}
+
+struct Mp3TestEnv {
+    std::vector<std::string> events;
+    bool fail_create = false;
+    std::int32_t fmt_err = 0;
+    std::int32_t append_rc = 0;
+    std::int32_t query_len = 5;
+    std::size_t chunk_step = 0;
+    std::vector<std::vector<float>> chunks;
+    bool inject_interrupted = false;
+    AudioId3v1Metadata* id3v1 = nullptr;
+    AudioId3v2Metadata* id3v2 = nullptr;
+    std::uint32_t observed_rate = 0;
+    std::vector<std::size_t> alloc_sizes;
+    int delete_array_calls = 0;
+};
+
+void spy_mp3_init1(void* ud) { static_cast<Mp3TestEnv*>(ud)->events.push_back("init1"); }
+void spy_mp3_init2(void* ud) { static_cast<Mp3TestEnv*>(ud)->events.push_back("init2"); }
+void spy_mp3_init3(void* ud) { static_cast<Mp3TestEnv*>(ud)->events.push_back("init3"); }
+
+AudioDecoder* spy_mp3_create(std::uint32_t ready, void* ud) {
+    auto* env = static_cast<Mp3TestEnv*>(ud);
+    assert(ready == 1u);
+    env->events.push_back("create");
+    if (env->fail_create) {
+        return nullptr;
+    }
+    auto* d = static_cast<AudioDecoder*>(std::calloc(1u, sizeof(AudioDecoder)));
+    d->last_error = kAudioNeedMoreStatus;
+    return d;
+}
+
+std::int32_t spy_mp3_close_reset(AudioDecoder*, void* ud) {
+    static_cast<Mp3TestEnv*>(ud)->events.push_back("close_reset");
+    return 0;
+}
+
+void spy_mp3_init_feed(AudioDecoder* d, void* ud) {
+    auto* env = static_cast<Mp3TestEnv*>(ud);
+    assert(d->backend_table_address == kAudioFeedBackendTableAddress);
+    assert(d->stream_flags == 0u);
+    env->events.push_back("init_feed");
+}
+
+int spy_mp3_reset_fmt(AudioDecoder*, void* ud) {
+    static_cast<Mp3TestEnv*>(ud)->events.push_back("reset_fmt");
+    return 0;
+}
+
+std::int32_t spy_mp3_cfg_fmt(AudioDecoder*, std::uint32_t rate, void* ud) {
+    auto* env = static_cast<Mp3TestEnv*>(ud);
+    env->observed_rate = rate;
+    env->events.push_back("cfg_fmt");
+    return env->fmt_err;
+}
+
+std::int32_t spy_mp3_append(AudioDecoder*, const void*, std::int32_t, void* ud) {
+    auto* env = static_cast<Mp3TestEnv*>(ud);
+    env->events.push_back("append");
+    return env->append_rc;
+}
+
+std::int32_t spy_mp3_query_len(AudioDecoder*, void* ud) {
+    auto* env = static_cast<Mp3TestEnv*>(ud);
+    env->events.push_back("query_len");
+    return env->query_len;
+}
+
+std::int32_t spy_mp3_decode_chunk(AudioDecoder*,
+                                  const void** out_chunk,
+                                  std::uint32_t* out_bytes,
+                                  void* ud) {
+    auto* env = static_cast<Mp3TestEnv*>(ud);
+    if (env->inject_interrupted) {
+        env->inject_interrupted = false;
+        *out_chunk = nullptr;
+        *out_bytes = 0u;
+        return kNameStateInterruptedStatus;
+    }
+    if (env->chunk_step < env->chunks.size()) {
+        const auto& c = env->chunks[env->chunk_step++];
+        *out_chunk = c.data();
+        *out_bytes = static_cast<std::uint32_t>(c.size() * sizeof(float));
+        return 0;
+    }
+    *out_chunk = nullptr;
+    *out_bytes = 0u;
+    return 0;
+}
+
+std::int32_t spy_mp3_get_id3(AudioDecoder*,
+                             AudioId3v1Metadata** out_v1,
+                             AudioId3v2Metadata** out_v2,
+                             void* ud) {
+    auto* env = static_cast<Mp3TestEnv*>(ud);
+    *out_v1 = env->id3v1;
+    *out_v2 = env->id3v2;
+    env->events.push_back("get_id3");
+    return 0;
+}
+
+void spy_mp3_destroy(AudioDecoder*, void* ud) {
+    static_cast<Mp3TestEnv*>(ud)->events.push_back("destroy");
+}
+
+void spy_mp3_free_dec(void* p, void* ud) {
+    static_cast<Mp3TestEnv*>(ud)->events.push_back("free_dec");
+    std::free(p);
+}
+
+void* spy_mp3_alloc_arr(std::size_t bytes, void* ud) {
+    auto* env = static_cast<Mp3TestEnv*>(ud);
+    env->alloc_sizes.push_back(bytes);
+    return std::malloc(bytes > 0u ? bytes : 4u);
+}
+
+void spy_mp3_del_arr(void* p, void* ud) {
+    static_cast<Mp3TestEnv*>(ud)->delete_array_calls += 1;
+    std::free(p);
+}
+
+void test_decode_mp3_buffer() {
+    // 1. Happy path: runs one-time init, handles -11 interrupted, grows buffer (+cap/5),
+    //    prefers ID3v2 over ID3v1, cleans up in original order.
+    {
+        std::uint32_t init_flag = 0u;
+        Mp3TestEnv env{};
+        env.query_len = 5; // initial cap 5 floats; growth -> 5 + 5/5 = 6 floats
+        env.inject_interrupted = true;
+        env.chunks = {
+            {1.0f, 2.0f, 3.0f, 4.0f},
+            {5.0f, 6.0f},
+        };
+
+        std::uint8_t v2_title_bytes[] = "Neon Riff";
+        std::uint8_t v2_artist_bytes[] = "Foam Engine";
+        AudioStorage v2_title{v2_title_bytes, 10u, 10u};
+        AudioStorage v2_artist{v2_artist_bytes, 12u, 12u};
+        AudioId3v2Metadata id3v2{3u, &v2_title, &v2_artist};
+        AudioId3v1Metadata id3v1{};
+        std::memcpy(id3v1.title, "FallbackTitle", 14);
+        std::memcpy(id3v1.artist, "FallbackArtist", 15);
+        env.id3v1 = &id3v1;
+        env.id3v2 = &id3v2;
+
+        Mp3DecodeHooks hooks{};
+        hooks.initialized_flag = &init_flag;
+        hooks.init_stage_1 = &spy_mp3_init1;
+        hooks.init_stage_2 = &spy_mp3_init2;
+        hooks.init_stage_3 = &spy_mp3_init3;
+        hooks.create_decoder = &spy_mp3_create;
+        hooks.close_reset = &spy_mp3_close_reset;
+        hooks.init_feed_backend = &spy_mp3_init_feed;
+        hooks.reset_format_state_fn = &spy_mp3_reset_fmt;
+        hooks.configure_format = &spy_mp3_cfg_fmt;
+        hooks.append_buffer = &spy_mp3_append;
+        hooks.query_length = &spy_mp3_query_len;
+        hooks.decode_chunk = &spy_mp3_decode_chunk;
+        hooks.get_id3 = &spy_mp3_get_id3;
+        hooks.destroy_decoder = &spy_mp3_destroy;
+        hooks.free_decoder = &spy_mp3_free_dec;
+        hooks.allocate_array = &spy_mp3_alloc_arr;
+        hooks.delete_array = &spy_mp3_del_arr;
+        hooks.user_data = &env;
+
+        const std::uint8_t mp3_bytes[4] = {0xffu, 0xfbu, 0x90u, 0x00u};
+        float* pcm = nullptr;
+        std::uint32_t sample_count = 0u;
+        char title[256]{};
+        char artist[256]{};
+
+        assert(decode_mp3_buffer(mp3_bytes, 4u, 44100u, &pcm, &sample_count, title, artist, hooks));
+        assert(init_flag == 1u);
+        assert(sample_count == 6u);
+        assert(pcm != nullptr);
+        for (std::uint32_t i = 0u; i < 6u; ++i) {
+            assert(pcm[i] == static_cast<float>(i + 1u));
+        }
+        assert(std::strcmp(title, "Neon Riff") == 0);
+        assert(std::strcmp(artist, "Foam Engine") == 0);
+        // Initial allocation 5*4=20 bytes, growth 6*4=24 bytes, old buffer freed once.
+        assert(env.alloc_sizes.size() == 2u && env.alloc_sizes[0] == 20u &&
+               env.alloc_sizes[1] == 24u);
+        assert(env.delete_array_calls == 1);
+        std::free(pcm);
+
+        const std::vector<std::string> expected_events = {
+            "init1", "init2", "init3", "create", "close_reset", "init_feed",
+            "reset_fmt", "cfg_fmt", "append", "query_len", "get_id3",
+            "close_reset", "destroy", "free_dec",
+        };
+        assert(env.events == expected_events);
+
+        // 2. Second call skips init1..3, query_length == 0 defaults to rate * 0x3c0,
+        //    and falls back to ID3v1 when ID3v2 is absent.
+        env.events.clear();
+        env.alloc_sizes.clear();
+        env.chunk_step = 0u;
+        env.chunks = {{9.0f}};
+        env.query_len = 0;
+        env.id3v2 = nullptr;
+        pcm = nullptr;
+        sample_count = 0u;
+        std::memset(title, 0, sizeof(title));
+        std::memset(artist, 0, sizeof(artist));
+        assert(decode_mp3_buffer(mp3_bytes, 0u, 100u, &pcm, &sample_count, title, artist, hooks));
+        assert(sample_count == 1u && pcm[0] == 9.0f);
+        assert(env.alloc_sizes.size() == 1u && env.alloc_sizes[0] == 100u * 0x3c0u * 4u);
+        assert(std::strcmp(title, "FallbackTitle") == 0);
+        assert(std::strcmp(artist, "FallbackArtist") == 0);
+        assert(env.events[0] == "create"); // init1..3 skipped
+        std::free(pcm);
+    }
+
+    // 3. Error paths: null decoder, format error, null input with nonzero size, negative length.
+    {
+        std::uint32_t init_flag = 1u;
+        Mp3TestEnv env{};
+        Mp3DecodeHooks hooks{};
+        hooks.initialized_flag = &init_flag;
+        hooks.create_decoder = &spy_mp3_create;
+        hooks.close_reset = &spy_mp3_close_reset;
+        hooks.init_feed_backend = &spy_mp3_init_feed;
+        hooks.reset_format_state_fn = &spy_mp3_reset_fmt;
+        hooks.configure_format = &spy_mp3_cfg_fmt;
+        hooks.append_buffer = &spy_mp3_append;
+        hooks.query_length = &spy_mp3_query_len;
+        hooks.destroy_decoder = &spy_mp3_destroy;
+        hooks.free_decoder = &spy_mp3_free_dec;
+        hooks.user_data = &env;
+
+        env.fail_create = true;
+        assert(!decode_mp3_buffer(nullptr, 0u, 44100u, nullptr, nullptr, nullptr, nullptr, hooks));
+        assert(env.events.size() == 2u && env.events[0] == "create" && env.events[1] == "reset_fmt");
+
+        env.fail_create = false;
+        env.fmt_err = 7;
+        assert(!decode_mp3_buffer(nullptr, 0u, 44100u, nullptr, nullptr, nullptr, nullptr, hooks));
+
+        env.fmt_err = 0;
+        assert(!decode_mp3_buffer(nullptr, 16u, 44100u, nullptr, nullptr, nullptr, nullptr, hooks));
+
+        env.query_len = -1;
+        const std::uint8_t b = 0u;
+        assert(!decode_mp3_buffer(&b, 1u, 44100u, nullptr, nullptr, nullptr, nullptr, hooks));
+    }
+}
+
+struct OggTestEnv {
+    std::int32_t open_rc = 0;
+    std::int32_t seekable = 1;
+    std::int32_t links = 3;
+    std::int32_t current_link = 2;
+    OggVorbisInfo infos[3]{};
+    std::int64_t total_pcm = 10;
+    double opened_ratio = 0.0;
+    OggResamplerState* resampler = nullptr;
+    std::size_t read_call = 0;
+    std::vector<std::vector<float>> read_batches;
+    std::vector<std::int32_t> read_max_requests;
+    std::vector<std::int32_t> process_in_counts;
+    std::vector<std::int32_t> process_last_flags;
+    std::vector<void*> free_order;
+    bool deleted_scratch = false;
+    bool cleared_ov = false;
+    OggVorbisCallbackTable observed_callbacks{};
+};
+
+std::int32_t spy_ogg_open(OggMemoryStream* stream,
+                          OggVorbisFileState* vf,
+                          const OggVorbisCallbackTable& callbacks,
+                          void* ud) {
+    auto* env = static_cast<OggTestEnv*>(ud);
+    assert(stream->position == 0u);
+    env->observed_callbacks = callbacks;
+    if (env->open_rc < 0) {
+        return env->open_rc;
+    }
+    vf->seekable = env->seekable;
+    vf->links = env->links;
+    vf->current_link = env->current_link;
+    vf->vi = env->infos;
+    return 0;
+}
+
+std::int64_t spy_ogg_pcm_total(OggVorbisFileState*, std::int32_t link, void* ud) {
+    assert(link == -1);
+    return static_cast<OggTestEnv*>(ud)->total_pcm;
+}
+
+OggResamplerState* spy_ogg_resampler_open(double ratio, void* ud) {
+    auto* env = static_cast<OggTestEnv*>(ud);
+    env->opened_ratio = ratio;
+    return env->resampler;
+}
+
+std::int32_t spy_ogg_read(OggVorbisFileState*,
+                          float* dst,
+                          std::int32_t max_samples,
+                          void* ud) {
+    auto* env = static_cast<OggTestEnv*>(ud);
+    env->read_max_requests.push_back(max_samples);
+    if (env->read_call >= env->read_batches.size()) {
+        return 0;
+    }
+    const auto& batch = env->read_batches[env->read_call++];
+    std::memcpy(dst, batch.data(), batch.size() * sizeof(float));
+    return static_cast<std::int32_t>(batch.size());
+}
+
+std::int32_t spy_ogg_process(OggResamplerState*,
+                             double,
+                             const float* in_buffer,
+                             std::int32_t in_count,
+                             std::int32_t last_flag,
+                             std::int32_t* in_used,
+                             float* out_buffer,
+                             std::int32_t out_capacity,
+                             void* ud) {
+    auto* env = static_cast<OggTestEnv*>(ud);
+    env->process_in_counts.push_back(in_count);
+    env->process_last_flags.push_back(last_flag);
+    if (last_flag == 0 && env->process_in_counts.size() == 1u) {
+        // Consume 3 of 5 samples on the first batch, leaving 2 samples to ping-pong carry.
+        *in_used = 3;
+        const std::int32_t n = 3 <= out_capacity ? 3 : out_capacity;
+        for (std::int32_t i = 0; i < n; ++i) {
+            out_buffer[i] = in_buffer[i] * 10.0f;
+        }
+        return n;
+    }
+    *in_used = in_count;
+    const std::int32_t n = in_count <= out_capacity ? in_count : out_capacity;
+    for (std::int32_t i = 0; i < n; ++i) {
+        out_buffer[i] = in_buffer[i] * 10.0f;
+    }
+    return n;
+}
+
+void spy_ogg_clear(OggVorbisFileState*, void* ud) {
+    static_cast<OggTestEnv*>(ud)->cleared_ov = true;
+}
+
+void spy_ogg_del_arr(void* block, void* ud) {
+    static_cast<OggTestEnv*>(ud)->deleted_scratch = true;
+    std::free(block);
+}
+
+void spy_ogg_free(void* block, void* ud) {
+    static_cast<OggTestEnv*>(ud)->free_order.push_back(block);
+}
+
+void test_decode_ogg_vorbis_buffer() {
+    // 1. Open failure returns false without touching outputs or calling ov_clear.
+    {
+        OggTestEnv env{};
+        env.open_rc = -132;
+        OggDecodeHooks hooks{};
+        hooks.open_callbacks = &spy_ogg_open;
+        hooks.ov_clear = &spy_ogg_clear;
+        hooks.user_data = &env;
+
+        float* out = nullptr;
+        std::uint32_t count = 77u;
+        assert(!decode_ogg_vorbis_buffer(nullptr, 0u, 44100u, &out, &count, hooks));
+        assert(out == nullptr && count == 77u && !env.cleared_ov);
+        assert(env.observed_callbacks.read_address == kOggMemoryReadCallbackAddress);
+        assert(env.observed_callbacks.seek_address == kOggMemorySeekCallbackAddress);
+        assert(env.observed_callbacks.close_address == kOggMemoryCloseCallbackAddress);
+        assert(env.observed_callbacks.tell_address == kOggMemoryTellCallbackAddress);
+    }
+
+    // 2. Happy path: multi-link vi selection, ping-pong residual carry-over,
+    //    final last_flag=1 flush, exact 5-step resampler free order, and ov_clear.
+    {
+        OggTestEnv env{};
+        env.infos[0].rate = 11025;
+        env.infos[1].rate = 22050;
+        env.infos[2].rate = 22050; // selected when seekable!=0 && links>=3 && current_link==2
+        env.total_pcm = 8;         // 8 * (44100 / 22050) = 16 output capacity
+        env.read_batches = {
+            {1.0f, 2.0f, 3.0f, 4.0f, 5.0f}, // consumes 3, carries {4, 5}
+            {6.0f, 7.0f},                   // appends after {4, 5} -> {4, 5, 6, 7}, consumes all 4
+        };
+
+        int tag00 = 0, tag04 = 0, tag2c = 0, tag40 = 0;
+        OggResamplerState resampler{};
+        resampler.field_00 = &tag00;
+        resampler.field_04 = &tag04;
+        resampler.field_2c = &tag2c;
+        resampler.field_40 = &tag40;
+        env.resampler = &resampler;
+
+        OggDecodeHooks hooks{};
+        hooks.open_callbacks = &spy_ogg_open;
+        hooks.pcm_total = &spy_ogg_pcm_total;
+        hooks.resampler_open = &spy_ogg_resampler_open;
+        hooks.read_samples = &spy_ogg_read;
+        hooks.resampler_process = &spy_ogg_process;
+        hooks.ov_clear = &spy_ogg_clear;
+        hooks.delete_array = &spy_ogg_del_arr;
+        hooks.free_block = &spy_ogg_free;
+        hooks.user_data = &env;
+
+        const std::uint8_t ogg_bytes[4] = {'O', 'g', 'g', 'S'};
+        float* out = nullptr;
+        std::uint32_t count = 0u;
+        assert(decode_ogg_vorbis_buffer(ogg_bytes, 4u, 44100u, &out, &count, hooks));
+        assert(env.opened_ratio == 2.0);
+        assert(count == 7u);
+        assert(out != nullptr);
+        for (std::uint32_t i = 0u; i < 7u; ++i) {
+            assert(out[i] == static_cast<float>(i + 1u) * 10.0f);
+        }
+        std::free(out);
+
+        // Read max sizes: first 0x8000, second 0x8000 - 2 (leftover=2), third 0x8000 (leftover=0).
+        assert(env.read_max_requests.size() == 3u);
+        assert(env.read_max_requests[0] == kOggReadChunkSamples);
+        assert(env.read_max_requests[1] == kOggReadChunkSamples - 2);
+        assert(env.read_max_requests[2] == kOggReadChunkSamples);
+
+        // Process calls: (5, last=0), (4, last=0), (0, last=1).
+        assert(env.process_in_counts == std::vector<std::int32_t>({5, 4, 0}));
+        assert(env.process_last_flags == std::vector<std::int32_t>({0, 0, 1}));
+
+        assert(env.deleted_scratch);
+        assert(env.cleared_ov);
+        // Exact 5-call free order at 0x4f8d65..0x4f8d8a: +0x2c, +0x40, +0x00, +0x04, resampler.
+        const std::vector<void*> expected_frees = {
+            &tag2c, &tag40, &tag00, &tag04, &resampler};
+        assert(env.free_order == expected_frees);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3566,6 +4478,12 @@ int main() {
     test_audio_record36_lifecycle();
     test_audio_decoder_reset_stream();
     test_audio_buffer_append_and_commit_consumed();
+    test_audio_sample_rate_index_and_configuration_select();
+    test_audio_callback_table_validate_and_init();
+    test_audio_synthesis_window_and_coefficient_rows();
+    test_decode_request_prepare();
+    test_decode_mp3_buffer();
+    test_decode_ogg_vorbis_buffer();
     std::printf("PASS: test-decode-worker\n");
     return 0;
 }

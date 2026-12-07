@@ -1,5 +1,6 @@
 #include "decode_worker.hpp"
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -70,6 +71,71 @@ std::uint32_t read_u32_le(const std::uint8_t* src) {
 void write_f64(std::uint8_t* dst, double value) {
     std::memcpy(dst, &value, sizeof(value));
 }
+
+double read_f64(const std::uint8_t* src) {
+    double value = 0.0;
+    std::memcpy(&value, src, sizeof(value));
+    return value;
+}
+
+double toggle_f64_sign_bit(double value) {
+    std::uint64_t bits = 0u;
+    std::memcpy(&bits, &value, sizeof(bits));
+    bits ^= 0x8000000000000000ull;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+std::size_t saturating_mul4_u32(std::uint32_t count) {
+    if (count > 0x3fffffffu) {
+        return 0xffffffffu;
+    }
+    return static_cast<std::size_t>(count) * 4u;
+}
+
+char* copy_cstr_bounded(char* dst, const char* src, std::size_t max_bytes) {
+    std::size_t i = 0u;
+    for (; i < max_bytes && src[i] != '\0'; ++i) {
+        dst[i] = src[i];
+    }
+    for (; i < max_bytes; ++i) {
+        dst[i] = '\0';
+    }
+    return dst;
+}
+
+constexpr std::int32_t kDefaultSampleRates[kAudioSampleRateCount] = {
+    8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000,
+};
+
+constexpr std::uint32_t kDefaultEncodingTable[kAudioEncodingCount] = {
+    0x00d0u, 0x0001u, 0x0080u, 0x0020u, 0x0010u, 0x0040u,
+    0x0008u, 0x0004u, 0x0002u, 0x0200u, 0x0400u, 0x0100u,
+};
+
+struct RequestResourceGuard {
+    DecodeRequestResource** slot = nullptr;
+    void (*destroy_resource)(DecodeRequestResource* resource,
+                             std::uint32_t delete_flag,
+                             void* user_data) = nullptr;
+    void* user_data = nullptr;
+
+    void release() noexcept {
+        if (slot == nullptr || *slot == nullptr) {
+            return;
+        }
+        DecodeRequestResource* const res = *slot;
+        res->ref_count -= 1u;
+        if (res->ref_count == 0u && destroy_resource != nullptr) {
+            destroy_resource(res, 1u, user_data);
+        }
+        *slot = nullptr;
+    }
+
+    ~RequestResourceGuard() noexcept {
+        release();
+    }
+};
 
 void* alloc_audio_block(std::size_t bytes, const AudioAllocatorHooks& hooks) {
     if (hooks.allocate_block != nullptr) {
@@ -1606,6 +1672,703 @@ void audio_buffer_commit_consumed(AudioChunkBuffer* buffer,
     }
     buffer->first = node;
     buffer->saved_cursor = buffer->cursor;
+}
+
+std::int32_t audio_sample_rate_index(const DecodeFormatState* format_state,
+                                     std::int32_t sample_rate,
+                                     const AudioFormatTables& tables) {
+    const std::int32_t* const rates =
+        tables.sample_rates != nullptr ? tables.sample_rates : kDefaultSampleRates;
+    for (std::int32_t i = 0; i < static_cast<std::int32_t>(kAudioSampleRateCount); ++i) {
+        if (rates[i] == sample_rate) {
+            return i;
+        }
+    }
+    if (format_state != nullptr) {
+        const std::int32_t custom_rate = signed_word(read_u32_le(&format_state->unknown_08[0]));
+        if (custom_rate != 0 && custom_rate == sample_rate) {
+            return static_cast<std::int32_t>(kAudioSampleRateCount);
+        }
+    }
+    return -1;
+}
+
+std::int32_t audio_configuration_select(const AudioDecoder* decoder,
+                                        AudioConfigurationRequest* config,
+                                        std::int32_t encoding_begin,
+                                        std::int32_t encoding_end,
+                                        const AudioFormatTables& tables) {
+    if (decoder == nullptr || config == nullptr) {
+        return 0;
+    }
+    const std::int32_t channel_index = sub32(config->channels, 1);
+    const std::int32_t rate_index =
+        audio_sample_rate_index(&decoder->format_state, config->sample_rate, tables);
+    if (rate_index < 0 || encoding_begin >= encoding_end) {
+        return 0;
+    }
+
+    // Original address math: decoder + 0x6dc8 + 12 * (10 * (channels - 1) + rate_index) + enc.
+    const std::int64_t row_base =
+        (static_cast<std::int64_t>(channel_index) * 10 + static_cast<std::int64_t>(rate_index)) *
+        static_cast<std::int64_t>(kAudioEncodingCount);
+    const std::uint32_t* const encodings =
+        tables.encoding_table != nullptr ? tables.encoding_table : kDefaultEncodingTable;
+
+    for (std::int32_t enc = encoding_begin; enc < encoding_end; ++enc) {
+        const std::int64_t table_offset = row_base + static_cast<std::int64_t>(enc);
+        if (table_offset < 0 ||
+            table_offset >= static_cast<std::int64_t>(sizeof(decoder->format_state.format_table))) {
+            continue;
+        }
+        if (decoder->format_state.format_table[static_cast<std::size_t>(table_offset)] != 0u) {
+            config->encoding = encodings[static_cast<std::size_t>(enc)];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int audio_callback_table_contains(std::uint32_t callback_address,
+                                  const std::uint32_t* callback_table) {
+    if (callback_table == nullptr) {
+        return 0;
+    }
+    // 4 rows x 4 dwords = 16 entries (original VA 0x9eea10..0x9eea50).
+    for (std::size_t row = 0u; row < 4u; ++row) {
+        for (std::size_t col = 0u; col < 4u; ++col) {
+            if (callback_table[row * 4u + col] == callback_address) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+std::int32_t audio_selected_callback_validate(AudioDecoder* decoder,
+                                              const AudioCallbackValidateHooks& hooks) {
+    if (decoder == nullptr) {
+        return -1;
+    }
+    std::uint32_t candidate = decoder->stereo_callback_address;
+    if (candidate == kAudioSpecialCallbackAddress) {
+        candidate = read_u32_le(&decoder->unknown_4BA4[0]);
+    }
+    const int found =
+        hooks.table_contains != nullptr
+            ? hooks.table_contains(candidate, hooks.user_data)
+            : audio_callback_table_contains(candidate, hooks.callback_table);
+    if (found != 0) {
+        write_u32_le(&decoder->unknown_4BA4[0x4ca4u - 0x4ba4u], 1u);
+        write_u32_le(&decoder->unknown_4BA4[0x4ca8u - 0x4ba4u], 1u);
+        return 0;
+    }
+    if ((decoder->format_state.flags & 0x20u) == 0u && hooks.report_diagnostic != nullptr) {
+        hooks.report_diagnostic(kAudioCallbackValidateDiagnosticLine, hooks.user_data);
+    }
+    decoder->last_error = kAudioInvalidCallbackStatus;
+    return -1;
+}
+
+std::int32_t audio_decoder_init_callback_table(AudioDecoder* decoder,
+                                               const AudioDecoderCallbackInitHooks& hooks) {
+    if (decoder == nullptr) {
+        return 0;
+    }
+    std::uint32_t copied[kAudioCallbackInitDwordCount]{};
+    if (hooks.copy_table != nullptr) {
+        hooks.copy_table(copied, hooks.source_table, hooks.user_data);
+    } else if (hooks.source_table != nullptr) {
+        std::memcpy(copied, hooks.source_table, sizeof(copied));
+    }
+    for (std::size_t i = 0u; i < kAudioCallbackInitDwordCount; ++i) {
+        write_u32_le(&decoder->unknown_4BA4[i * 4u], copied[i]);
+    }
+
+    write_u32_le(&decoder->unknown_4BA4[0x4ca4u - 0x4ba4u], 1u);
+    write_u32_le(&decoder->unknown_4BA4[0x4ca8u - 0x4ba4u], 1u);
+
+    const std::uint32_t stored_first = read_u32_le(&decoder->unknown_4BA4[0]);
+    const std::uint32_t reference_first =
+        hooks.has_reference_first
+            ? hooks.reference_first
+            : (hooks.source_table != nullptr ? hooks.source_table[0] : 0u);
+    if (stored_first != reference_first) {
+        write_u32_le(&decoder->unknown_4BA4[0x4ba8u - 0x4ba4u], kAudioSpecialCallbackAddress);
+        write_u32_le(&decoder->unknown_4BA4[0x4c68u - 0x4ba4u], kAudioFallbackCallback4c68);
+        write_u32_le(&decoder->unknown_4BA4[0x4c28u - 0x4ba4u], kAudioFallbackCallback4c28);
+    }
+
+    if ((decoder->format_state.flags & 0x20u) == 0u &&
+        decoder->format_state.format_id != 0 &&
+        hooks.report_diagnostic != nullptr) {
+        hooks.report_diagnostic(hooks.user_data);
+    }
+    return 1;
+}
+
+void audio_synthesis_window_initialize(const AudioDecoder* decoder,
+                                       const AudioSynthesisWindowHooks& hooks) {
+    if (decoder == nullptr || hooks.synthesis_window == nullptr || hooks.intwinbase == nullptr) {
+        return;
+    }
+    double gain = read_f64(&decoder->unknown_4D50[0x4d68u - 0x4d50u]);
+    if (gain < 0.0) {
+        gain = read_f64(&decoder->unknown_6EB8[0]);
+    }
+    gain *= hooks.scale_constant;
+
+    std::int32_t dst_index = 0; // ecx (float index)
+    std::int32_t src_index = 0; // edi (0..255 forward, then 256..1 reverse)
+
+    // Forward pass: edx = 0..255, reads intwinbase[0..255].
+    for (std::int32_t step = 0; step < 0x100; ++step) {
+        if (dst_index < 0x210) {
+            const float value =
+                static_cast<float>(static_cast<double>(hooks.intwinbase[src_index]) * gain);
+            hooks.synthesis_window[dst_index] = value;
+            hooks.synthesis_window[dst_index + 16] = value;
+        }
+        if ((step & 0x1f) == 0x1f) {
+            dst_index -= 0x3ff;
+        }
+        if ((step & 0x3f) == 0x3f) {
+            gain = toggle_f64_sign_bit(gain);
+        }
+        ++src_index;
+        dst_index += 0x20;
+    }
+
+    // Reverse pass: edx = 256..511, reads intwinbase[256..1].
+    for (std::int32_t step = 0x100; step < 0x200; ++step) {
+        if (dst_index < 0x210) {
+            const float value =
+                static_cast<float>(static_cast<double>(hooks.intwinbase[src_index]) * gain);
+            hooks.synthesis_window[dst_index] = value;
+            hooks.synthesis_window[dst_index + 16] = value;
+        }
+        if ((step % 32) == 31) {
+            dst_index -= 0x3ff;
+        }
+        if ((step % 64) == 63) {
+            gain = toggle_f64_sign_bit(gain);
+        }
+        --src_index;
+        dst_index += 0x20;
+    }
+}
+
+float* audio_coefficient_row_generate(AudioDecoder* decoder,
+                                      float* out_row,
+                                      std::int32_t row_index,
+                                      const AudioCoefficientRowHooks& hooks) {
+    (void)decoder;
+    if (out_row == nullptr) {
+        return nullptr;
+    }
+    const double row_scale =
+        hooks.row_scales != nullptr ? hooks.row_scales[row_index] : 1.0;
+    std::int32_t exponent_num = 3;
+    float* cursor = out_row;
+    for (std::size_t i = 0u; i < kAudioCoefficientRowEntries; ++i) {
+        const double exponent = static_cast<double>(exponent_num) / hooks.exponent_divisor;
+        const double power =
+            hooks.pow_fn != nullptr
+                ? hooks.pow_fn(hooks.base, exponent, hooks.user_data)
+                : std::pow(hooks.base, exponent);
+        *cursor = static_cast<float>(power * row_scale);
+        ++cursor;
+        --exponent_num;
+    }
+    return cursor;
+}
+
+void audio_coefficient_rows_initialize(AudioDecoder* decoder,
+                                       const AudioCoefficientRowsHooks& hooks) {
+    if (decoder == nullptr) {
+        return;
+    }
+    constexpr std::size_t kTableStartInUnknown2574 = 0x3098u - 0x2574u;
+    for (std::int32_t row = 0; row < static_cast<std::int32_t>(kAudioCoefficientRowCount); ++row) {
+        const std::size_t row_offset =
+            kTableStartInUnknown2574 + static_cast<std::size_t>(row) * 0x100u;
+        float row_buf[kAudioCoefficientRowStrideFloats]{};
+        std::memcpy(row_buf, &decoder->unknown_2574[row_offset], sizeof(row_buf));
+
+        float* const end_ptr =
+            hooks.generate_row != nullptr
+                ? hooks.generate_row(decoder, row_buf, row, hooks.user_data)
+                : audio_coefficient_row_generate(decoder, row_buf, row, hooks.row_hooks);
+        if (end_ptr != nullptr) {
+            const std::uint32_t zero_bits = 0u;
+            std::memcpy(end_ptr, &zero_bits, sizeof(zero_bits));
+        }
+        std::memcpy(&decoder->unknown_2574[row_offset], row_buf, sizeof(row_buf));
+    }
+}
+
+bool decode_request_prepare(DecodeWorkerThread* worker,
+                            const InlineNarrowText* path_text,
+                            std::uint32_t request_value,
+                            const DecodeRequestPrepareHooks& hooks) {
+    if (worker == nullptr) {
+        return false;
+    }
+
+    if (hooks.reset_text != nullptr) {
+        hooks.reset_text(&worker->text, hooks.user_data);
+    } else {
+        worker->text.buffer[0] = 0u;
+        worker->text.length = 0u;
+    }
+
+    void* const old_buf_3c =
+        hooks.buffer_3c != nullptr
+            ? *hooks.buffer_3c
+            : reinterpret_cast<void*>(static_cast<std::uintptr_t>(worker->unknown_3c));
+    void* const old_buf_44 =
+        hooks.buffer_44 != nullptr
+            ? *hooks.buffer_44
+            : reinterpret_cast<void*>(static_cast<std::uintptr_t>(worker->unknown_44));
+    if (hooks.delete_array != nullptr) {
+        hooks.delete_array(old_buf_3c, hooks.user_data);
+        hooks.delete_array(old_buf_44, hooks.user_data);
+    } else {
+        std::free(old_buf_3c);
+        std::free(old_buf_44);
+    }
+
+    worker->unknown_3c = 0u;
+    if (hooks.buffer_3c != nullptr) {
+        *hooks.buffer_3c = nullptr;
+    }
+    worker->unknown_40 = 0u;
+    worker->unknown_44 = 0u;
+    if (hooks.buffer_44 != nullptr) {
+        *hooks.buffer_44 = nullptr;
+    }
+    worker->unknown_48 = 0u;
+    worker->unknown_4c[0] = 0u;
+    worker->unknown_4c[0x100u] = 0u;
+
+    if (&worker->text != path_text) {
+        if (hooks.assign_text != nullptr) {
+            hooks.assign_text(&worker->text, path_text, 0u, 0xffffffffu, hooks.user_data);
+        } else if (path_text != nullptr) {
+            worker->text = *path_text;
+        }
+    }
+
+    worker->unknown_38 = request_value;
+
+    const char* path_cstr = nullptr;
+    if (worker->text.capacity < 16u) {
+        path_cstr = reinterpret_cast<const char*>(worker->text.buffer);
+    } else if (hooks.resolve_text_cstr != nullptr) {
+        path_cstr = hooks.resolve_text_cstr(&worker->text, hooks.user_data);
+    }
+
+    DecodeRequestResource* resource = nullptr;
+    if (hooks.open_resource != nullptr) {
+        hooks.open_resource(path_cstr, 1u, &resource, hooks.user_data);
+    }
+
+    // EH state 0 begins immediately after open_resource; RAII guard matches 0x901770 unwind.
+    RequestResourceGuard resource_guard{&resource, hooks.destroy_resource, hooks.user_data};
+    if (resource == nullptr) {
+        return false;
+    }
+    if (hooks.resource_is_valid == nullptr ||
+        !hooks.resource_is_valid(resource, hooks.user_data)) {
+        return false;
+    }
+
+    const std::uint32_t size =
+        hooks.resource_size != nullptr ? hooks.resource_size(resource, hooks.user_data) : 0u;
+    worker->unknown_48 = size;
+
+    void* const raw_buf =
+        hooks.allocate_array != nullptr
+            ? hooks.allocate_array(static_cast<std::size_t>(size), hooks.user_data)
+            : std::malloc(static_cast<std::size_t>(size));
+    if (hooks.buffer_44 != nullptr) {
+        *hooks.buffer_44 = raw_buf;
+    }
+    worker->unknown_44 = static_cast<std::uint32_t>(
+        reinterpret_cast<std::uintptr_t>(raw_buf) & 0xffffffffu);
+
+    if (hooks.resource_read != nullptr) {
+        hooks.resource_read(resource, raw_buf, size, hooks.user_data);
+    }
+
+    // Success path releases the local resource reference BEFORE signaling events.
+    resource_guard.release();
+
+    if (hooks.reset_event != nullptr) {
+        (void)hooks.reset_event(worker->idle_event, hooks.user_data);
+    }
+    if (hooks.set_event != nullptr) {
+        (void)hooks.set_event(worker->request_event, hooks.user_data);
+    }
+    return true;
+}
+
+bool decode_mp3_buffer(const std::uint8_t* input_data,
+                       std::uint32_t input_size,
+                       std::uint32_t target_sample_rate,
+                       float** out_samples,
+                       std::uint32_t* out_sample_count,
+                       char* out_title,
+                       char* out_artist,
+                       const Mp3DecodeHooks& hooks) {
+    std::uint32_t local_initialized = 0u;
+    std::uint32_t* const initialized_flag =
+        hooks.initialized_flag != nullptr ? hooks.initialized_flag : &local_initialized;
+
+    if (*initialized_flag == 0u) {
+        if (hooks.init_stage_1 != nullptr) {
+            hooks.init_stage_1(hooks.user_data);
+        }
+        if (hooks.init_stage_2 != nullptr) {
+            hooks.init_stage_2(hooks.user_data);
+        }
+        if (hooks.init_stage_3 != nullptr) {
+            hooks.init_stage_3(hooks.user_data);
+        }
+        *initialized_flag = 1u;
+    }
+
+    auto cleanup_decoder = [&](AudioDecoder* decoder) {
+        if (hooks.close_reset != nullptr) {
+            (void)hooks.close_reset(decoder, hooks.user_data);
+        } else {
+            (void)audio_decoder_close_reset(decoder, hooks.close_hooks);
+        }
+        if (hooks.destroy_decoder != nullptr) {
+            hooks.destroy_decoder(decoder, hooks.user_data);
+        }
+        if (hooks.free_decoder != nullptr) {
+            hooks.free_decoder(decoder, hooks.user_data);
+        } else {
+            std::free(decoder);
+        }
+    };
+
+    AudioDecoder* const decoder =
+        hooks.create_decoder != nullptr
+            ? hooks.create_decoder(*initialized_flag, hooks.user_data)
+            : create_audio_decoder(nullptr, *initialized_flag, hooks.factory_hooks);
+    if (decoder != nullptr) {
+        if (hooks.close_reset != nullptr) {
+            (void)hooks.close_reset(decoder, hooks.user_data);
+        } else {
+            (void)audio_decoder_close_reset(decoder, hooks.close_hooks);
+        }
+        decoder->backend_table_address = kAudioFeedBackendTableAddress;
+        decoder->stream_flags = 0u;
+        if (hooks.init_feed_backend != nullptr) {
+            hooks.init_feed_backend(decoder, hooks.user_data);
+        }
+    }
+
+    if (hooks.reset_format_state_fn != nullptr) {
+        (void)hooks.reset_format_state_fn(decoder, hooks.user_data);
+    } else {
+        (void)reset_format_state(decoder, hooks.format_reset_hooks);
+    }
+
+    if (decoder == nullptr) {
+        return false;
+    }
+
+    const std::int32_t fmt_err =
+        hooks.configure_format != nullptr
+            ? hooks.configure_format(decoder, target_sample_rate, hooks.user_data)
+            : 0;
+    if (fmt_err != 0) {
+        decoder->last_error = fmt_err;
+        cleanup_decoder(decoder);
+        return false;
+    }
+
+    if (input_size != 0u) {
+        if (input_data == nullptr) {
+            decoder->last_error = kAudioNullFeedBufferStatus;
+            cleanup_decoder(decoder);
+            return false;
+        }
+        const std::int32_t feed_rc =
+            hooks.append_buffer != nullptr
+                ? hooks.append_buffer(
+                      decoder, input_data, signed_word(input_size), hooks.user_data)
+                : audio_stream_append_buffer(
+                      decoder, input_data, signed_word(input_size), hooks.stream_append_hooks);
+        if (feed_rc != 0) {
+            cleanup_decoder(decoder);
+            return false;
+        }
+        if (decoder->last_error == kAudioNeedMoreStatus) {
+            decoder->last_error = 0;
+        }
+    }
+
+    std::int32_t estimated =
+        hooks.query_length != nullptr ? hooks.query_length(decoder, hooks.user_data) : 0;
+    if (estimated < 0) {
+        cleanup_decoder(decoder);
+        return false;
+    }
+    if (estimated == 0) {
+        estimated = signed_word(target_sample_rate * 0x3c0u);
+    }
+
+    std::uint32_t capacity = static_cast<std::uint32_t>(estimated);
+    auto alloc_pcm = [&](std::size_t bytes) -> void* {
+        if (hooks.allocate_array != nullptr) {
+            return hooks.allocate_array(bytes, hooks.user_data);
+        }
+        return std::malloc(bytes);
+    };
+    auto delete_pcm = [&](void* block) {
+        if (hooks.delete_array != nullptr) {
+            hooks.delete_array(block, hooks.user_data);
+        } else {
+            std::free(block);
+        }
+    };
+    auto copy_mem = [&](void* dst, const void* src, std::size_t bytes) {
+        if (hooks.copy_bytes != nullptr) {
+            hooks.copy_bytes(dst, src, bytes, hooks.user_data);
+        } else if (bytes > 0u) {
+            std::memcpy(dst, src, bytes);
+        }
+    };
+
+    auto* pcm = static_cast<float*>(alloc_pcm(saturating_mul4_u32(capacity)));
+    std::uint32_t total_samples = 0u;
+    std::uint32_t chunk_bytes = 0u;
+
+    for (;;) {
+        const void* chunk_ptr = nullptr;
+        const std::int32_t status =
+            hooks.decode_chunk != nullptr
+                ? hooks.decode_chunk(decoder, &chunk_ptr, &chunk_bytes, hooks.user_data)
+                : 0;
+        if (status == kNameStateInterruptedStatus) {
+            chunk_bytes = 1u;
+            continue;
+        }
+        if (status == 0) {
+            const std::uint32_t new_total = total_samples + (chunk_bytes >> 2u);
+            if (new_total > capacity) {
+                const std::int32_t signed_cap = signed_word(capacity);
+                capacity = static_cast<std::uint32_t>(add32(signed_cap, signed_cap / 5));
+                auto* const grown = static_cast<float*>(alloc_pcm(saturating_mul4_u32(capacity)));
+                copy_mem(grown, pcm, static_cast<std::size_t>(total_samples) << 2u);
+                delete_pcm(pcm);
+                pcm = grown;
+            }
+            copy_mem(pcm + total_samples, chunk_ptr, static_cast<std::size_t>(chunk_bytes));
+            total_samples = new_total;
+        }
+        if (chunk_bytes == 0u) {
+            break;
+        }
+    }
+
+    AudioId3v1Metadata* id3v1 = nullptr;
+    AudioId3v2Metadata* id3v2 = nullptr;
+    if (hooks.get_id3 != nullptr) {
+        (void)hooks.get_id3(decoder, &id3v1, &id3v2, hooks.user_data);
+    }
+
+    auto copy_tag = [&](char* dst, const char* src) {
+        if (dst == nullptr || src == nullptr) {
+            return;
+        }
+        if (hooks.copy_text != nullptr) {
+            (void)hooks.copy_text(dst, src, kAudioId3CopyMaxBytes, hooks.user_data);
+        } else {
+            (void)copy_cstr_bounded(dst, src, kAudioId3CopyMaxBytes);
+        }
+    };
+
+    if (id3v2 != nullptr && id3v2->title != nullptr) {
+        copy_tag(out_title, reinterpret_cast<const char*>(id3v2->title->data));
+        if (id3v2->artist != nullptr) {
+            copy_tag(out_artist, reinterpret_cast<const char*>(id3v2->artist->data));
+        }
+    } else if (id3v1 != nullptr) {
+        copy_tag(out_title, id3v1->title);
+        copy_tag(out_artist, id3v1->artist);
+    }
+
+    if (out_samples != nullptr) {
+        *out_samples = pcm;
+    }
+    if (out_sample_count != nullptr) {
+        *out_sample_count = total_samples;
+    }
+
+    cleanup_decoder(decoder);
+    return true;
+}
+
+bool decode_ogg_vorbis_buffer(const std::uint8_t* input_data,
+                              std::uint32_t input_size,
+                              std::uint32_t target_sample_rate,
+                              float** out_samples,
+                              std::uint32_t* out_sample_count,
+                              const OggDecodeHooks& hooks) {
+    OggMemoryStream stream{};
+    stream.data = input_data;
+    stream.size = input_size;
+    stream.position = 0u;
+
+    OggVorbisFileState vf{};
+    const OggVorbisCallbackTable callbacks{};
+    const std::int32_t open_rc =
+        hooks.open_callbacks != nullptr
+            ? hooks.open_callbacks(&stream, &vf, callbacks, hooks.user_data)
+            : -1;
+    if (open_rc < 0) {
+        return false;
+    }
+
+    const OggVorbisInfo* info = vf.vi;
+    if (vf.seekable != 0 && vf.links >= 3 && info != nullptr) {
+        info = &vf.vi[vf.current_link];
+    }
+    const std::int32_t source_rate = info != nullptr ? info->rate : 1;
+
+    const std::int64_t pcm_total =
+        hooks.pcm_total != nullptr ? hooks.pcm_total(&vf, -1, hooks.user_data) : 0;
+
+    // Exact IEEE-754 conversion sequence at 0x4f8b73..0x4f8b9a:
+    // uint32 -> binary64 -> binary32, divided by float(source_rate), widened to binary64.
+    const float target_f = static_cast<float>(static_cast<double>(target_sample_rate));
+    const float source_f = static_cast<float>(source_rate);
+    const double ratio = static_cast<double>(target_f / source_f);
+
+    OggResamplerState* const resampler =
+        hooks.resampler_open != nullptr ? hooks.resampler_open(ratio, hooks.user_data) : nullptr;
+
+    const auto estimated_count = static_cast<std::int32_t>(static_cast<double>(pcm_total) * ratio);
+    const std::uint32_t capacity = static_cast<std::uint32_t>(estimated_count);
+    if (out_sample_count != nullptr) {
+        *out_sample_count = capacity;
+    }
+
+    auto alloc_arr = [&](std::size_t bytes) -> void* {
+        if (hooks.allocate_array != nullptr) {
+            return hooks.allocate_array(bytes, hooks.user_data);
+        }
+        return std::malloc(bytes);
+    };
+    auto delete_arr = [&](void* block) {
+        if (hooks.delete_array != nullptr) {
+            hooks.delete_array(block, hooks.user_data);
+        } else {
+            std::free(block);
+        }
+    };
+    auto free_mem = [&](void* block) {
+        if (hooks.free_block != nullptr) {
+            hooks.free_block(block, hooks.user_data);
+        } else {
+            std::free(block);
+        }
+    };
+    auto copy_mem = [&](void* dst, const void* src, std::size_t bytes) {
+        if (hooks.copy_bytes != nullptr) {
+            hooks.copy_bytes(dst, src, bytes, hooks.user_data);
+        } else if (bytes > 0u) {
+            std::memcpy(dst, src, bytes);
+        }
+    };
+
+    auto* const output_buf = static_cast<float*>(alloc_arr(saturating_mul4_u32(capacity)));
+    if (out_samples != nullptr) {
+        *out_samples = output_buf;
+    }
+    auto* const scratch_bytes = static_cast<std::uint8_t*>(alloc_arr(kOggScratchBufferBytes));
+    auto* const scratch_floats = reinterpret_cast<float*>(scratch_bytes);
+
+    std::uint32_t ping_pong = 0u;
+    std::int32_t written = 0;
+    std::int32_t leftover = 0;
+    float* active_buf = scratch_floats;
+
+    std::int32_t read_count =
+        hooks.read_samples != nullptr
+            ? hooks.read_samples(&vf, active_buf, kOggReadChunkSamples, hooks.user_data)
+            : 0;
+
+    std::int32_t in_used = 0;
+    while (read_count > 0) {
+        const std::int32_t remaining_out = sub32(signed_word(capacity), written);
+        const std::int32_t produced =
+            hooks.resampler_process != nullptr
+                ? hooks.resampler_process(resampler,
+                                          ratio,
+                                          active_buf,
+                                          add32(read_count, leftover),
+                                          0,
+                                          &in_used,
+                                          output_buf + written,
+                                          remaining_out,
+                                          hooks.user_data)
+                : 0;
+        written = add32(written, produced);
+
+        if (in_used < read_count) {
+            leftover = sub32(read_count, in_used);
+            ping_pong ^= 1u;
+            float* const other_half = scratch_floats + (static_cast<std::size_t>(ping_pong) << 15u);
+            copy_mem(other_half,
+                     active_buf + in_used,
+                     static_cast<std::size_t>(leftover) * sizeof(float));
+        } else {
+            leftover = 0;
+        }
+
+        active_buf = scratch_floats + (static_cast<std::size_t>(ping_pong) << 15u);
+        read_count =
+            hooks.read_samples != nullptr
+                ? hooks.read_samples(
+                      &vf, active_buf + leftover, sub32(kOggReadChunkSamples, leftover), hooks.user_data)
+                : 0;
+    }
+
+    active_buf = scratch_floats + (static_cast<std::size_t>(ping_pong) << 15u);
+    const std::int32_t flushed =
+        hooks.resampler_process != nullptr
+            ? hooks.resampler_process(resampler,
+                                      ratio,
+                                      active_buf,
+                                      leftover,
+                                      1,
+                                      &in_used,
+                                      output_buf + written,
+                                      sub32(signed_word(capacity), written),
+                                      hooks.user_data)
+            : 0;
+    if (out_sample_count != nullptr) {
+        *out_sample_count = static_cast<std::uint32_t>(add32(written, flushed));
+    }
+
+    delete_arr(scratch_bytes);
+    if (resampler != nullptr) {
+        free_mem(resampler->field_2c);
+        free_mem(resampler->field_40);
+        free_mem(resampler->field_00);
+        free_mem(resampler->field_04);
+        free_mem(resampler);
+    }
+    if (hooks.ov_clear != nullptr) {
+        hooks.ov_clear(&vf, hooks.user_data);
+    }
+    return true;
 }
 
 } // namespace rr::recovered::decode_worker

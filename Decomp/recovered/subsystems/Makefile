@@ -68,7 +68,7 @@ $(OUT)/test-resource: resource/test_resource.cpp $(OUT)/libsubsystems.a resource
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
 
 $(OUT)/test-decode-worker: decode_worker/test_decode_worker.cpp $(OUT)/libsubsystems.a decode_worker/decode_worker.hpp common/types.hpp Makefile | $(OUT)
-	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
 $(OUT)/test-network: network/test_network.cpp $(OUT)/libsubsystems.a network/network.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
