@@ -1,5 +1,7 @@
 #include "network.hpp"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 
@@ -801,6 +803,501 @@ const void* get_secondary_interface_offset_26c(const LifetimeServiceObject* obj)
         return nullptr;
     }
     return reinterpret_cast<const std::uint8_t*>(obj) + kSecondaryInterfaceOffset26c;
+}
+
+namespace {
+
+int ascii_strncasecmp(const char* lhs, const char* rhs, std::size_t count) {
+    for (std::size_t i = 0u; i < count; ++i) {
+        unsigned char a = static_cast<unsigned char>(lhs[i]);
+        unsigned char b = static_cast<unsigned char>(rhs[i]);
+        if (a >= 'A' && a <= 'Z') {
+            a = static_cast<unsigned char>(a + ('a' - 'A'));
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = static_cast<unsigned char>(b + ('a' - 'A'));
+        }
+        if (a != b) {
+            return static_cast<int>(a) - static_cast<int>(b);
+        }
+        if (a == '\0') {
+            return 0;
+        }
+    }
+    return 0;
+}
+
+void reset_client_connection(HttpClientConnection& connection, std::uint32_t error_code) {
+    connection.response_buffer.clear();
+    connection.flag_d0 = 1u;
+    connection.error_code_d4 = error_code;
+    connection.state_64 = kHttpStateIdle;
+}
+
+void write_utf16le_unit(std::uint8_t* dst, std::size_t index, std::uint16_t unit) {
+    dst[index * 2u] = static_cast<std::uint8_t>(unit & 0xffu);
+    dst[index * 2u + 1u] = static_cast<std::uint8_t>((unit >> 8u) & 0xffu);
+}
+
+void copy_fallback_username(std::uint16_t* dst) {
+    static constexpr char kFallback[] = "Username";
+    for (std::size_t i = 0u; i < sizeof(kFallback); ++i) {
+        dst[i] = static_cast<std::uint16_t>(static_cast<unsigned char>(kFallback[i]));
+    }
+}
+
+std::uint32_t map_primary_language_code(std::uint16_t lang_id) {
+    const std::uint16_t primary = static_cast<std::uint16_t>(lang_id & 0x03ffu);
+    // Exact jump table from Game.exe 0x44eab8 (index bytes) and 0x44ea6c (targets).
+    switch (primary) {
+    case 0x01u: // LANG_ARABIC
+        return 0x13u;
+    case 0x04u: { // LANG_CHINESE (SUBLANG_CHINESE_TRADITIONAL 0x0400 -> 8, else 7)
+        const std::uint32_t sublang_shifted = static_cast<std::uint32_t>(lang_id & 0xfc00u);
+        return (sublang_shifted == 0x0400u) ? 0x08u : 0x07u;
+    }
+    case 0x06u: // LANG_DANISH
+        return 0x0fu;
+    case 0x07u: // LANG_GERMAN
+        return 0x02u;
+    case 0x09u: // LANG_ENGLISH
+        return 0x00u;
+    case 0x0au: // LANG_SPANISH
+        return 0x04u;
+    case 0x0bu: // LANG_FINNISH
+        return 0x10u;
+    case 0x0cu: // LANG_FRENCH
+        return 0x01u;
+    case 0x10u: // LANG_ITALIAN
+        return 0x03u;
+    case 0x11u: // LANG_JAPANESE
+        return 0x05u;
+    case 0x12u: // LANG_KOREAN
+        return 0x09u;
+    case 0x13u: // LANG_DUTCH
+        return 0x06u;
+    case 0x14u: // LANG_NORWEGIAN
+        return 0x12u;
+    case 0x15u: // LANG_POLISH
+        return 0x0du;
+    case 0x16u: // LANG_PORTUGUESE
+        return 0x0au;
+    case 0x19u: // LANG_RUSSIAN
+        return 0x0bu;
+    case 0x1du: // LANG_SWEDISH
+        return 0x0eu;
+    case 0x1fu: // LANG_TURKISH
+        return 0x11u;
+    default:
+        return 0x00u;
+    }
+}
+
+bool is_english_flag28_sublang(std::uint16_t sublang) {
+    return sublang == 0x02u || sublang == 0x03u || sublang == 0x05u || sublang == 0x06u;
+}
+
+bool is_iberian_flag29_sublang(std::uint16_t sublang) {
+    switch (sublang) {
+    case 0x01u:
+    case 0x02u:
+    case 0x04u:
+    case 0x05u:
+    case 0x06u:
+    case 0x07u:
+    case 0x08u:
+    case 0x09u:
+    case 0x0au:
+    case 0x0bu:
+    case 0x0cu:
+    case 0x0du:
+    case 0x0eu:
+    case 0x0fu:
+    case 0x10u:
+    case 0x11u:
+    case 0x12u:
+    case 0x13u:
+    case 0x15u:
+        return true;
+    default:
+        return false;
+    }
+}
+
+} // namespace
+
+// Original VA 0x5c1790, Decomp/native/http_request_build.S.
+void build_and_send_http_request(HttpClientConnection& connection,
+                                 const HttpRequestBuildHooks& hooks) {
+    if (connection.request_method == kHttpMethodGet) {
+        std::string request;
+        request += "GET ";
+        request += connection.path;
+        request += " HTTP/1.1\r\nHost: ";
+        request += connection.host;
+        request += "\r\nConnection: Close\r\nUser-Agent: ";
+        request += kHttpUserAgent;
+        request += "\r\n";
+        request += connection.extra_headers;
+        request += "\r\n";
+
+        const bool sent =
+            (hooks.socket_send != nullptr) &&
+            hooks.socket_send(request.data(),
+                              static_cast<std::uint32_t>(request.size()),
+                              hooks.user_data);
+        if (!sent) {
+            const std::uint32_t err =
+                (hooks.socket_get_last_error != nullptr)
+                    ? hooks.socket_get_last_error(hooks.user_data)
+                    : 0u;
+            reset_client_connection(connection, err);
+            return;
+        }
+        connection.state_64 = kHttpStatePendingResponse;
+        return;
+    }
+
+    if (connection.request_method == kHttpMethodPost) {
+        std::string header;
+        header += "POST ";
+        header += connection.path;
+        header += " HTTP/1.1\r\nHost: ";
+        header += connection.host;
+        header += "\r\nConnection: Close\r\nUser-Agent: ";
+        header += kHttpUserAgent;
+        header += "\r\n";
+
+        char content_length_buf[0x100]{};
+        std::snprintf(content_length_buf,
+                      sizeof(content_length_buf),
+                      "Content-Length: %u\r\n",
+                      connection.post_body_size);
+        header += content_length_buf;
+        header += connection.extra_headers;
+        header += "\r\n";
+
+        const bool header_sent =
+            (hooks.socket_send != nullptr) &&
+            hooks.socket_send(header.data(),
+                              static_cast<std::uint32_t>(header.size()),
+                              hooks.user_data);
+        const bool body_sent =
+            header_sent &&
+            hooks.socket_send(connection.post_body,
+                              connection.post_body_size,
+                              hooks.user_data);
+        if (!body_sent) {
+            const std::uint32_t err =
+                (hooks.socket_get_last_error != nullptr)
+                    ? hooks.socket_get_last_error(hooks.user_data)
+                    : 0u;
+            reset_client_connection(connection, err);
+            return;
+        }
+        connection.state_64 = kHttpStatePendingResponse;
+        return;
+    }
+
+    // Any method other than 0 (GET) or 1 (POST) transitions directly to state 2.
+    connection.state_64 = kHttpStatePendingResponse;
+}
+
+// Original VA 0x5c1d70, Decomp/native/http_response_parse.S.
+void parse_http_response(HttpClientConnection& connection,
+                         const HttpResponseParseHooks& hooks) {
+    const std::uint32_t available =
+        (hooks.socket_available != nullptr)
+            ? hooks.socket_available(hooks.user_data)
+            : 0u;
+
+    connection.response_buffer.clear();
+    const std::uint32_t needed = static_cast<std::uint32_t>(available + 1u);
+    if (connection.response_buffer.capacity() < needed) {
+        connection.response_buffer.reserve(needed);
+    }
+
+    if (hooks.socket_receive != nullptr) {
+        hooks.socket_receive(connection.response_buffer, available, hooks.user_data);
+    }
+
+    if (connection.response_buffer.empty()) {
+        reset_client_connection(connection, kHttpParseErrorCode);
+        return;
+    }
+
+    connection.response_buffer.push_back(0u);
+    const char* const buf = reinterpret_cast<const char*>(connection.response_buffer.data());
+
+    const char* const hdr_end = std::strstr(buf, "\r\n\r\n");
+    if (hdr_end == nullptr) {
+        connection.has_body = false;
+        connection.body_offset = 0u;
+        reset_client_connection(connection, kHttpParseErrorCode);
+        return;
+    }
+
+    connection.has_body = true;
+    connection.body_offset = static_cast<std::size_t>((hdr_end + 4) - buf);
+
+    const char* const first_crlf = std::strstr(buf, "\r\n");
+    const char* const first_space = std::strchr(buf, ' ');
+    if (ascii_strncasecmp(buf, "HTTP/", 5u) != 0 ||
+        first_space == nullptr ||
+        first_crlf == nullptr ||
+        (first_crlf - first_space) <= 4) {
+        reset_client_connection(connection, kHttpParseErrorCode);
+        return;
+    }
+
+    const signed char d1 = static_cast<signed char>(first_space[1]);
+    const signed char d2 = static_cast<signed char>(first_space[2]);
+    const signed char d3 = static_cast<signed char>(first_space[3]);
+    if (d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9' || d3 < '0' || d3 > '9') {
+        reset_client_connection(connection, kHttpParseErrorCode);
+        return;
+    }
+
+    const std::uint32_t status =
+        static_cast<std::uint32_t>((d1 - '0') * 100 + (d2 - '0') * 10 + (d3 - '0'));
+
+    if (status < 300u || status > 399u || connection.redirect_limit == 0u) {
+        connection.status_code_d8 = status;
+        connection.state_64 = kHttpStateIdle;
+        connection.flag_d0 = 1u;
+        return;
+    }
+
+    // 3xx redirect with remaining redirect budget.
+    connection.flag_d0 = 1u;
+    const bool got_location =
+        (hooks.get_header != nullptr) &&
+        hooks.get_header("Location", connection.host, hooks.user_data);
+    if (!got_location) {
+        reset_client_connection(connection, kHttpParseErrorCode);
+        return;
+    }
+
+    if (ascii_strncasecmp(connection.host.c_str(), "http://", 7u) != 0) {
+        reset_client_connection(connection, kHttpParseErrorCode);
+        return;
+    }
+
+    connection.host.erase(0u, 7u);
+
+    const std::size_t slash_pos = connection.host.find('/');
+    if (slash_pos == std::string::npos) {
+        connection.path = "/";
+    } else {
+        connection.path = connection.host.substr(slash_pos);
+        connection.host.erase(slash_pos);
+    }
+
+    std::uint32_t port = kHttpDefaultPort;
+    const std::size_t colon_pos = connection.host.find(':');
+    if (colon_pos != std::string::npos) {
+        const int parsed_port = std::atoi(connection.host.c_str() + colon_pos + 1u);
+        connection.host.erase(colon_pos);
+        if (static_cast<std::uint32_t>(parsed_port) - 1u > 0xfffdu) {
+            reset_client_connection(connection, kHttpParseErrorCode);
+            return;
+        }
+        port = static_cast<std::uint16_t>(parsed_port);
+    }
+
+    --connection.redirect_limit;
+    const bool connected =
+        (hooks.socket_connect != nullptr) &&
+        hooks.socket_connect(connection.host.c_str(), port, hooks.user_data);
+    if (!connected) {
+        const std::uint32_t err =
+            (hooks.socket_get_last_error != nullptr)
+                ? hooks.socket_get_last_error(hooks.user_data)
+                : 0u;
+        reset_client_connection(connection, err);
+        return;
+    }
+
+    connection.flag_d0 = 0u;
+    connection.state_64 = kHttpStatePendingSend;
+}
+
+// Original VA 0x44e5d0, Decomp/native/lifetime_construct.S.
+LifetimeServiceObject* construct_lifetime_service(LifetimeServiceObject* obj,
+                                                  const LifetimeConstructHooks& hooks) {
+    if (obj == nullptr) {
+        return nullptr;
+    }
+
+    if (hooks.singleton_slot != nullptr) {
+        *hooks.singleton_slot = obj;
+    }
+
+    obj->strings.begin = 0u;
+    obj->strings.end = 0u;
+    obj->strings.capacity_end = 0u;
+
+    obj->secondary16_vtable = kLifetimeBase16Vtable;
+    obj->secondary20_vtable = kLifetimeBase20Vtable;
+    obj->thread_priority = 1u;
+    obj->thread_handle = 0u;
+    obj->thread_id = 0u;
+
+    obj->primary_vtable = kLifetimePrimaryVtable;
+    obj->secondary16_vtable = kLifetimeSecondary16Vtable;
+    obj->secondary20_vtable = kLifetimeSecondary20Vtable;
+    obj->config_value_24 = kLifetimeDefaultConfigValue;
+    obj->config_flag_28 = 0u;
+    obj->config_flag_29 = 0u;
+    obj->field_2c = kLifetimeDefaultField2c;
+
+    if (hooks.construct_embedded_member != nullptr) {
+        hooks.construct_embedded_member(obj->embedded_member_130, hooks.user_data);
+    }
+
+    obj->field_384 = 0u;
+    obj->field_388 = 0u;
+    obj->stop_flag = 0u;
+
+    // Resolve user display/SAM name into two 64-UTF16LE buffers at +0x30 and +0xb0.
+    std::uint16_t stack_buf[0x100]{};
+    std::uint16_t* active_buf = stack_buf;
+    std::uint32_t name_len = 0x100u;
+    bool used_custom_alloc = false;
+
+    const bool got_display =
+        (hooks.get_user_name_ex_w != nullptr) &&
+        hooks.get_user_name_ex_w(kLifetimeNameDisplay, active_buf, &name_len, hooks.user_data);
+
+    if (!got_display) {
+        const std::uint32_t last_err =
+            (hooks.get_last_error != nullptr) ? hooks.get_last_error(hooks.user_data) : 0u;
+        if (last_err == kLifetimeErrorMoreData) {
+            const std::uint32_t alloc_bytes =
+                (name_len > 0x7fffffffu) ? 0xffffffffu : (name_len * 2u);
+            std::uint16_t* heap_buf = nullptr;
+            if (hooks.alloc_array != nullptr) {
+                used_custom_alloc = true;
+                heap_buf = static_cast<std::uint16_t*>(
+                    hooks.alloc_array(static_cast<std::size_t>(alloc_bytes), hooks.user_data));
+            } else {
+                const std::size_t units = (static_cast<std::size_t>(alloc_bytes) + 1u) / 2u;
+                heap_buf = ::new (std::nothrow) std::uint16_t[units]();
+            }
+            if (heap_buf != nullptr) {
+                active_buf = heap_buf;
+                const bool retry_ok =
+                    (hooks.get_user_name_ex_w != nullptr) &&
+                    hooks.get_user_name_ex_w(
+                        kLifetimeNameDisplay, active_buf, &name_len, hooks.user_data);
+                if (!retry_ok) {
+                    // Original copies L"Username" into stack_buf while leaving active_buf pointing
+                    // at heap_buf; keep exact original target buffer behavior.
+                    copy_fallback_username(stack_buf);
+                }
+            } else {
+                copy_fallback_username(stack_buf);
+            }
+        } else {
+            name_len = 0x100u;
+            const bool got_sam =
+                (hooks.get_user_name_ex_w != nullptr) &&
+                hooks.get_user_name_ex_w(
+                    kLifetimeNameSamCompatible, stack_buf, &name_len, hooks.user_data);
+            if (!got_sam) {
+                copy_fallback_username(stack_buf);
+            }
+        }
+    }
+
+    // First 64-unit buffer at +0x30..+0xaf.
+    std::uint8_t* const buf0 = obj->user_name_buffers;
+    if (name_len >= 0x40u) {
+        for (std::size_t i = 0u; i < 0x40u; ++i) {
+            write_utf16le_unit(buf0, i, active_buf[i]);
+        }
+        write_utf16le_unit(buf0, 0x3fu, 0u);
+    } else {
+        for (std::size_t i = 0u; i < name_len; ++i) {
+            write_utf16le_unit(buf0, i, active_buf[i]);
+        }
+        write_utf16le_unit(buf0, name_len, 0u);
+    }
+
+    // Second 64-unit buffer at +0xb0..+0x12f.
+    std::uint8_t* const buf1 = obj->user_name_buffers + 0x80u;
+    const std::uint32_t clamped_len = (name_len >= 0x40u) ? 0x3fu : name_len;
+    for (std::uint32_t i = 0u; i < clamped_len; ++i) {
+        write_utf16le_unit(buf1, i, active_buf[i]);
+    }
+    write_utf16le_unit(buf1, clamped_len, 0u);
+
+    if (active_buf != stack_buf) {
+        if (used_custom_alloc) {
+            if (hooks.free_array != nullptr) {
+                hooks.free_array(active_buf, hooks.user_data);
+            }
+        } else {
+            ::delete[] active_buf;
+        }
+    }
+
+    // Map Windows LANGID to config_value_24, config_flag_28, config_flag_29.
+    const std::uint16_t lang_id =
+        (hooks.get_user_default_lang_id != nullptr)
+            ? hooks.get_user_default_lang_id(hooks.user_data)
+            : 0u;
+    obj->config_value_24 = map_primary_language_code(lang_id);
+
+    const std::uint16_t primary = static_cast<std::uint16_t>(lang_id & 0x03ffu);
+    const std::uint16_t sublang = static_cast<std::uint16_t>(lang_id >> 10u);
+    if (primary == 0x09u && is_english_flag28_sublang(sublang)) {
+        obj->config_flag_28 = 1u;
+    }
+    if ((primary == 0x16u || primary == 0x0au) && is_iberian_flag29_sublang(sublang)) {
+        obj->config_flag_29 = 1u;
+    }
+
+    if (hooks.read_config != nullptr) {
+        hooks.read_config(*obj, hooks.user_data);
+    } else if (hooks.config_read_hooks != nullptr) {
+        read_lifetime_config(*obj, *hooks.config_read_hooks);
+    }
+
+    obj->wake_event =
+        (hooks.create_event != nullptr)
+            ? hooks.create_event(0u, 0, 0, nullptr, hooks.user_data)
+            : 0u;
+    obj->idle_event =
+        (hooks.create_event != nullptr)
+            ? hooks.create_event(0u, 1, 1, nullptr, hooks.user_data)
+            : 0u;
+
+    obj->thread_handle =
+        (hooks.begin_thread_ex != nullptr)
+            ? hooks.begin_thread_ex(0u,
+                                    0u,
+                                    kLifetimeThreadDispatchVa,
+                                    &obj->secondary20_vtable,
+                                    0u,
+                                    &obj->thread_id,
+                                    hooks.user_data)
+            : kLifetimeInvalidThreadHandle;
+
+    if (obj->thread_handle != kLifetimeInvalidThreadHandle &&
+        hooks.set_thread_priority != nullptr) {
+        std::int32_t win32_priority = 0;
+        if (obj->thread_priority == 0u) {
+            win32_priority = -1;
+        } else if (obj->thread_priority == 1u) {
+            win32_priority = 0;
+        } else if (obj->thread_priority == 2u) {
+            win32_priority = 1;
+        }
+        hooks.set_thread_priority(obj->thread_handle, win32_priority, hooks.user_data);
+    }
+
+    return obj;
 }
 
 } // namespace rr::recovered::network

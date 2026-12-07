@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 namespace {
 
@@ -1542,6 +1543,917 @@ void test_lifetime_singleton_and_secondary_offsets() {
     }
 }
 
+struct HttpBuildSpy {
+    std::vector<std::string> sends;
+    std::vector<const void*> raw_ptrs;
+    std::vector<std::uint32_t> raw_sizes;
+    int fail_on_call = -1; // 0-based call index to fail
+    std::uint32_t last_error = 10054u;
+    int last_error_calls = 0;
+};
+
+bool spy_http_send(const void* data, std::uint32_t size, void* user_data) {
+    auto* spy = static_cast<HttpBuildSpy*>(user_data);
+    const int idx = static_cast<int>(spy->sends.size());
+    spy->raw_ptrs.push_back(data);
+    spy->raw_sizes.push_back(size);
+    if (data != nullptr && size > 0u) {
+        spy->sends.emplace_back(static_cast<const char*>(data), size);
+    } else {
+        spy->sends.emplace_back();
+    }
+    return idx != spy->fail_on_call;
+}
+
+std::uint32_t spy_http_build_last_error(void* user_data) {
+    auto* spy = static_cast<HttpBuildSpy*>(user_data);
+    ++spy->last_error_calls;
+    return spy->last_error;
+}
+
+void test_http_request_build() {
+    // GET success.
+    {
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingSend;
+        conn.request_method = kHttpMethodGet;
+        conn.path = "/songs/leaderboard?id=42";
+        conn.host = "api.riffracer.example";
+        conn.extra_headers = "X-Game: RiffRacer\r\n";
+        conn.flag_d0 = 0u;
+        conn.error_code_d4 = 0x1234u;
+
+        HttpBuildSpy spy{};
+        HttpRequestBuildHooks hooks{};
+        hooks.socket_send = &spy_http_send;
+        hooks.socket_get_last_error = &spy_http_build_last_error;
+        hooks.user_data = &spy;
+
+        build_and_send_http_request(conn, hooks);
+        assert(conn.state_64 == kHttpStatePendingResponse);
+        assert(conn.flag_d0 == 0u);
+        assert(conn.error_code_d4 == 0x1234u);
+        assert(spy.sends.size() == 1u);
+        assert(spy.last_error_calls == 0);
+        const std::string expected =
+            "GET /songs/leaderboard?id=42 HTTP/1.1\r\n"
+            "Host: api.riffracer.example\r\n"
+            "Connection: Close\r\n"
+            "User-Agent: OctaneHTTP/5.1\r\n"
+            "X-Game: RiffRacer\r\n"
+            "\r\n";
+        assert(spy.sends[0] == expected);
+    }
+
+    // GET send failure resets buffer, flag_d0, error_code_d4, state_64.
+    {
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingSend;
+        conn.request_method = kHttpMethodGet;
+        conn.path = "/fail";
+        conn.host = "example.org";
+        conn.response_buffer = {'o', 'l', 'd'};
+        const std::size_t cap_before = conn.response_buffer.capacity();
+
+        HttpBuildSpy spy{};
+        spy.fail_on_call = 0;
+        spy.last_error = 10053u;
+        HttpRequestBuildHooks hooks{};
+        hooks.socket_send = &spy_http_send;
+        hooks.socket_get_last_error = &spy_http_build_last_error;
+        hooks.user_data = &spy;
+
+        build_and_send_http_request(conn, hooks);
+        assert(conn.state_64 == kHttpStateIdle);
+        assert(conn.flag_d0 == 1u);
+        assert(conn.error_code_d4 == 10053u);
+        assert(conn.response_buffer.empty());
+        assert(conn.response_buffer.capacity() == cap_before);
+        assert(spy.last_error_calls == 1);
+    }
+
+    // POST success (header + body).
+    {
+        const char body[] = "{\"score\":9999}";
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingSend;
+        conn.request_method = kHttpMethodPost;
+        conn.path = "/submit";
+        conn.host = "scores.example";
+        conn.extra_headers = "Content-Type: application/json\r\n";
+        conn.post_body = body;
+        conn.post_body_size = static_cast<std::uint32_t>(sizeof(body) - 1u);
+
+        HttpBuildSpy spy{};
+        HttpRequestBuildHooks hooks{};
+        hooks.socket_send = &spy_http_send;
+        hooks.socket_get_last_error = &spy_http_build_last_error;
+        hooks.user_data = &spy;
+
+        build_and_send_http_request(conn, hooks);
+        assert(conn.state_64 == kHttpStatePendingResponse);
+        assert(spy.sends.size() == 2u);
+        const std::string expected_hdr =
+            "POST /submit HTTP/1.1\r\n"
+            "Host: scores.example\r\n"
+            "Connection: Close\r\n"
+            "User-Agent: OctaneHTTP/5.1\r\n"
+            "Content-Length: 14\r\n"
+            "Content-Type: application/json\r\n"
+            "\r\n";
+        assert(spy.sends[0] == expected_hdr);
+        assert(spy.raw_ptrs[1] == body);
+        assert(spy.raw_sizes[1] == 14u);
+        assert(spy.sends[1] == "{\"score\":9999}");
+        assert(spy.last_error_calls == 0);
+    }
+
+    // POST with 0-byte body still invokes second socket_send with (post_body, 0).
+    {
+        HttpClientConnection conn{};
+        conn.request_method = kHttpMethodPost;
+        conn.path = "/empty";
+        conn.host = "scores.example";
+        conn.post_body = nullptr;
+        conn.post_body_size = 0u;
+
+        HttpBuildSpy spy{};
+        HttpRequestBuildHooks hooks{};
+        hooks.socket_send = &spy_http_send;
+        hooks.socket_get_last_error = &spy_http_build_last_error;
+        hooks.user_data = &spy;
+
+        build_and_send_http_request(conn, hooks);
+        assert(conn.state_64 == kHttpStatePendingResponse);
+        assert(spy.sends.size() == 2u);
+        assert(spy.raw_sizes[1] == 0u);
+    }
+
+    // POST header send failure does NOT call body send.
+    {
+        const char body[] = "abc";
+        HttpClientConnection conn{};
+        conn.request_method = kHttpMethodPost;
+        conn.path = "/p";
+        conn.host = "h";
+        conn.post_body = body;
+        conn.post_body_size = 3u;
+        conn.response_buffer = {1u, 2u};
+
+        HttpBuildSpy spy{};
+        spy.fail_on_call = 0;
+        spy.last_error = 42u;
+        HttpRequestBuildHooks hooks{};
+        hooks.socket_send = &spy_http_send;
+        hooks.socket_get_last_error = &spy_http_build_last_error;
+        hooks.user_data = &spy;
+
+        build_and_send_http_request(conn, hooks);
+        assert(spy.sends.size() == 1u);
+        assert(conn.state_64 == kHttpStateIdle);
+        assert(conn.flag_d0 == 1u);
+        assert(conn.error_code_d4 == 42u);
+        assert(conn.response_buffer.empty());
+    }
+
+    // POST body send failure resets connection after header succeeded.
+    {
+        const char body[] = "payload";
+        HttpClientConnection conn{};
+        conn.request_method = kHttpMethodPost;
+        conn.path = "/p";
+        conn.host = "h";
+        conn.post_body = body;
+        conn.post_body_size = 7u;
+
+        HttpBuildSpy spy{};
+        spy.fail_on_call = 1;
+        spy.last_error = 77u;
+        HttpRequestBuildHooks hooks{};
+        hooks.socket_send = &spy_http_send;
+        hooks.socket_get_last_error = &spy_http_build_last_error;
+        hooks.user_data = &spy;
+
+        build_and_send_http_request(conn, hooks);
+        assert(spy.sends.size() == 2u);
+        assert(conn.state_64 == kHttpStateIdle);
+        assert(conn.flag_d0 == 1u);
+        assert(conn.error_code_d4 == 77u);
+    }
+
+    // Unknown method (>1) skips send and sets state_64 = 2.
+    {
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingSend;
+        conn.request_method = 99u;
+        conn.flag_d0 = 0u;
+        conn.error_code_d4 = 0x5555u;
+
+        HttpBuildSpy spy{};
+        HttpRequestBuildHooks hooks{};
+        hooks.socket_send = &spy_http_send;
+        hooks.socket_get_last_error = &spy_http_build_last_error;
+        hooks.user_data = &spy;
+
+        build_and_send_http_request(conn, hooks);
+        assert(spy.sends.empty());
+        assert(spy.last_error_calls == 0);
+        assert(conn.state_64 == kHttpStatePendingResponse);
+        assert(conn.flag_d0 == 0u);
+        assert(conn.error_code_d4 == 0x5555u);
+    }
+}
+
+struct HttpParseSpy {
+    std::string payload;
+    std::uint32_t available_override = 0u;
+    bool use_available_override = false;
+    bool has_location = false;
+    std::string location_value;
+    std::string requested_header;
+    int get_header_calls = 0;
+    bool connect_ok = true;
+    int connect_calls = 0;
+    std::string connected_host;
+    std::uint32_t connected_port = 0u;
+    std::uint32_t last_error = 10061u;
+    int last_error_calls = 0;
+    std::uint32_t received_max_bytes = 0u;
+};
+
+std::uint32_t spy_http_available(void* user_data) {
+    auto* spy = static_cast<HttpParseSpy*>(user_data);
+    return spy->use_available_override
+               ? spy->available_override
+               : static_cast<std::uint32_t>(spy->payload.size());
+}
+
+void spy_http_receive(std::vector<std::uint8_t>& buffer,
+                      std::uint32_t max_bytes,
+                      void* user_data) {
+    auto* spy = static_cast<HttpParseSpy*>(user_data);
+    spy->received_max_bytes = max_bytes;
+    const std::size_t n =
+        (spy->payload.size() < max_bytes) ? spy->payload.size() : static_cast<std::size_t>(max_bytes);
+    buffer.insert(buffer.end(),
+                  reinterpret_cast<const std::uint8_t*>(spy->payload.data()),
+                  reinterpret_cast<const std::uint8_t*>(spy->payload.data()) + n);
+}
+
+bool spy_http_get_header(const char* name, std::string& out_value, void* user_data) {
+    auto* spy = static_cast<HttpParseSpy*>(user_data);
+    ++spy->get_header_calls;
+    spy->requested_header = (name != nullptr) ? name : "";
+    if (!spy->has_location) {
+        return false;
+    }
+    out_value = spy->location_value;
+    return true;
+}
+
+bool spy_http_connect(const char* host, std::uint32_t port, void* user_data) {
+    auto* spy = static_cast<HttpParseSpy*>(user_data);
+    ++spy->connect_calls;
+    spy->connected_host = (host != nullptr) ? host : "";
+    spy->connected_port = port;
+    return spy->connect_ok;
+}
+
+std::uint32_t spy_http_parse_last_error(void* user_data) {
+    auto* spy = static_cast<HttpParseSpy*>(user_data);
+    ++spy->last_error_calls;
+    return spy->last_error;
+}
+
+HttpResponseParseHooks make_parse_hooks(HttpParseSpy& spy) {
+    HttpResponseParseHooks h{};
+    h.socket_available = &spy_http_available;
+    h.socket_receive = &spy_http_receive;
+    h.get_header = &spy_http_get_header;
+    h.socket_connect = &spy_http_connect;
+    h.socket_get_last_error = &spy_http_parse_last_error;
+    h.user_data = &spy;
+    return h;
+}
+
+void test_http_response_parse() {
+    // 200 OK with body and case-insensitive protocol prefix.
+    {
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingResponse;
+        conn.redirect_limit = 3u;
+        conn.error_code_d4 = 0x1111u;
+
+        HttpParseSpy spy{};
+        spy.payload = "http/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhello world";
+
+        parse_http_response(conn, make_parse_hooks(spy));
+        assert(conn.state_64 == kHttpStateIdle);
+        assert(conn.flag_d0 == 1u);
+        assert(conn.status_code_d8 == 200u);
+        assert(conn.error_code_d4 == 0x1111u);
+        assert(conn.has_body);
+        assert(conn.response_buffer.back() == 0u);
+        assert(std::strcmp(
+                   reinterpret_cast<const char*>(conn.response_buffer.data() + conn.body_offset),
+                   "hello world") == 0);
+        assert(spy.get_header_calls == 0);
+        assert(spy.connect_calls == 0);
+    }
+
+    // Empty receive -> parse error 0xffffffff.
+    {
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingResponse;
+        HttpParseSpy spy{};
+        spy.payload = "";
+        parse_http_response(conn, make_parse_hooks(spy));
+        assert(conn.state_64 == kHttpStateIdle);
+        assert(conn.flag_d0 == 1u);
+        assert(conn.error_code_d4 == kHttpParseErrorCode);
+        assert(conn.response_buffer.empty());
+    }
+
+    // Missing "\r\n\r\n" -> has_body false, parse error.
+    {
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingResponse;
+        HttpParseSpy spy{};
+        spy.payload = "HTTP/1.1 200 OK\r\nNo-Blank-Line";
+        parse_http_response(conn, make_parse_hooks(spy));
+        assert(!conn.has_body);
+        assert(conn.body_offset == 0u);
+        assert(conn.error_code_d4 == kHttpParseErrorCode);
+        assert(conn.state_64 == kHttpStateIdle);
+        assert(conn.flag_d0 == 1u);
+        assert(conn.response_buffer.empty());
+    }
+
+    // Malformed status lines: wrong prefix, missing space, boundary <=4, non-digits.
+    {
+        const char* bad_responses[] = {
+            "FTP/1.1 200 OK\r\n\r\n",
+            "HTTP/1.1\r\n\r\n",
+            "HTTP/1.1 200\r\n\r\n", // first_crlf - first_space == 4 -> rejected by jae
+            "HTTP/1.1 20A OK\r\n\r\n",
+            "HTTP/1.1 /00 OK\r\n\r\n",
+            "HTTP/1.1 2:0 OK\r\n\r\n",
+        };
+        for (const char* resp : bad_responses) {
+            HttpClientConnection conn{};
+            conn.state_64 = kHttpStatePendingResponse;
+            HttpParseSpy spy{};
+            spy.payload = resp;
+            parse_http_response(conn, make_parse_hooks(spy));
+            assert(conn.error_code_d4 == kHttpParseErrorCode);
+            assert(conn.state_64 == kHttpStateIdle);
+            assert(conn.flag_d0 == 1u);
+            assert(conn.response_buffer.empty());
+        }
+    }
+
+    // Boundary acceptance: "HTTP/1.1 204 \r\n\r\n" has first_crlf - first_space == 5 (>4).
+    {
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingResponse;
+        HttpParseSpy spy{};
+        spy.payload = "HTTP/1.1 204 \r\n\r\n";
+        parse_http_response(conn, make_parse_hooks(spy));
+        assert(conn.status_code_d8 == 204u);
+        assert(conn.state_64 == kHttpStateIdle);
+        assert(conn.flag_d0 == 1u);
+    }
+
+    // 302 with redirect_limit == 0 stores status_code_d8 without redirecting.
+    {
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingResponse;
+        conn.redirect_limit = 0u;
+        HttpParseSpy spy{};
+        spy.payload = "HTTP/1.1 302 Found\r\nLocation: http://other.example/x\r\n\r\n";
+        spy.has_location = true;
+        spy.location_value = "http://other.example/x";
+        parse_http_response(conn, make_parse_hooks(spy));
+        assert(conn.status_code_d8 == 302u);
+        assert(conn.state_64 == kHttpStateIdle);
+        assert(conn.flag_d0 == 1u);
+        assert(spy.get_header_calls == 0);
+        assert(spy.connect_calls == 0);
+    }
+
+    // 301 redirect with default port 80 and path split.
+    {
+        HttpClientConnection conn{};
+        conn.state_64 = kHttpStatePendingResponse;
+        conn.redirect_limit = 2u;
+        HttpParseSpy spy{};
+        spy.payload = "HTTP/1.1 301 Moved\r\nLocation: HTTP://cdn.example.org/tracks/1.dat\r\n\r\n";
+        spy.has_location = true;
+        spy.location_value = "HTTP://cdn.example.org/tracks/1.dat";
+        parse_http_response(conn, make_parse_hooks(spy));
+        assert(spy.requested_header == "Location");
+        assert(conn.host == "cdn.example.org");
+        assert(conn.path == "/tracks/1.dat");
+        assert(conn.redirect_limit == 1u);
+        assert(spy.connect_calls == 1);
+        assert(spy.connected_host == "cdn.example.org");
+        assert(spy.connected_port == 80u);
+        assert(conn.flag_d0 == 0u);
+        assert(conn.state_64 == kHttpStatePendingSend);
+    }
+
+    // 302 redirect without trailing slash sets path = "/" and explicit port 8080.
+    {
+        HttpClientConnection conn{};
+        conn.redirect_limit = 1u;
+        HttpParseSpy spy{};
+        spy.payload = "HTTP/1.1 302 Found\r\n\r\n";
+        spy.has_location = true;
+        spy.location_value = "http://alt.example:8080";
+        parse_http_response(conn, make_parse_hooks(spy));
+        assert(conn.host == "alt.example");
+        assert(conn.path == "/");
+        assert(conn.redirect_limit == 0u);
+        assert(spy.connected_host == "alt.example");
+        assert(spy.connected_port == 8080u);
+        assert(conn.flag_d0 == 0u);
+        assert(conn.state_64 == kHttpStatePendingSend);
+    }
+
+    // Port boundary tests: 1 and 65534 accepted; 0 and 65535 rejected.
+    {
+        const std::pair<const char*, std::uint32_t> valid_ports[] = {
+            {"http://h:1/a", 1u},
+            {"http://h:65534/b", 65534u},
+        };
+        for (const auto& tc : valid_ports) {
+            HttpClientConnection conn{};
+            conn.redirect_limit = 1u;
+            HttpParseSpy spy{};
+            spy.payload = "HTTP/1.1 307 Temp\r\n\r\n";
+            spy.has_location = true;
+            spy.location_value = tc.first;
+            parse_http_response(conn, make_parse_hooks(spy));
+            assert(spy.connect_calls == 1);
+            assert(spy.connected_port == tc.second);
+            assert(conn.state_64 == kHttpStatePendingSend);
+        }
+
+        const char* invalid_locations[] = {
+            "https://secure.example/x", // non-http scheme
+            "http://h:0/a",
+            "http://h:65535/a",
+            "http://h:-5/a",
+            "http://h:notaport/a",
+        };
+        for (const char* loc : invalid_locations) {
+            HttpClientConnection conn{};
+            conn.redirect_limit = 2u;
+            HttpParseSpy spy{};
+            spy.payload = "HTTP/1.1 302 Found\r\n\r\n";
+            spy.has_location = true;
+            spy.location_value = loc;
+            parse_http_response(conn, make_parse_hooks(spy));
+            assert(spy.connect_calls == 0);
+            assert(conn.redirect_limit == 2u);
+            assert(conn.error_code_d4 == kHttpParseErrorCode);
+            assert(conn.state_64 == kHttpStateIdle);
+            assert(conn.flag_d0 == 1u);
+            assert(conn.response_buffer.empty());
+        }
+    }
+
+    // Redirect missing Location header or connect failure.
+    {
+        HttpClientConnection conn{};
+        conn.redirect_limit = 1u;
+        HttpParseSpy spy{};
+        spy.payload = "HTTP/1.1 302 Found\r\n\r\n";
+        spy.has_location = false;
+        parse_http_response(conn, make_parse_hooks(spy));
+        assert(conn.error_code_d4 == kHttpParseErrorCode);
+        assert(conn.state_64 == kHttpStateIdle);
+        assert(conn.flag_d0 == 1u);
+
+        HttpClientConnection conn2{};
+        conn2.redirect_limit = 2u;
+        HttpParseSpy spy2{};
+        spy2.payload = "HTTP/1.1 302 Found\r\n\r\n";
+        spy2.has_location = true;
+        spy2.location_value = "http://down.example/z";
+        spy2.connect_ok = false;
+        spy2.last_error = 10060u;
+        parse_http_response(conn2, make_parse_hooks(spy2));
+        assert(conn2.redirect_limit == 1u);
+        assert(spy2.last_error_calls == 1);
+        assert(conn2.error_code_d4 == 10060u);
+        assert(conn2.state_64 == kHttpStateIdle);
+        assert(conn2.flag_d0 == 1u);
+        assert(conn2.response_buffer.empty());
+    }
+}
+
+std::uint16_t read_utf16le_unit(const std::uint8_t* src, std::size_t index) {
+    return static_cast<std::uint16_t>(src[index * 2u]) |
+           static_cast<std::uint16_t>(static_cast<std::uint16_t>(src[index * 2u + 1u]) << 8u);
+}
+
+std::string read_ascii_utf16le(const std::uint8_t* src, std::size_t max_units) {
+    std::string out;
+    for (std::size_t i = 0u; i < max_units; ++i) {
+        const std::uint16_t u = read_utf16le_unit(src, i);
+        if (u == 0u) {
+            break;
+        }
+        out.push_back(static_cast<char>(u & 0xffu));
+    }
+    return out;
+}
+
+struct LifetimeCtorSpy {
+    int embedded_ctor_calls = 0;
+    void* embedded_ptr = nullptr;
+    int get_user_calls = 0;
+    std::uint32_t user_formats[4]{};
+    int user_mode = 0; // 0=display ok, 1=MORE_DATA then ok, 2=fail->SAM ok, 3=all fail, 4=MORE_DATA then fail
+    std::string display_name = "Alice";
+    std::string sam_name = "DOMAIN\\alice";
+    std::uint32_t more_data_len = 80u;
+    std::uint32_t last_error = 5u;
+    int alloc_calls = 0;
+    std::size_t last_alloc_bytes = 0u;
+    int free_calls = 0;
+    void* allocated_ptr = nullptr;
+    std::uint16_t lang_id = 0x0409u;
+    int read_config_calls = 0;
+    bool mutate_priority_in_config = false;
+    std::uint32_t mutated_priority = 1u;
+    int create_event_calls = 0;
+    std::int32_t event_manual[2]{};
+    std::int32_t event_initial[2]{};
+    int begin_thread_calls = 0;
+    std::uint32_t thread_start_va = 0u;
+    void* thread_arglist = nullptr;
+    std::uint32_t returned_thread_handle = 0x7777u;
+    std::uint32_t returned_thread_id = 0x9001u;
+    int set_priority_calls = 0;
+    std::uint32_t set_priority_handle = 0u;
+    std::int32_t set_priority_value = 999;
+};
+
+void spy_ctor_embedded(void* ptr, void* user_data) {
+    auto* spy = static_cast<LifetimeCtorSpy*>(user_data);
+    ++spy->embedded_ctor_calls;
+    spy->embedded_ptr = ptr;
+}
+
+bool spy_get_user_name_ex_w(std::uint32_t format,
+                            std::uint16_t* buffer,
+                            std::uint32_t* size_inout,
+                            void* user_data) {
+    auto* spy = static_cast<LifetimeCtorSpy*>(user_data);
+    if (spy->get_user_calls < 4) {
+        spy->user_formats[spy->get_user_calls] = format;
+    }
+    const int call = spy->get_user_calls++;
+    auto write_str = [](std::uint16_t* dst, const std::string& s, std::uint32_t* len_out) {
+        for (std::size_t i = 0u; i < s.size(); ++i) {
+            dst[i] = static_cast<std::uint16_t>(static_cast<unsigned char>(s[i]));
+        }
+        dst[s.size()] = 0u;
+        *len_out = static_cast<std::uint32_t>(s.size());
+    };
+
+    if (spy->user_mode == 0) {
+        write_str(buffer, spy->display_name, size_inout);
+        return true;
+    }
+    if (spy->user_mode == 1) {
+        if (call == 0) {
+            *size_inout = spy->more_data_len;
+            return false;
+        }
+        write_str(buffer, spy->display_name, size_inout);
+        return true;
+    }
+    if (spy->user_mode == 2) {
+        if (call == 0) {
+            return false;
+        }
+        write_str(buffer, spy->sam_name, size_inout);
+        return true;
+    }
+    if (spy->user_mode == 4) {
+        if (call == 0) {
+            *size_inout = spy->more_data_len;
+            return false;
+        }
+        return false;
+    }
+    return false;
+}
+
+std::uint32_t spy_ctor_get_last_error(void* user_data) {
+    return static_cast<LifetimeCtorSpy*>(user_data)->last_error;
+}
+
+void* spy_ctor_alloc_array(std::size_t bytes, void* user_data) {
+    auto* spy = static_cast<LifetimeCtorSpy*>(user_data);
+    ++spy->alloc_calls;
+    spy->last_alloc_bytes = bytes;
+    spy->allocated_ptr = ::new std::uint8_t[bytes]();
+    return spy->allocated_ptr;
+}
+
+void spy_ctor_free_array(void* ptr, void* user_data) {
+    auto* spy = static_cast<LifetimeCtorSpy*>(user_data);
+    ++spy->free_calls;
+    assert(ptr == spy->allocated_ptr);
+    ::delete[] static_cast<std::uint8_t*>(ptr);
+    spy->allocated_ptr = nullptr;
+}
+
+std::uint16_t spy_ctor_get_lang_id(void* user_data) {
+    return static_cast<LifetimeCtorSpy*>(user_data)->lang_id;
+}
+
+void spy_ctor_read_config(LifetimeServiceObject& obj, void* user_data) {
+    auto* spy = static_cast<LifetimeCtorSpy*>(user_data);
+    ++spy->read_config_calls;
+    if (spy->mutate_priority_in_config) {
+        obj.thread_priority = spy->mutated_priority;
+    }
+}
+
+std::uint32_t spy_ctor_create_event(std::uint32_t security_attrs,
+                                    std::int32_t manual_reset,
+                                    std::int32_t initial_state,
+                                    const char* name,
+                                    void* user_data) {
+    auto* spy = static_cast<LifetimeCtorSpy*>(user_data);
+    assert(security_attrs == 0u);
+    assert(name == nullptr);
+    const int idx = spy->create_event_calls++;
+    assert(idx < 2);
+    spy->event_manual[idx] = manual_reset;
+    spy->event_initial[idx] = initial_state;
+    return (idx == 0) ? 0x1010u : 0x2020u;
+}
+
+std::uint32_t spy_ctor_begin_thread(std::uint32_t security,
+                                    std::uint32_t stack_size,
+                                    std::uint32_t start_address,
+                                    void* arglist,
+                                    std::uint32_t initflag,
+                                    std::uint32_t* out_thread_id,
+                                    void* user_data) {
+    auto* spy = static_cast<LifetimeCtorSpy*>(user_data);
+    assert(security == 0u && stack_size == 0u && initflag == 0u);
+    ++spy->begin_thread_calls;
+    spy->thread_start_va = start_address;
+    spy->thread_arglist = arglist;
+    if (out_thread_id != nullptr) {
+        *out_thread_id = spy->returned_thread_id;
+    }
+    return spy->returned_thread_handle;
+}
+
+std::int32_t spy_ctor_set_priority(std::uint32_t handle,
+                                   std::int32_t priority,
+                                   void* user_data) {
+    auto* spy = static_cast<LifetimeCtorSpy*>(user_data);
+    ++spy->set_priority_calls;
+    spy->set_priority_handle = handle;
+    spy->set_priority_value = priority;
+    return 1;
+}
+
+LifetimeConstructHooks make_ctor_hooks(LifetimeServiceObject*& singleton, LifetimeCtorSpy& spy) {
+    LifetimeConstructHooks h{};
+    h.singleton_slot = &singleton;
+    h.construct_embedded_member = &spy_ctor_embedded;
+    h.get_user_name_ex_w = &spy_get_user_name_ex_w;
+    h.get_last_error = &spy_ctor_get_last_error;
+    h.alloc_array = &spy_ctor_alloc_array;
+    h.free_array = &spy_ctor_free_array;
+    h.get_user_default_lang_id = &spy_ctor_get_lang_id;
+    h.read_config = &spy_ctor_read_config;
+    h.create_event = &spy_ctor_create_event;
+    h.begin_thread_ex = &spy_ctor_begin_thread;
+    h.set_thread_priority = &spy_ctor_set_priority;
+    h.user_data = &spy;
+    return h;
+}
+
+void test_lifetime_construct() {
+    // Null object returns nullptr.
+    assert(construct_lifetime_service(nullptr) == nullptr);
+
+    // Direct NameDisplay success, events, thread spawn, priority 1 -> 0.
+    {
+        LifetimeServiceObject obj{};
+        LifetimeServiceObject* singleton = nullptr;
+        LifetimeCtorSpy spy{};
+        spy.user_mode = 0;
+        spy.display_name = "RiffPlayer";
+        spy.lang_id = 0x040cu; // French (primary 0x0c -> 1)
+
+        LifetimeServiceObject* ret =
+            construct_lifetime_service(&obj, make_ctor_hooks(singleton, spy));
+        assert(ret == &obj);
+        assert(singleton == &obj);
+        assert(obj.primary_vtable == kLifetimePrimaryVtable);
+        assert(obj.secondary16_vtable == kLifetimeSecondary16Vtable);
+        assert(obj.secondary20_vtable == kLifetimeSecondary20Vtable);
+        assert(obj.strings.begin == 0u && obj.strings.end == 0u && obj.strings.capacity_end == 0u);
+        assert(obj.field_2c == kLifetimeDefaultField2c);
+        assert(obj.field_384 == 0u && obj.field_388 == 0u && obj.stop_flag == 0u);
+        assert(spy.embedded_ctor_calls == 1 && spy.embedded_ptr == obj.embedded_member_130);
+        assert(spy.get_user_calls == 1 && spy.user_formats[0] == kLifetimeNameDisplay);
+        assert(read_ascii_utf16le(obj.user_name_buffers, 64u) == "RiffPlayer");
+        assert(read_ascii_utf16le(obj.user_name_buffers + 0x80u, 64u) == "RiffPlayer");
+        assert(obj.config_value_24 == 1u);
+        assert(obj.config_flag_28 == 0u && obj.config_flag_29 == 0u);
+        assert(spy.read_config_calls == 1);
+        assert(spy.create_event_calls == 2);
+        assert(spy.event_manual[0] == 0 && spy.event_initial[0] == 0);
+        assert(spy.event_manual[1] == 1 && spy.event_initial[1] == 1);
+        assert(obj.wake_event == 0x1010u && obj.idle_event == 0x2020u);
+        assert(spy.begin_thread_calls == 1);
+        assert(spy.thread_start_va == kLifetimeThreadDispatchVa);
+        assert(spy.thread_arglist == &obj.secondary20_vtable);
+        assert(obj.thread_handle == 0x7777u && obj.thread_id == 0x9001u);
+        assert(spy.set_priority_calls == 1);
+        assert(spy.set_priority_handle == 0x7777u && spy.set_priority_value == 0);
+    }
+
+    // ERROR_MORE_DATA heap retry with >63-char name truncates to 63 chars + NUL in both buffers.
+    {
+        LifetimeServiceObject obj{};
+        LifetimeServiceObject* singleton = nullptr;
+        LifetimeCtorSpy spy{};
+        spy.user_mode = 1;
+        spy.last_error = kLifetimeErrorMoreData;
+        spy.more_data_len = 80u;
+        spy.display_name = std::string(72u, 'Z');
+
+        construct_lifetime_service(&obj, make_ctor_hooks(singleton, spy));
+        assert(spy.get_user_calls == 2);
+        assert(spy.user_formats[0] == kLifetimeNameDisplay);
+        assert(spy.user_formats[1] == kLifetimeNameDisplay);
+        assert(spy.alloc_calls == 1 && spy.last_alloc_bytes == 160u);
+        assert(spy.free_calls == 1);
+        assert(read_ascii_utf16le(obj.user_name_buffers, 64u) == std::string(63u, 'Z'));
+        assert(read_utf16le_unit(obj.user_name_buffers, 63u) == 0u);
+        assert(read_ascii_utf16le(obj.user_name_buffers + 0x80u, 64u) == std::string(63u, 'Z'));
+        assert(read_utf16le_unit(obj.user_name_buffers + 0x80u, 63u) == 0u);
+    }
+
+    // Non-MORE_DATA error falls back to NameSamCompatible (2); if that fails, "Username".
+    {
+        LifetimeServiceObject obj{};
+        LifetimeServiceObject* singleton = nullptr;
+        LifetimeCtorSpy spy{};
+        spy.user_mode = 2;
+        spy.last_error = 1332u;
+        spy.sam_name = "PC\\racer";
+        construct_lifetime_service(&obj, make_ctor_hooks(singleton, spy));
+        assert(spy.get_user_calls == 2);
+        assert(spy.user_formats[0] == kLifetimeNameDisplay);
+        assert(spy.user_formats[1] == kLifetimeNameSamCompatible);
+        assert(read_ascii_utf16le(obj.user_name_buffers, 64u) == "PC\\racer");
+        assert(read_ascii_utf16le(obj.user_name_buffers + 0x80u, 64u) == "PC\\racer");
+
+        LifetimeServiceObject obj2{};
+        LifetimeCtorSpy spy2{};
+        spy2.user_mode = 3;
+        spy2.last_error = 5u;
+        construct_lifetime_service(&obj2, make_ctor_hooks(singleton, spy2));
+        assert(read_ascii_utf16le(obj2.user_name_buffers, 64u) == "Username");
+        assert(read_ascii_utf16le(obj2.user_name_buffers + 0x80u, 64u) == "Username");
+    }
+
+    // Complete verification of all 32 primary language IDs (0x00..0x1f) + out-of-range (0x20)
+    // and Chinese Traditional vs Simplified.
+    {
+        const std::uint32_t expected_for_sublang_0[33] = {
+            0x00u, // 0x00 neutral -> default 0
+            0x13u, // 0x01 Arabic -> 19
+            0x00u, // 0x02 Bulgarian -> 0
+            0x00u, // 0x03 Catalan -> 0
+            0x07u, // 0x04 Chinese (sublang 0 != 1 -> 7)
+            0x00u, // 0x05 Czech -> 0
+            0x0fu, // 0x06 Danish -> 15
+            0x02u, // 0x07 German -> 2
+            0x00u, // 0x08 Greek -> 0
+            0x00u, // 0x09 English -> 0
+            0x04u, // 0x0a Spanish -> 4
+            0x10u, // 0x0b Finnish -> 16
+            0x01u, // 0x0c French -> 1
+            0x00u, // 0x0d Hebrew -> 0
+            0x00u, // 0x0e Hungarian -> 0
+            0x00u, // 0x0f Icelandic -> 0
+            0x03u, // 0x10 Italian -> 3
+            0x05u, // 0x11 Japanese -> 5
+            0x09u, // 0x12 Korean -> 9
+            0x06u, // 0x13 Dutch -> 6
+            0x12u, // 0x14 Norwegian -> 18
+            0x0du, // 0x15 Polish -> 13
+            0x0au, // 0x16 Portuguese -> 10
+            0x00u, // 0x17 Romansh -> 0
+            0x00u, // 0x18 Romanian -> 0
+            0x0bu, // 0x19 Russian -> 11
+            0x00u, // 0x1a Croatian -> 0
+            0x00u, // 0x1b Slovak -> 0
+            0x00u, // 0x1c Albanian -> 0
+            0x0eu, // 0x1d Swedish -> 14
+            0x00u, // 0x1e Thai -> 0
+            0x11u, // 0x1f Turkish -> 17
+            0x00u, // 0x20 Urdu (> 0x1f) -> 0
+        };
+        for (std::uint16_t primary = 0u; primary <= 0x20u; ++primary) {
+            LifetimeServiceObject obj{};
+            LifetimeServiceObject* singleton = nullptr;
+            LifetimeCtorSpy spy{};
+            spy.lang_id = primary;
+            construct_lifetime_service(&obj, make_ctor_hooks(singleton, spy));
+            assert(obj.config_value_24 == expected_for_sublang_0[primary]);
+        }
+
+        // Chinese Traditional (sublang 1 -> 0x0404) yields 8; Simplified (sublang 2 -> 0x0804) yields 7.
+        {
+            LifetimeServiceObject obj_trad{};
+            LifetimeServiceObject obj_simp{};
+            LifetimeServiceObject* singleton = nullptr;
+            LifetimeCtorSpy spy_trad{};
+            spy_trad.lang_id = 0x0404u;
+            construct_lifetime_service(&obj_trad, make_ctor_hooks(singleton, spy_trad));
+            assert(obj_trad.config_value_24 == 8u);
+
+            LifetimeCtorSpy spy_simp{};
+            spy_simp.lang_id = 0x0804u;
+            construct_lifetime_service(&obj_simp, make_ctor_hooks(singleton, spy_simp));
+            assert(obj_simp.config_value_24 == 7u);
+        }
+    }
+
+    // Regional flags: config_flag_28 (English sublangs 2,3,5,6) and config_flag_29 (ES/PT).
+    {
+        for (std::uint16_t sub = 0u; sub <= 8u; ++sub) {
+            LifetimeServiceObject obj{};
+            LifetimeServiceObject* singleton = nullptr;
+            LifetimeCtorSpy spy{};
+            spy.lang_id = static_cast<std::uint16_t>((sub << 10u) | 0x09u);
+            construct_lifetime_service(&obj, make_ctor_hooks(singleton, spy));
+            const bool expect_28 = (sub == 2u || sub == 3u || sub == 5u || sub == 6u);
+            assert(obj.config_flag_28 == (expect_28 ? 1u : 0u));
+            assert(obj.config_flag_29 == 0u);
+        }
+
+        for (std::uint16_t primary : {std::uint16_t{0x0au}, std::uint16_t{0x16u}}) {
+            for (std::uint16_t sub = 0u; sub <= 0x17u; ++sub) {
+                LifetimeServiceObject obj{};
+                LifetimeServiceObject* singleton = nullptr;
+                LifetimeCtorSpy spy{};
+                spy.lang_id = static_cast<std::uint16_t>((sub << 10u) | primary);
+                construct_lifetime_service(&obj, make_ctor_hooks(singleton, spy));
+                const bool expect_29 =
+                    (sub >= 1u && sub <= 0x15u && sub != 0x03u && sub != 0x14u);
+                assert(obj.config_flag_29 == (expect_29 ? 1u : 0u));
+                assert(obj.config_flag_28 == 0u);
+            }
+        }
+    }
+
+    // Thread priority mapping (0 -> -1, 1 -> 0, 2 -> +1, other -> 0) and invalid thread handle.
+    {
+        const std::pair<std::uint32_t, std::int32_t> prio_cases[] = {
+            {0u, -1},
+            {1u, 0},
+            {2u, 1},
+            {5u, 0},
+        };
+        for (const auto& tc : prio_cases) {
+            LifetimeServiceObject obj{};
+            LifetimeServiceObject* singleton = nullptr;
+            LifetimeCtorSpy spy{};
+            spy.mutate_priority_in_config = true;
+            spy.mutated_priority = tc.first;
+            construct_lifetime_service(&obj, make_ctor_hooks(singleton, spy));
+            assert(spy.set_priority_calls == 1);
+            assert(spy.set_priority_value == tc.second);
+        }
+
+        LifetimeServiceObject obj{};
+        LifetimeServiceObject* singleton = nullptr;
+        LifetimeCtorSpy spy{};
+        spy.returned_thread_handle = kLifetimeInvalidThreadHandle;
+        construct_lifetime_service(&obj, make_ctor_hooks(singleton, spy));
+        assert(obj.thread_handle == kLifetimeInvalidThreadHandle);
+        assert(spy.set_priority_calls == 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1559,6 +2471,9 @@ int main() {
     test_lifetime_config_read();
     test_lifetime_destruct_dispose_and_adjusters();
     test_lifetime_singleton_and_secondary_offsets();
+    test_http_request_build();
+    test_http_response_parse();
+    test_lifetime_construct();
     std::printf("PASS: test-network\n");
     return 0;
 }

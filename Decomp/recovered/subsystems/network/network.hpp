@@ -7,6 +7,8 @@
 #include "../common/types.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace rr::recovered::network {
 
@@ -534,5 +536,129 @@ const void* get_secondary_interface_offset_16c(const LifetimeServiceObject* obj)
 /// Decomp/native/secondary_interface_offset_26c_get.S).
 void* get_secondary_interface_offset_26c(LifetimeServiceObject* obj);
 const void* get_secondary_interface_offset_26c(const LifetimeServiceObject* obj);
+
+// ---------------------------------------------------------------------------
+// HTTP Request Builder & Response Parser (VAs 0x5c1790, 0x5c1d70)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kHttpMethodGet = 0u;
+inline constexpr std::uint32_t kHttpMethodPost = 1u;
+inline constexpr std::uint32_t kHttpStateIdle = 0u;
+inline constexpr std::uint32_t kHttpStatePendingSend = 1u;
+inline constexpr std::uint32_t kHttpStatePendingResponse = 2u;
+inline constexpr std::uint32_t kHttpDefaultPort = 80u;
+inline constexpr std::uint32_t kHttpParseErrorCode = 0xffffffffu;
+inline constexpr const char* kHttpUserAgent = "OctaneHTTP/5.1";
+
+/// Portable 64-bit-clean counterpart of the HTTP client connection object
+/// used by http_request_build (VA 0x5c1790) and http_response_parse (VA 0x5c1d70),
+/// extending the partial 0xd8-byte HttpConnection layout with status_code (+0xd8).
+struct HttpClientConnection {
+    std::uint32_t state_64 = kHttpStateIdle;             // +0x64
+    std::uint32_t request_method = kHttpMethodGet;       // +0x68 (0=GET, 1=POST)
+    std::string path{};                                  // +0x6c..+0x83
+    std::string host{};                                  // +0x84..+0x9b
+    std::string extra_headers{};                         // +0x9c..+0xb3
+    const void* post_body = nullptr;                     // +0xb4
+    std::uint32_t post_body_size = 0u;                   // +0xb8
+    std::uint32_t redirect_limit = 0u;                   // +0xbc
+    std::vector<std::uint8_t> response_buffer{};         // +0xc0..+0xcb
+    std::size_t body_offset = 0u;                        // +0xcc (offset into response_buffer, valid when has_body)
+    bool has_body = false;                               // +0xcc != nullptr
+    std::uint8_t flag_d0 = 0u;                           // +0xd0
+    std::uint32_t error_code_d4 = 0u;                    // +0xd4
+    std::uint32_t status_code_d8 = 0u;                   // +0xd8
+};
+
+struct HttpRequestBuildHooks {
+    bool (*socket_send)(const void* data,
+                        std::uint32_t size,
+                        void* user_data) = nullptr; // socket vtable +0x30
+    std::uint32_t (*socket_get_last_error)(void* user_data) = nullptr; // socket vtable +0x38
+    void* user_data = nullptr;
+};
+
+struct HttpResponseParseHooks {
+    std::uint32_t (*socket_available)(void* user_data) = nullptr; // socket vtable +0x28
+    void (*socket_receive)(std::vector<std::uint8_t>& buffer,
+                           std::uint32_t max_bytes,
+                           void* user_data) = nullptr; // socket vtable +0x2c
+    bool (*get_header)(const char* header_name,
+                       std::string& out_value,
+                       void* user_data) = nullptr; // connection vtable +0x24
+    bool (*socket_connect)(const char* host,
+                           std::uint32_t port,
+                           void* user_data) = nullptr; // socket vtable +0x04
+    std::uint32_t (*socket_get_last_error)(void* user_data) = nullptr; // socket vtable +0x38
+    void* user_data = nullptr;
+};
+
+/// Formats an HTTP/1.1 GET (method 0) or POST (method 1) request with Host,
+/// Connection: Close, User-Agent: OctaneHTTP/5.1, optional Content-Length,
+/// and extra_headers, then sends it via the socket hooks (original VA 0x5c1790,
+/// Decomp/native/http_request_build.S).
+void build_and_send_http_request(HttpClientConnection& connection,
+                                 const HttpRequestBuildHooks& hooks = {});
+
+/// Receives an HTTP response, validates the status line and 3-digit status code,
+/// follows 3xx redirects up to `redirect_limit` (parsing http://host[:port][/path]),
+/// or stores `status_code_d8` / resets on error (original VA 0x5c1d70,
+/// Decomp/native/http_response_parse.S).
+void parse_http_response(HttpClientConnection& connection,
+                         const HttpResponseParseHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Service Lifetime Constructor (VA 0x44e5d0)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kLifetimeDefaultConfigValue = 0x15u;
+inline constexpr std::uint32_t kLifetimeDefaultField2c = 0x10000u;
+inline constexpr std::uint32_t kLifetimeNameDisplay = 3u;
+inline constexpr std::uint32_t kLifetimeNameSamCompatible = 2u;
+inline constexpr std::uint32_t kLifetimeErrorMoreData = 0xeau;
+inline constexpr std::uint32_t kLifetimeThreadDispatchVa = 0x0048dc50u;
+inline constexpr std::uint32_t kLifetimeInvalidThreadHandle = 0xffffffffu;
+
+struct LifetimeConstructHooks {
+    LifetimeServiceObject** singleton_slot = nullptr; // global 0x00c0d40c
+    void (*construct_embedded_member)(void* member_130,
+                                      void* user_data) = nullptr; // VA 0x48d6e0
+    bool (*get_user_name_ex_w)(std::uint32_t name_format,
+                               std::uint16_t* buffer,
+                               std::uint32_t* size_inout,
+                               void* user_data) = nullptr; // Secur32!GetUserNameExW (IAT 0x92d518)
+    std::uint32_t (*get_last_error)(void* user_data) = nullptr; // KERNEL32!GetLastError (IAT 0x92d108)
+    void* (*alloc_array)(std::size_t bytes, void* user_data) = nullptr; // VA 0x8f87c8
+    void (*free_array)(void* ptr, void* user_data) = nullptr;           // IAT 0x92d4a0
+    std::uint16_t (*get_user_default_lang_id)(void* user_data) = nullptr; // KERNEL32!GetUserDefaultLangID (IAT 0x92d118)
+    void (*read_config)(LifetimeServiceObject& obj,
+                        void* user_data) = nullptr; // VA 0x44e470 override
+    const LifetimeConfigReadHooks* config_read_hooks = nullptr; // fallback for default read_lifetime_config
+    std::uint32_t (*create_event)(std::uint32_t security_attrs,
+                                  std::int32_t manual_reset,
+                                  std::int32_t initial_state,
+                                  const char* name,
+                                  void* user_data) = nullptr; // KERNEL32!CreateEventA (IAT 0x92d114)
+    std::uint32_t (*begin_thread_ex)(std::uint32_t security,
+                                     std::uint32_t stack_size,
+                                     std::uint32_t start_address,
+                                     void* arglist,
+                                     std::uint32_t initflag,
+                                     std::uint32_t* out_thread_id,
+                                     void* user_data) = nullptr; // MSVCR120!_beginthreadex (IAT 0x92d37c)
+    std::int32_t (*set_thread_priority)(std::uint32_t thread_handle,
+                                        std::int32_t priority,
+                                        void* user_data) = nullptr; // KERNEL32!SetThreadPriority (IAT 0x92d0d8)
+    void* user_data = nullptr;
+};
+
+/// Constructs the 0x390-byte service lifetime object in place, publishing the
+/// singleton, resolving display/SAM username into the two 64-UTF16LE buffers,
+/// mapping the Windows LANGID via the 0x44ea6c/0x44eab8 switch table and
+/// regional flags, reading optional config overrides, creating wake/idle events,
+/// and starting the worker thread (original VA 0x44e5d0,
+/// Decomp/native/lifetime_construct.S).
+LifetimeServiceObject* construct_lifetime_service(LifetimeServiceObject* obj,
+                                                  const LifetimeConstructHooks& hooks = {});
 
 } // namespace rr::recovered::network

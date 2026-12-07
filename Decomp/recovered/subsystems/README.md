@@ -219,27 +219,32 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `Decomp/native/decode_*.S` routines).
 6. **`network/`** (`integrated`): `WsNetworkCloudStorage`, `WsNetworkHTTP`,
    `HttpConnection` reset, HTTP response string erase / request header append /
-   prefix string construct (`construct_http_string_prefix`), cloud device
-   select, `ApplicationService` ctor, the four `startup_objects.S` singletons,
-   network parse-open singleton bootstrap and service getters
+   prefix string construct (`construct_http_string_prefix`), HTTP/1.1 GET/POST
+   request builder and response parser with 3xx redirect handling
+   (`build_and_send_http_request`, `parse_http_response`), cloud device select,
+   `ApplicationService` ctor, the four `startup_objects.S` singletons, network
+   parse-open singleton bootstrap and service getters
    (`open_network_parse_services`, `get_network_service_secondary_interface`,
    `get_network_service_singleton`), typed JSON string accessor
    (`read_json_typed_string` / `read_json_typed_value32`), and `0x390`-byte
-   service lifetime config read, destructor, scalar deleting destructor,
-   secondary-interface `+0x10`/`+0x14` adjuster thunks, global singleton
-   initializer, and `+0x16c`/`+0x26c` secondary-interface offset accessors
-   (`read_lifetime_config`, `destruct_lifetime_service`,
-   `dispose_lifetime_service`, `dispose_lifetime_service_from_secondary16`,
+   service lifetime constructor, config read, destructor, scalar deleting
+   destructor, secondary-interface `+0x10`/`+0x14` adjuster thunks, global
+   singleton initializer, and `+0x16c`/`+0x26c` secondary-interface offset
+   accessors (`construct_lifetime_service`, `read_lifetime_config`,
+   `destruct_lifetime_service`, `dispose_lifetime_service`,
+   `dispose_lifetime_service_from_secondary16`,
    `dispose_lifetime_service_from_secondary20`,
    `ensure_lifetime_service_singleton`, `get_secondary_interface_offset_16c`,
    `get_secondary_interface_offset_26c`; `source-1680`..`source-2241` plus
    `startup_objects.S`, `http_string_prefix_construct.S`,
-   `network_parse_open.S`, `json_typed_accessor.S`, `lifetime_config_read.S`,
+   `http_request_build.S`, `http_response_parse.S`, `network_parse_open.S`,
+   `json_typed_accessor.S`, `lifetime_config_read.S`, `lifetime_construct.S`,
    `lifetime_destruct.S`, `lifetime_dispose.S`, `lifetime_adjust16.S`,
    `lifetime_adjust20.S`, `lifetime_initialize_global.S`,
    `secondary_interface_offset_16c_get.S`, and
    `secondary_interface_offset_26c_get.S`; completes all
-   `Decomp/native/network_*.S`, `json_*.S`, and `secondary_*.S` routines).
+   `Decomp/native/http_*.S`, `network_*.S`, `json_*.S`, `lifetime_*.S`, and
+   `secondary_*.S` routines).
 7. **`vehicle/`** (`integrated`): complete `PHYSICS-RECOVERY.md` integration —
    `elPhysBody` / `btRigidBody` velocity/force/torque/inertia accessors,
    `Spring`, pedals, pace, lane count, input state machine, drive, skid, yaw

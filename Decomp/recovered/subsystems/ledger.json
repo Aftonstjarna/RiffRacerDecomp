@@ -370,9 +370,12 @@
         "Decomp/recovered/batches/source-2241",
         "Decomp/native/startup_objects.S",
         "Decomp/native/http_string_prefix_construct.S",
+        "Decomp/native/http_request_build.S",
+        "Decomp/native/http_response_parse.S",
         "Decomp/native/network_parse_open.S",
         "Decomp/native/json_typed_accessor.S",
         "Decomp/native/lifetime_config_read.S",
+        "Decomp/native/lifetime_construct.S",
         "Decomp/native/lifetime_destruct.S",
         "Decomp/native/lifetime_dispose.S",
         "Decomp/native/lifetime_adjust16.S",
@@ -381,7 +384,7 @@
         "Decomp/native/secondary_interface_offset_16c_get.S",
         "Decomp/native/secondary_interface_offset_26c_get.S"
       ],
-      "notes": "Consolidates WsNetworkCloudStorage, WsNetworkHTTP, HttpConnection reset, HTTP response string erase / request header append / prefix string construct (construct_http_string_prefix), cloud device select, ApplicationService ctor, the four startup_objects.S singletons (object_5cfb10/5cfb60/5cfbe0/5cfc60), network parse-open singleton bootstrap & service getters (open_network_parse_services, get_network_service_secondary_interface, get_network_service_singleton; completes all Decomp/native/network_*.S), typed JSON string accessor (read_json_typed_string / read_json_typed_value32; completes Decomp/native/json_*.S), and 0x390-byte service lifetime config read, destructor, scalar deleting destructor, secondary-interface +0x10/+0x14 adjuster thunks, global singleton initializer, and +0x16c/+0x26c secondary-interface offset accessors (read_lifetime_config, destruct_lifetime_service, dispose_lifetime_service, dispose_lifetime_service_from_secondary16, dispose_lifetime_service_from_secondary20, ensure_lifetime_service_singleton, get_secondary_interface_offset_{16c,26c}; completes all Decomp/native/secondary_*.S)."
+      "notes": "Consolidates WsNetworkCloudStorage, WsNetworkHTTP, HttpConnection reset, HTTP response string erase / request header append / prefix string construct (construct_http_string_prefix), HTTP/1.1 GET/POST request builder & response parser with 3xx redirect handling (build_and_send_http_request, parse_http_response; completes all Decomp/native/http_*.S), cloud device select, ApplicationService ctor, the four startup_objects.S singletons (object_5cfb10/5cfb60/5cfbe0/5cfc60), network parse-open singleton bootstrap & service getters (open_network_parse_services, get_network_service_secondary_interface, get_network_service_singleton; completes all Decomp/native/network_*.S), typed JSON string accessor (read_json_typed_string / read_json_typed_value32; completes Decomp/native/json_*.S), and 0x390-byte service lifetime constructor, config read, destructor, scalar deleting destructor, secondary-interface +0x10/+0x14 adjuster thunks, global singleton initializer, and +0x16c/+0x26c secondary-interface offset accessors (construct_lifetime_service, read_lifetime_config, destruct_lifetime_service, dispose_lifetime_service, dispose_lifetime_service_from_secondary16, dispose_lifetime_service_from_secondary20, ensure_lifetime_service_singleton, get_secondary_interface_offset_{16c,26c}; completes all Decomp/native/lifetime_*.S and Decomp/native/secondary_*.S)."
     },
     "vehicle": {
       "status": "integrated",
