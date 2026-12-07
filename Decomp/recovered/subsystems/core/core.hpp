@@ -45,11 +45,24 @@
 //   - u32-range-memmove-end           (VA 0x43E770, RVA 0x3E770, u32_range_memmove_end.S)
 //   - u32-vector-range-cleanup        (VA 0x43E800, RVA 0x3E800, u32_vector_range_cleanup.S)
 //   - u32-vector-cleanup-element      (VA 0x43E850, RVA 0x3E850, u32_vector_cleanup_element.S)
+//   - record6-capacity-growth         (VA 0x5A9680, RVA 0x1A9680, source-1056)
+//   - pointer-range-has-state-six-or-seven (VA 0x53C7C0, RVA 0x13C7C0, source-764)
+//   - stream-append-u16-be            (VA 0x5CC7A0, RVA 0x1CC7A0, source-713)
+//   - record40-vector-reallocate      (VA 0x429850, RVA 0x29850, record40_vector_reallocate.S)
+//   - record56-float44-less           (VA 0x426EE0, RVA 0x26EE0, record56_float44_less.S)
+//   - nested-primary-record-count     (VA 0x490E50, RVA 0x90E50, nested_primary_record_count.S)
+//   - nested-record-count             (VA 0x490E60, RVA 0x90E60, nested_record_count.S)
+//   - nested-resource44-count         (VA 0x512C80, RVA 0x112C80, nested_resource44_count.S)
+//   - handle-record-flag10-present    (VA 0x499E40, RVA 0x99E40, handle_record_flag10_present.S)
+//   - object-field78-present          (VA 0x438530, RVA 0x38530, object_field78_present.S)
+//   - random-sign-float               (VA 0x478810, RVA 0x78810, random_sign_float.S)
+//   - abs-float                       (VA 0x426CF0, RVA 0x26CF0, abs_float.S)
 //
-// Completes the byte-*, utf16-*, record16-*, four-*, record32-*, record36-*,
-// record40-*, record52-*, block64-*, record88-*, record513-*, record520-*,
-// u32-*, fast-*, fixed-*, allocator-*, three-*, record-*, random-*, and
-// object-* batch clusters, plus all Decomp/native/{arena,pool,pool32,u16,u32}_*.S
+// Completes the byte-*, utf16-*, record6-*, record16-*, four-*, record32-*,
+// record36-*, record40-*, record52-*, block64-*, record88-*, record513-*,
+// record520-*, u32-*, fast-*, fixed-*, allocator-*, three-*, record-*,
+// random-*, object-*, pointer-*, and stream-* batch clusters, plus all
+// Decomp/native/{arena,pool,pool32,u16,u32,nested,handle,object,abs}_*.S
 // routines.
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -71,6 +84,11 @@ inline constexpr std::size_t kRecord513Stride = 513u;
 inline constexpr std::size_t kRecord520Stride = 520u;
 inline constexpr std::uint32_t kU16VectorMaxSize = 0x7fffffffu;
 inline constexpr std::uint32_t kU32VectorMaxSize = 0x3fffffffu;
+inline constexpr std::uint32_t kRecord6VectorMaxSize = 0x2aaaaaaau;
+inline constexpr std::uint32_t kRecord40VectorMaxSize = 0x06666666u;
+inline constexpr std::size_t kRecord56Stride = 56u;
+inline constexpr std::uint32_t kPointerRangeStateOffset = 0xd4u;
+inline constexpr std::uint32_t kPointerRangeStateStride = 100u;
 inline constexpr const char* kVectorTooLongErrorMessage = "vector<T> too long";
 inline constexpr const char* kFastVectorLengthErrorMessage = "vectorfast<T> too long";
 inline constexpr const char* kFixedStridePoolLengthErrorMessage = "vector<T> too long";
@@ -895,5 +913,218 @@ void u32_vector_range_cleanup(U32Vector* first,
                               const U32VectorHooks& hooks = {},
                               std::uint32_t unused_arg2 = 0u,
                               std::uint32_t unused_arg3 = 0u);
+
+/// Explicit 32-bit address-space read hook for
+/// `pointer_range_has_state_six_or_seven` (VA 0x53C7C0, source-764).
+struct PointerRangeStateHooks {
+    std::uint32_t (*read_u32)(std::uint32_t address, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Partial big-endian output byte stream layout matching original 32-bit
+/// offsets `buffer` (+0x08) and `cursor` (+0x14) (VA 0x5CC7A0, source-713).
+struct BigEndianByteStream {
+    std::uint32_t unknown00 = 0;
+    std::uint32_t unknown04 = 0;
+    std::uint8_t* buffer = nullptr; // +0x08 (32-bit)
+    std::uint32_t unknown0c = 0;
+    std::uint32_t unknown10 = 0;
+    std::uint32_t cursor = 0;       // +0x14 (32-bit)
+    std::uint32_t unknown18 = 0;
+};
+static_assert(sizeof(void*) != 4u || offsetof(BigEndianByteStream, buffer) == 0x08u,
+              "BigEndianByteStream buffer 32-bit offset mismatch");
+static_assert(sizeof(void*) != 4u || offsetof(BigEndianByteStream, cursor) == 0x14u,
+              "BigEndianByteStream cursor 32-bit offset mismatch");
+
+/// Portable native-pointer 40-byte record vector header matching the 3-pointer
+/// begin/end/capacity_end layout of `VectorHeader32` (VA 0x429850,
+/// `Decomp/native/record40_vector_reallocate.S`).
+struct Record40Vector {
+    Record40* begin = nullptr;        // +0x00
+    Record40* end = nullptr;          // +0x04 (32-bit)
+    Record40* capacity_end = nullptr; // +0x08 (32-bit)
+};
+static_assert(sizeof(void*) != 4u || sizeof(Record40Vector) == sizeof(VectorHeader32),
+              "Record40Vector 32-bit size mismatch");
+
+/// Explicit allocation, deallocation, bad-alloc, and range-copy hooks for
+/// `record40_vector_reallocate` (VA 0x429850). When null, standard
+/// `::operator new(..., std::nothrow)`, `::operator delete`, and
+/// `record40_range_copy` are used.
+struct Record40VectorHooks {
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+    void (*deallocate)(void* ptr, void* user_data) = nullptr;
+    void (*on_bad_alloc)(void* user_data) = nullptr;
+    void* (*copy_range_override)(const void* first,
+                                 const void* last,
+                                 void* destination,
+                                 void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// 56-byte record layout compared by `record56_float44_less` via its float
+/// field at byte offset +0x2C (44) (VA 0x426EE0,
+/// `Decomp/native/record56_float44_less.S`).
+struct Record56 {
+    std::uint8_t unknown00[0x2cu]{};
+    float key44 = 0.0f; // +0x2c
+    std::uint8_t unknown30[0x08u]{};
+};
+static_assert(sizeof(Record56) == kRecord56Stride, "Record56 size mismatch");
+static_assert(offsetof(Record56, key44) == 0x2cu,
+              "Record56 key44 offset mismatch");
+
+/// Primary nested descriptor referenced at `owner + 0x20` by
+/// `nested_primary_record_count` (VA 0x490E50,
+/// `Decomp/native/nested_primary_record_count.S`).
+struct NestedPrimaryDescriptor {
+    std::uint32_t unknown00 = 0; // +0x00
+    std::uint32_t unknown04 = 0; // +0x04
+    std::uint32_t count08 = 0;   // +0x08
+};
+static_assert(offsetof(NestedPrimaryDescriptor, count08) == 0x08u,
+              "NestedPrimaryDescriptor count08 offset mismatch");
+
+/// Secondary nested descriptor referenced at `owner + 0x44` by
+/// `nested_record_count` (VA 0x490E60, field `+0x14`) and
+/// `nested_resource44_count` (VA 0x512C80, field `+0x1c`).
+struct NestedRecordDescriptor {
+    std::uint32_t unknown00[5]{}; // +0x00..+0x13
+    std::uint32_t count14 = 0;    // +0x14
+    std::uint32_t unknown18 = 0;  // +0x18
+    std::uint32_t count1c = 0;    // +0x1c
+};
+static_assert(offsetof(NestedRecordDescriptor, count14) == 0x14u,
+              "NestedRecordDescriptor count14 offset mismatch");
+static_assert(offsetof(NestedRecordDescriptor, count1c) == 0x1cu,
+              "NestedRecordDescriptor count1c offset mismatch");
+
+/// Portable owner layout pairing the nullable descriptor pointers at original
+/// 32-bit offsets `+0x20` (`primary_descriptor`) and `+0x44`
+/// (`record_descriptor`) (VAs 0x490E50, 0x490E60, 0x512C80).
+struct NestedRecordOwner {
+    std::uint8_t unknown00[0x20u]{};
+    const NestedPrimaryDescriptor* primary_descriptor = nullptr; // +0x20 (32-bit)
+    std::uint8_t unknown24[0x20u]{};
+    const NestedRecordDescriptor* record_descriptor = nullptr;   // +0x44 (32-bit)
+};
+static_assert(sizeof(void*) != 4u ||
+                  offsetof(NestedRecordOwner, primary_descriptor) == 0x20u,
+              "NestedRecordOwner primary_descriptor 32-bit offset mismatch");
+static_assert(sizeof(void*) != 4u ||
+                  offsetof(NestedRecordOwner, record_descriptor) == 0x44u,
+              "NestedRecordOwner record_descriptor 32-bit offset mismatch");
+
+/// Record with boolean flag byte at offset +0x10 checked by
+/// `handle_record_flag10_present` (VA 0x499E40,
+/// `Decomp/native/handle_record_flag10_present.S`).
+struct FlaggedRecord10 {
+    std::uint8_t unknown00[0x10u]{};
+    std::uint8_t flag10 = 0; // +0x10
+};
+static_assert(offsetof(FlaggedRecord10, flag10) == 0x10u,
+              "FlaggedRecord10 flag10 offset mismatch");
+
+/// Handle whose leading pointer references a nullable `FlaggedRecord10`
+/// (VA 0x499E40, `Decomp/native/handle_record_flag10_present.S`).
+struct RecordFlag10Handle {
+    const FlaggedRecord10* record = nullptr; // +0x00
+};
+
+/// Partial object layout exposing the 32-bit field at offset +0x78 checked by
+/// `object_field78_present` (VA 0x438530,
+/// `Decomp/native/object_field78_present.S`).
+struct ObjectField78 {
+    std::uint8_t unknown00[0x78u]{};
+    std::uint32_t field78 = 0; // +0x78
+};
+static_assert(offsetof(ObjectField78, field78) == 0x78u,
+              "ObjectField78 field78 offset mismatch");
+
+/// Computes geometric 1.5x growth capacity for a 6-byte element vector header
+/// using wrapping 32-bit address subtraction, signed division by 6 truncated
+/// toward zero, and unsigned overflow guard at `0x2aaaaaaa` (original VA
+/// 0x5A9680, RVA 0x1A9680, source-1056, `Decomp/native/record6_capacity_growth.S`).
+std::uint32_t record6_capacity_growth(const VectorHeader32& vector,
+                                      std::uint32_t requested);
+
+/// Scans a 32-bit address-space pointer range `[range.begin, range.end)` (empty
+/// when the wrapped byte distance is signed-negative or `< 4`) via
+/// `hooks.read_u32` and returns true iff any entry's 32-bit state word at
+/// `object + uint32_t(index) * 100 + 0xd4` equals `6` or `7` (original VA
+/// 0x53C7C0, RVA 0x13C7C0, source-764). `unused_argument` models the ignored
+/// first stdcall stack slot.
+bool pointer_range_has_state_six_or_seven(std::uint32_t unused_argument,
+                                          std::int32_t index,
+                                          const VectorHeader32& range,
+                                          const PointerRangeStateHooks& hooks);
+
+/// Native-pointer convenience overload of `pointer_range_has_state_six_or_seven`
+/// scanning `[begin, end)` where each non-null byte pointer has a 32-bit state
+/// word at `uint32_t(index) * 100 + 0xd4` (VA 0x53C7C0, source-764).
+bool pointer_range_has_state_six_or_seven(std::uint32_t unused_argument,
+                                          std::int32_t index,
+                                          const std::uint8_t* const* begin,
+                                          const std::uint8_t* const* end);
+
+/// Appends the low 16 bits of `value` in big-endian order (high byte first,
+/// then low byte) into `stream->buffer` at `stream->cursor`, incrementing
+/// `stream->cursor` after each store and reloading both `buffer` and `cursor`
+/// between writes to preserve self-aliasing semantics (original VA 0x5CC7A0,
+/// RVA 0x1CC7A0, source-713).
+void stream_append_u16_be(BigEndianByteStream* stream, std::uint32_t value);
+
+/// Reallocates `vector` storage to `new_capacity` 40-byte records: checks
+/// `new_capacity <= 0x06666666` and `allocate(new_capacity * 40)` when
+/// non-zero (invoking `on_bad_alloc` and returning false on overflow/OOM),
+/// copies `[begin, end)` via `record40_range_copy` (or
+/// `hooks.copy_range_override`), reloads the element count, frees the previous
+/// non-null buffer, and publishes `begin`, `end`, and `capacity_end` (original
+/// VA 0x429850, RVA 0x29850, `Decomp/native/record40_vector_reallocate.S`).
+bool record40_vector_reallocate(Record40Vector& vector,
+                                std::uint32_t new_capacity,
+                                const Record40VectorHooks& hooks = {});
+
+/// Compares `lhs->key44` against `rhs->key44` using IEEE-754 strict less-than
+/// (`comiss rhs->key44, lhs->key44; seta al`), returning false whenever either
+/// operand is NaN or equal (original VA 0x426EE0, RVA 0x26EE0,
+/// `Decomp/native/record56_float44_less.S`).
+bool record56_float44_less(const Record56* lhs, const Record56* rhs);
+
+/// Returns `owner.primary_descriptor->count08` when `primary_descriptor` is
+/// non-null, or `0` otherwise (original VA 0x490E50, RVA 0x90E50,
+/// `Decomp/native/nested_primary_record_count.S`).
+std::uint32_t nested_primary_record_count(const NestedRecordOwner& owner);
+
+/// Returns `owner.record_descriptor->count14` when `record_descriptor` is
+/// non-null, or `0` otherwise (original VA 0x490E60, RVA 0x90E60,
+/// `Decomp/native/nested_record_count.S`).
+std::uint32_t nested_record_count(const NestedRecordOwner& owner);
+
+/// Returns `owner.record_descriptor->count1c` when `record_descriptor` is
+/// non-null, or `0` otherwise (original VA 0x512C80, RVA 0x112C80,
+/// `Decomp/native/nested_resource44_count.S`).
+std::uint32_t nested_resource44_count(const NestedRecordOwner& owner);
+
+/// Returns true iff `handle.record != nullptr` and `handle.record->flag10 != 0`
+/// (original VA 0x499E40, RVA 0x99E40,
+/// `Decomp/native/handle_record_flag10_present.S`).
+bool handle_record_flag10_present(const RecordFlag10Handle& handle);
+
+/// Returns true iff `object.field78 != 0` (original VA 0x438530, RVA 0x38530,
+/// `Decomp/native/object_field78_present.S`).
+bool object_field78_present(const ObjectField78& object);
+
+/// Advances `rng->state` via `rotl32(state * 39u + 0x27a39e8fu, 13)` and
+/// returns `-1.0f` when `(state & 0x8000u) != 0` or `+1.0f` otherwise
+/// (original VA 0x478810, RVA 0x78810, `Decomp/native/random_sign_float.S`).
+float random_sign_float(RiffRandom* rng);
+
+/// Computes single-precision absolute value matching the original
+/// `cvtps2pd -> andpd(0x7fffffffffffffff) -> cvtpd2ps` sequence (clearing the
+/// sign bit including `-0.0f` and `-inf`, and quietening signaling NaNs)
+/// (original VA 0x426CF0, RVA 0x26CF0, `Decomp/native/abs_float.S`).
+float abs_float(float value);
 
 } // namespace rr::recovered::core

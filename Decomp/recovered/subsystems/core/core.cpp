@@ -21,6 +21,12 @@ inline void store_le32(std::uint8_t* ptr, std::uint32_t value) {
     ptr[3] = static_cast<std::uint8_t>(value >> 24u);
 }
 
+inline std::uint32_t advance_random_state(RiffRandom* rng) {
+    const std::uint32_t mixed = rng->state * 39u + 0x27a39e8fu;
+    rng->state = (mixed << 13u) | (mixed >> 19u);
+    return rng->state;
+}
+
 inline std::uint32_t arithmetic_shift_right_2_u32(std::uint32_t value) {
     return (value >> 2u) | ((value & 0x80000000u) ? 0xc0000000u : 0u);
 }
@@ -585,10 +591,9 @@ void recycle_record_pointer_stack(RecordPointerOwner* owner,
 std::uint32_t random_range_inclusive(RiffRandom* rng,
                                      std::uint32_t lower,
                                      std::uint32_t upper) {
-    const std::uint32_t mixed = rng->state * 39u + 0x27a39e8fu;
-    rng->state = (mixed << 13u) | (mixed >> 19u);
+    const std::uint32_t next_state = advance_random_state(rng);
     const std::uint32_t width = upper - lower + 1u;
-    return lower + ((rng->state & 0x7fffffffu) % width);
+    return lower + ((next_state & 0x7fffffffu) % width);
 }
 
 bool object_flags_channel_enabled(const ObjectFlags& object,
@@ -1306,6 +1311,196 @@ void u32_vector_range_cleanup(U32Vector* first,
             cursor->capacity_end = nullptr;
         }
     }
+}
+
+// Original VA 0x5A9680, RVA 0x1A9680, source-1056, record6_capacity_growth.S.
+std::uint32_t record6_capacity_growth(const VectorHeader32& vector,
+                                      std::uint32_t requested) {
+    const std::uint32_t difference = vector.capacity_end - vector.begin;
+    const std::uint32_t capacity =
+        (difference & 0x80000000u) != 0u
+            ? static_cast<std::uint32_t>(0u - ((0u - difference) / 6u))
+            : difference / 6u;
+    const std::uint32_t half = capacity >> 1u;
+    const std::uint32_t grown =
+        (kRecord6VectorMaxSize - half < capacity)
+            ? 0u
+            : static_cast<std::uint32_t>(capacity + half);
+    return grown < requested ? requested : grown;
+}
+
+// Original VA 0x53C7C0, RVA 0x13C7C0, source-764.
+bool pointer_range_has_state_six_or_seven(std::uint32_t unused_argument,
+                                          std::int32_t index,
+                                          const VectorHeader32& range,
+                                          const PointerRangeStateHooks& hooks) {
+    (void)unused_argument;
+    const std::uint32_t distance = range.end - range.begin;
+    if ((distance & 0x80000000u) != 0u || distance < 4u ||
+        hooks.read_u32 == nullptr) {
+        return false;
+    }
+    const std::uint32_t count = distance >> 2u;
+    const std::uint32_t offset =
+        static_cast<std::uint32_t>(index) * kPointerRangeStateStride +
+        kPointerRangeStateOffset;
+    std::uint32_t cursor = range.begin;
+    for (std::uint32_t i = 0u; i < count; ++i, cursor += 4u) {
+        const std::uint32_t object = hooks.read_u32(cursor, hooks.user_data);
+        const std::uint32_t state = hooks.read_u32(
+            static_cast<std::uint32_t>(object + offset), hooks.user_data);
+        if (state == 6u || state == 7u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Native-pointer convenience overload for VA 0x53C7C0, source-764.
+bool pointer_range_has_state_six_or_seven(std::uint32_t unused_argument,
+                                          std::int32_t index,
+                                          const std::uint8_t* const* begin,
+                                          const std::uint8_t* const* end) {
+    (void)unused_argument;
+    if (begin == nullptr || end == nullptr || end <= begin) {
+        return false;
+    }
+    const std::ptrdiff_t count = end - begin;
+    const std::ptrdiff_t offset = static_cast<std::ptrdiff_t>(
+        static_cast<std::int32_t>(
+            static_cast<std::uint32_t>(index) * kPointerRangeStateStride +
+            kPointerRangeStateOffset));
+    for (std::ptrdiff_t i = 0; i < count; ++i) {
+        const std::uint8_t* const object = begin[i];
+        const std::uint32_t state = load_le32(object + offset);
+        if (state == 6u || state == 7u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Original VA 0x5CC7A0, RVA 0x1CC7A0, source-713.
+void stream_append_u16_be(BigEndianByteStream* stream, std::uint32_t value) {
+    stream->buffer[stream->cursor] =
+        static_cast<std::uint8_t>((value >> 8u) & 0xffu);
+    ++stream->cursor;
+    // Reload both fields after the first write because buffer may alias stream.
+    stream->buffer[stream->cursor] = static_cast<std::uint8_t>(value & 0xffu);
+    ++stream->cursor;
+}
+
+// Original VA 0x429850, RVA 0x29850, Decomp/native/record40_vector_reallocate.S.
+bool record40_vector_reallocate(Record40Vector& vector,
+                                std::uint32_t new_capacity,
+                                const Record40VectorHooks& hooks) {
+    Record40* replacement = nullptr;
+    if (new_capacity != 0u) {
+        if (new_capacity > kRecord40VectorMaxSize) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        const std::size_t byte_size =
+            static_cast<std::size_t>(new_capacity) * kRecord40Stride;
+        void* const raw = hooks.allocate != nullptr
+                              ? hooks.allocate(byte_size, hooks.user_data)
+                              : ::operator new(byte_size, std::nothrow);
+        if (raw == nullptr) {
+            if (hooks.on_bad_alloc != nullptr) {
+                hooks.on_bad_alloc(hooks.user_data);
+            }
+            return false;
+        }
+        replacement = static_cast<Record40*>(raw);
+    }
+
+    if (hooks.copy_range_override != nullptr) {
+        (void)hooks.copy_range_override(
+            vector.begin, vector.end, replacement, hooks.user_data);
+    } else {
+        (void)record40_range_copy(vector.begin, vector.end, replacement);
+    }
+
+    // Reload begin and end after range copy, matching original VA 0x4298A0..0x4298C2.
+    Record40* const old_begin = vector.begin;
+    const std::ptrdiff_t byte_diff =
+        reinterpret_cast<const std::uint8_t*>(vector.end) -
+        reinterpret_cast<const std::uint8_t*>(old_begin);
+    const std::ptrdiff_t element_count =
+        byte_diff / static_cast<std::ptrdiff_t>(kRecord40Stride);
+
+    if (old_begin != nullptr) {
+        if (hooks.deallocate != nullptr) {
+            hooks.deallocate(old_begin, hooks.user_data);
+        } else {
+            ::operator delete(old_begin);
+        }
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(replacement);
+    vector.begin = replacement;
+    vector.capacity_end = reinterpret_cast<Record40*>(
+        base + static_cast<std::uintptr_t>(new_capacity) * kRecord40Stride);
+    vector.end = reinterpret_cast<Record40*>(
+        base + static_cast<std::uintptr_t>(element_count) * kRecord40Stride);
+    return true;
+}
+
+// Original VA 0x426EE0, RVA 0x26EE0, Decomp/native/record56_float44_less.S.
+bool record56_float44_less(const Record56* lhs, const Record56* rhs) {
+    return rhs->key44 > lhs->key44;
+}
+
+// Original VA 0x490E50, RVA 0x90E50, Decomp/native/nested_primary_record_count.S.
+std::uint32_t nested_primary_record_count(const NestedRecordOwner& owner) {
+    if (owner.primary_descriptor == nullptr) {
+        return 0u;
+    }
+    return owner.primary_descriptor->count08;
+}
+
+// Original VA 0x490E60, RVA 0x90E60, Decomp/native/nested_record_count.S.
+std::uint32_t nested_record_count(const NestedRecordOwner& owner) {
+    if (owner.record_descriptor == nullptr) {
+        return 0u;
+    }
+    return owner.record_descriptor->count14;
+}
+
+// Original VA 0x512C80, RVA 0x112C80, Decomp/native/nested_resource44_count.S.
+std::uint32_t nested_resource44_count(const NestedRecordOwner& owner) {
+    if (owner.record_descriptor == nullptr) {
+        return 0u;
+    }
+    return owner.record_descriptor->count1c;
+}
+
+// Original VA 0x499E40, RVA 0x99E40, Decomp/native/handle_record_flag10_present.S.
+bool handle_record_flag10_present(const RecordFlag10Handle& handle) {
+    return handle.record != nullptr && handle.record->flag10 != 0u;
+}
+
+// Original VA 0x438530, RVA 0x38530, Decomp/native/object_field78_present.S.
+bool object_field78_present(const ObjectField78& object) {
+    return object.field78 != 0u;
+}
+
+// Original VA 0x478810, RVA 0x78810, Decomp/native/random_sign_float.S.
+float random_sign_float(RiffRandom* rng) {
+    const std::uint32_t next_state = advance_random_state(rng);
+    return (next_state & 0x8000u) != 0u ? -1.0f : 1.0f;
+}
+
+// Original VA 0x426CF0, RVA 0x26CF0, Decomp/native/abs_float.S.
+float abs_float(float value) {
+    double widened = static_cast<double>(value);
+    std::uint64_t bits = 0u;
+    std::memcpy(&bits, &widened, sizeof(bits));
+    bits &= 0x7fffffffffffffffULL;
+    std::memcpy(&widened, &bits, sizeof(widened));
+    return static_cast<float>(widened);
 }
 
 } // namespace rr::recovered::core

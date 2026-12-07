@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -2052,6 +2053,397 @@ void test_u32_vector_init_memmove_copy_assign_and_cleanup() {
     assert(arr[3].begin == nullptr && arr[3].end == sentinel && arr[3].capacity_end == sentinel + 1u);
 }
 
+void test_record6_capacity_growth() {
+    // Standard 1.5x growth when capacity fits under 0x2aaaaaaa.
+    VectorHeader32 h{};
+    h.begin = 0x1000u;
+    h.end = 0x1000u;
+    h.capacity_end = 0x1000u + 10u * 6u; // capacity = 10 -> grown = 15
+    assert(record6_capacity_growth(h, 0u) == 15u);
+    assert(record6_capacity_growth(h, 14u) == 15u);
+    assert(record6_capacity_growth(h, 15u) == 15u);
+    assert(record6_capacity_growth(h, 16u) == 16u);
+
+    // Odd capacity floors half: capacity = 7 -> half = 3 -> grown = 10.
+    h.capacity_end = 0x1000u + 7u * 6u;
+    assert(record6_capacity_growth(h, 8u) == 10u);
+
+    // Zero capacity falls back to requested.
+    h.capacity_end = h.begin;
+    assert(record6_capacity_growth(h, 0u) == 0u);
+    assert(record6_capacity_growth(h, 1u) == 1u);
+
+    // Non-multiple byte span truncates toward zero (e.g. 11 bytes -> 1 element).
+    h.capacity_end = h.begin + 11u;
+    assert(record6_capacity_growth(h, 0u) == 1u);
+
+    // Maximum positive signed 32-bit byte difference:
+    // 0x7ffffffe / 6 == 0x7fffffff / 6 == 0x15555555 -> half = 0x0aaaaaaa -> grown = 0x1fffffff.
+    h.begin = 0x1000u;
+    h.capacity_end = h.begin + 0x7ffffffeu;
+    assert(record6_capacity_growth(h, 0u) == 0x1fffffffu);
+    h.capacity_end = h.begin + 0x7fffffffu;
+    assert(record6_capacity_growth(h, 0u) == 0x1fffffffu);
+    assert(record6_capacity_growth(h, 0x20000000u) == 0x20000000u);
+
+    // Byte differences >= 0x80000000 wrap as signed-negative capacities (high unsigned values)
+    // and trigger the 0x2aaaaaaa overflow guard -> grown = 0 -> returns requested.
+    h.capacity_end = h.begin + 0x1c71c71cu * 6u; // 0xaaaaaa98 (signed negative)
+    assert(record6_capacity_growth(h, 0u) == 0u);
+    assert(record6_capacity_growth(h, 42u) == 42u);
+
+    // Signed-negative byte difference wraps as negative capacity (high unsigned value)
+    // and triggers the overflow guard (grown = 0 -> returns requested).
+    h.begin = 0x2000u;
+    h.capacity_end = 0x2000u - 12u; // diff = -12 -> capacity = -2 (0xfffffffe)
+    assert(record6_capacity_growth(h, 0u) == 0u);
+    assert(record6_capacity_growth(h, 77u) == 77u);
+
+    // Exact 0x80000000u boundary (INT32_MIN).
+    h.begin = 0x80000000u;
+    h.capacity_end = 0x00000000u;
+    assert(record6_capacity_growth(h, 123u) == 123u);
+}
+
+void test_pointer_range_has_state_six_or_seven() {
+    struct Memory32 {
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> words;
+        int read_count = 0;
+
+        static std::uint32_t read(std::uint32_t addr, void* ud) {
+            auto* self = static_cast<Memory32*>(ud);
+            ++self->read_count;
+            for (const auto& kv : self->words) {
+                if (kv.first == addr) {
+                    return kv.second;
+                }
+            }
+            return 0u;
+        }
+    };
+
+    Memory32 mem{};
+    const PointerRangeStateHooks hooks{&Memory32::read, &mem};
+
+    // Empty, partial (< 4 bytes), and signed-negative ranges do zero reads and return false.
+    assert(!pointer_range_has_state_six_or_seven(0xdeadbeefu, 0, {0x1000u, 0x1000u, 0x2000u}, hooks));
+    assert(!pointer_range_has_state_six_or_seven(0u, 0, {0x1000u, 0x1003u, 0x2000u}, hooks));
+    assert(!pointer_range_has_state_six_or_seven(0u, 0, {0x2000u, 0x1ffcu, 0x2000u}, hooks));
+    assert(!pointer_range_has_state_six_or_seven(0u, 0, {0x0000u, 0x80000000u, 0u}, hooks));
+    assert(mem.read_count == 0);
+
+    // Three entries: states 5, 6, 0 at index 2 (offset = 2*100 + 0xd4 = 0x19c).
+    const std::uint32_t table = 0x10000u;
+    const std::uint32_t obj0 = 0x20000u;
+    const std::uint32_t obj1 = 0x30000u;
+    const std::uint32_t obj2 = 0x40000u;
+    mem.words = {
+        {table + 0u, obj0},
+        {table + 4u, obj1},
+        {table + 8u, obj2},
+        {obj0 + 2u * 100u + 0xd4u, 5u},
+        {obj1 + 2u * 100u + 0xd4u, 6u},
+        // Early-exit check: obj2 is never read after obj1 matches state 6.
+        {obj2 + 2u * 100u + 0xd4u, 7u},
+    };
+    assert(pointer_range_has_state_six_or_seven(
+        0x12345678u, 2, {table, table + 12u, table + 16u}, hooks));
+    assert(mem.read_count == 4); // obj0 ptr + state, obj1 ptr + state
+
+    // State 7 match on final entry, and non-matching state 8 / 0x80000006.
+    mem.read_count = 0;
+    mem.words[4].second = 0x80000006u;
+    assert(pointer_range_has_state_six_or_seven(
+        0u, 2, {table, table + 12u, table + 16u}, hooks));
+    assert(mem.read_count == 6);
+
+    mem.words[5].second = 8u;
+    assert(!pointer_range_has_state_six_or_seven(
+        0u, 2, {table, table + 12u, table + 16u}, hooks));
+
+    // Negative index wraps in 32-bit unsigned arithmetic: index = -1 -> offset = 0xd4 - 100 = 112 (0x70).
+    mem.words.push_back({obj0 + 0x70u, 7u});
+    assert(pointer_range_has_state_six_or_seven(
+        0u, -1, {table, table + 4u, table + 4u}, hooks));
+
+    // Native-pointer convenience overload (positive and negative indices).
+    std::array<std::uint8_t, 512> native_a{};
+    std::array<std::uint8_t, 512> native_b{};
+    auto write_le32 = [](std::uint8_t* dst, std::uint32_t v) {
+        dst[0] = static_cast<std::uint8_t>(v);
+        dst[1] = static_cast<std::uint8_t>(v >> 8u);
+        dst[2] = static_cast<std::uint8_t>(v >> 16u);
+        dst[3] = static_cast<std::uint8_t>(v >> 24u);
+    };
+    write_le32(native_a.data() + 0xd4u + 100u, 5u);
+    write_le32(native_b.data() + 0xd4u + 100u, 7u);
+    const std::uint8_t* ptrs[2] = {native_a.data(), native_b.data()};
+    assert(!pointer_range_has_state_six_or_seven(0u, 1, ptrs, ptrs));
+    assert(!pointer_range_has_state_six_or_seven(0u, 1, ptrs, ptrs + 1));
+    assert(pointer_range_has_state_six_or_seven(0u, 1, ptrs, ptrs + 2));
+
+    // Negative index -1 -> +112 on native overload.
+    write_le32(native_a.data() + 112u, 6u);
+    assert(pointer_range_has_state_six_or_seven(0u, -1, ptrs, ptrs + 1));
+}
+
+void test_stream_append_u16_be() {
+    std::array<std::uint8_t, 16> buf{};
+    buf.fill(0xaau);
+
+    BigEndianByteStream stream{};
+    stream.unknown00 = 0x11111111u;
+    stream.unknown04 = 0x22222222u;
+    stream.buffer = buf.data();
+    stream.unknown0c = 0x33333333u;
+    stream.unknown10 = 0x44444444u;
+    stream.cursor = 2u;
+    stream.unknown18 = 0x55555555u;
+
+    // Upper 16 bits are ignored; writes high byte then low byte.
+    stream_append_u16_be(&stream, 0xdead1234u);
+    assert(stream.cursor == 4u);
+    assert(buf[1] == 0xaau);
+    assert(buf[2] == 0x12u);
+    assert(buf[3] == 0x34u);
+    assert(buf[4] == 0xaau);
+
+    stream_append_u16_be(&stream, 0x0000ff01u);
+    assert(stream.cursor == 6u);
+    assert(buf[4] == 0xffu);
+    assert(buf[5] == 0x01u);
+    assert(stream.unknown00 == 0x11111111u);
+    assert(stream.unknown04 == 0x22222222u);
+    assert(stream.unknown0c == 0x33333333u);
+    assert(stream.unknown10 == 0x44444444u);
+    assert(stream.unknown18 == 0x55555555u);
+
+    // Self-aliasing: buffer points to the stream object itself and the first
+    // byte write mutates the low byte of stream.cursor, which is reloaded
+    // before the second byte write.
+    BigEndianByteStream aliased{};
+    aliased.buffer = reinterpret_cast<std::uint8_t*>(&aliased);
+    const std::uint32_t cursor_offset =
+        static_cast<std::uint32_t>(offsetof(BigEndianByteStream, cursor));
+    aliased.cursor = cursor_offset;
+    // First byte writes 0x00 into low byte of cursor (making cursor = 0),
+    // then ++cursor makes cursor = 1, then second byte writes 0x5a at offset 1
+    // (byte 1 of unknown00), then ++cursor makes cursor = 2.
+    stream_append_u16_be(&aliased, 0x005au);
+    assert(aliased.cursor == 2u);
+    assert(reinterpret_cast<const std::uint8_t*>(&aliased)[1] == 0x5au);
+}
+
+void test_record40_vector_reallocate() {
+    struct Trace {
+        int alloc_calls = 0;
+        int free_calls = 0;
+        int bad_alloc_calls = 0;
+        std::size_t last_alloc_bytes = 0;
+        bool fail_alloc = false;
+        std::vector<void*> freed;
+
+        static void* alloc(std::size_t bytes, void* ud) {
+            auto* self = static_cast<Trace*>(ud);
+            ++self->alloc_calls;
+            self->last_alloc_bytes = bytes;
+            if (self->fail_alloc) {
+                return nullptr;
+            }
+            return ::operator new(bytes, std::nothrow);
+        }
+        static void dealloc(void* ptr, void* ud) {
+            auto* self = static_cast<Trace*>(ud);
+            ++self->free_calls;
+            self->freed.push_back(ptr);
+            ::operator delete(ptr);
+        }
+        static void bad_alloc(void* ud) {
+            auto* self = static_cast<Trace*>(ud);
+            ++self->bad_alloc_calls;
+        }
+    };
+
+    Trace trace{};
+    Record40VectorHooks hooks{};
+    hooks.allocate = &Trace::alloc;
+    hooks.deallocate = &Trace::dealloc;
+    hooks.on_bad_alloc = &Trace::bad_alloc;
+    hooks.user_data = &trace;
+
+    Record40Vector vec{};
+
+    // Overflow (> 0x06666666) invokes on_bad_alloc without allocating.
+    assert(!record40_vector_reallocate(vec, kRecord40VectorMaxSize + 1u, hooks));
+    assert(trace.bad_alloc_calls == 1);
+    assert(trace.alloc_calls == 0);
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+
+    // OOM invokes on_bad_alloc and leaves vector untouched.
+    trace.fail_alloc = true;
+    assert(!record40_vector_reallocate(vec, 3u, hooks));
+    assert(trace.bad_alloc_calls == 2);
+    assert(trace.alloc_calls == 1);
+    assert(trace.last_alloc_bytes == 120u);
+    assert(vec.begin == nullptr);
+
+    // Initial allocation of 3 records (120 bytes).
+    trace.fail_alloc = false;
+    assert(record40_vector_reallocate(vec, 3u, hooks));
+    assert(vec.begin != nullptr);
+    assert(vec.end == vec.begin);
+    assert(vec.capacity_end == vec.begin + 3u);
+
+    // Populate 2 records and grow to 5 records.
+    for (std::uint32_t w = 0u; w < 10u; ++w) {
+        vec.begin[0].words[w] = 0x100u + w;
+        vec.begin[1].words[w] = 0x200u + w;
+    }
+    vec.end = vec.begin + 2u;
+    void* const old_buf = vec.begin;
+
+    assert(record40_vector_reallocate(vec, 5u, hooks));
+    assert(trace.free_calls == 1);
+    assert(trace.freed[0] == old_buf);
+    assert(vec.end - vec.begin == 2);
+    assert(vec.capacity_end - vec.begin == 5);
+    for (std::uint32_t w = 0u; w < 10u; ++w) {
+        assert(vec.begin[0].words[w] == 0x100u + w);
+        assert(vec.begin[1].words[w] == 0x200u + w);
+    }
+
+    // Reallocate empty vector to 0 frees old buffer and zeroes header.
+    vec.end = vec.begin;
+    void* const buf2 = vec.begin;
+    assert(record40_vector_reallocate(vec, 0u, hooks));
+    assert(trace.free_calls == 2);
+    assert(trace.freed[1] == buf2);
+    assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+}
+
+void test_record56_float44_less() {
+    Record56 a{};
+    Record56 b{};
+    a.key44 = -2.5f;
+    b.key44 = 1.25f;
+    assert(record56_float44_less(&a, &b));
+    assert(!record56_float44_less(&b, &a));
+    assert(!record56_float44_less(&a, &a));
+
+    // Signed zero equality.
+    a.key44 = -0.0f;
+    b.key44 = +0.0f;
+    assert(!record56_float44_less(&a, &b));
+    assert(!record56_float44_less(&b, &a));
+
+    // Infinities and NaNs: unordered comparisons must return false.
+    const float inf = std::numeric_limits<float>::infinity();
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    a.key44 = -inf;
+    b.key44 = inf;
+    assert(record56_float44_less(&a, &b));
+    assert(!record56_float44_less(&b, &a));
+
+    a.key44 = qnan;
+    b.key44 = 0.0f;
+    assert(!record56_float44_less(&a, &b));
+    assert(!record56_float44_less(&b, &a));
+    assert(!record56_float44_less(&a, &a));
+}
+
+void test_nested_record_counts_and_predicates() {
+    NestedRecordOwner owner{};
+    assert(nested_primary_record_count(owner) == 0u);
+    assert(nested_record_count(owner) == 0u);
+    assert(nested_resource44_count(owner) == 0u);
+
+    NestedPrimaryDescriptor primary{};
+    primary.unknown00 = 0xaaaaaaaau;
+    primary.unknown04 = 0xbbbbbbbbu;
+    primary.count08 = 0x12345678u;
+
+    NestedRecordDescriptor secondary{};
+    secondary.count14 = 0x00c0ffeeu;
+    secondary.unknown18 = 0xdeadbeefu;
+    secondary.count1c = 0xfeedfaceu;
+
+    owner.primary_descriptor = &primary;
+    owner.record_descriptor = &secondary;
+    assert(nested_primary_record_count(owner) == 0x12345678u);
+    assert(nested_record_count(owner) == 0x00c0ffeeu);
+    assert(nested_resource44_count(owner) == 0xfeedfaceu);
+
+    // handle_record_flag10_present
+    RecordFlag10Handle handle{};
+    assert(!handle_record_flag10_present(handle));
+
+    FlaggedRecord10 rec{};
+    rec.flag10 = 0u;
+    handle.record = &rec;
+    assert(!handle_record_flag10_present(handle));
+
+    rec.flag10 = 1u;
+    assert(handle_record_flag10_present(handle));
+    rec.flag10 = 0x80u;
+    assert(handle_record_flag10_present(handle));
+
+    // object_field78_present
+    ObjectField78 obj{};
+    assert(!object_field78_present(obj));
+    obj.field78 = 1u;
+    assert(object_field78_present(obj));
+    obj.field78 = 0x80000000u;
+    assert(object_field78_present(obj));
+    obj.field78 = 0u;
+    assert(!object_field78_present(obj));
+}
+
+void test_random_sign_float_and_abs_float() {
+    // random_sign_float uses the exact same state transition as random_range_inclusive.
+    RiffRandom r1{0x12345678u};
+    RiffRandom r2{0x12345678u};
+    int positives = 0;
+    int negatives = 0;
+    for (int i = 0; i < 64; ++i) {
+        const float sign = random_sign_float(&r1);
+        (void)random_range_inclusive(&r2, 0u, 10u);
+        assert(r1.state == r2.state);
+        const float expected = (r1.state & 0x8000u) != 0u ? -1.0f : 1.0f;
+        assert(sign == expected);
+        if (sign > 0.0f) {
+            ++positives;
+        } else {
+            ++negatives;
+        }
+    }
+    assert(positives > 0 && negatives > 0);
+
+    // Direct bit-exact check for abs_float (including -0.0f, subnormal, -inf, NaNs).
+    auto float_bits = [](float f) {
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &f, sizeof(bits));
+        return bits;
+    };
+    auto from_bits = [](std::uint32_t bits) {
+        float f = 0.0f;
+        std::memcpy(&f, &bits, sizeof(f));
+        return f;
+    };
+
+    assert(float_bits(abs_float(0.0f)) == 0x00000000u);
+    assert(float_bits(abs_float(-0.0f)) == 0x00000000u);
+    assert(abs_float(3.5f) == 3.5f);
+    assert(abs_float(-3.5f) == 3.5f);
+    // Negative smallest subnormal -> positive smallest subnormal.
+    assert(float_bits(abs_float(from_bits(0x80000001u))) == 0x00000001u);
+    // Negative infinity -> positive infinity.
+    assert(float_bits(abs_float(from_bits(0xff800000u))) == 0x7f800000u);
+    // Negative quiet NaN clears sign bit while preserving payload.
+    assert(float_bits(abs_float(from_bits(0xffc12345u))) == 0x7fc12345u);
+    // Negative signaling NaN quietens via cvtps2pd/cvtpd2ps and clears sign bit.
+    assert(float_bits(abs_float(from_bits(0xff812345u))) == 0x7fc12345u);
+}
+
 } // namespace
 
 int main() {
@@ -2090,6 +2482,13 @@ int main() {
     test_u16_vector_append_one_and_resize();
     test_u32_allocate_and_reallocate();
     test_u32_vector_init_memmove_copy_assign_and_cleanup();
-    std::printf("test-core: all 42 consolidated core routines passed\n");
+    test_record6_capacity_growth();
+    test_pointer_range_has_state_six_or_seven();
+    test_stream_append_u16_be();
+    test_record40_vector_reallocate();
+    test_record56_float44_less();
+    test_nested_record_counts_and_predicates();
+    test_random_sign_float_and_abs_float();
+    std::printf("test-core: all 54 consolidated core routines passed\n");
     return 0;
 }
