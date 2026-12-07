@@ -1,10 +1,13 @@
 #include "worker.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <string>
 #include <type_traits>
+#include <vector>
 
 namespace rr::recovered::worker {
 
@@ -1194,26 +1197,12 @@ bool reallocate_worker_record12_vector(WorkerRecord12Vector& vector,
         if (hooks.copy_construct != nullptr) {
             hooks.copy_construct(vector.begin, vector.end, replacement, capacity, hooks.user_data);
         } else {
-            WorkerRecord12* dst = replacement;
-            for (WorkerRecord12* src = vector.begin; src != vector.end; ++src, ++dst) {
-                if (dst != nullptr) {
-                    dst->opaque = src->opaque;
-                    dst->handle = src->handle;
-                    if (src->handle >= 0 && hooks.destroy_hooks.get_pool != nullptr) {
-                        WorkerResourceNamePool* const pool =
-                            hooks.destroy_hooks.get_pool(hooks.destroy_hooks.user_data);
-                        if (pool != nullptr) {
-                            const std::int32_t dense = static_cast<std::int32_t>(
-                                pool->index_map[static_cast<std::ptrdiff_t>(src->handle)]);
-                            ++pool->records[static_cast<std::ptrdiff_t>(dense)].references;
-                        }
-                    }
-                    dst->object = src->object;
-                    if (src->object != nullptr) {
-                        ++resolve_vb4_owner(src->object)->references;
-                    }
-                }
-            }
+            WorkerRecord12CopyConstructHooks copy_hooks{};
+            copy_hooks.get_pool = hooks.destroy_hooks.get_pool;
+            copy_hooks.destroy_hooks = hooks.destroy_hooks;
+            copy_hooks.user_data = hooks.destroy_hooks.user_data;
+            (void)copy_construct_worker_record12_range(
+                vector.begin, vector.end, replacement, copy_hooks);
         }
     } catch (...) {
         release_storage(replacement);
@@ -3424,6 +3413,1299 @@ std::uint8_t dispatch_worker_request(RequestDispatchState& state,
     default:
         return 0u;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Remaining worker completion cluster (7 Decomp/native/*.S files -> 8 routines)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Exact MSVC 2013 3-way Dutch-flag partition over WorkerViewSortItem* (VA 0x42C400).
+WorkerViewPartitionPair default_partition_views(WorkerViewSortItem** first,
+                                                WorkerViewSortItem** last) {
+    WorkerViewSortItem** mid = first + ((last - first) / 2);
+    worker_view_pivot_order(first, mid, last - 1);
+
+    WorkerViewSortItem** pfirst = mid;
+    WorkerViewSortItem** plast = mid + 1;
+
+    while (first < pfirst && (*(pfirst - 1))->priority == (*pfirst)->priority) {
+        --pfirst;
+    }
+    while (plast < last && (*plast)->priority == (*pfirst)->priority) {
+        ++plast;
+    }
+
+    WorkerViewSortItem** gfirst = plast;
+    WorkerViewSortItem** glast = pfirst;
+
+    for (;;) {
+        for (; gfirst < last; ++gfirst) {
+            const std::int32_t pivot = (*pfirst)->priority;
+            const std::int32_t cur = (*gfirst)->priority;
+            if (pivot < cur) {
+                continue;
+            }
+            if (cur < pivot) {
+                break;
+            }
+            if (plast != gfirst) {
+                std::swap(*plast, *gfirst);
+            }
+            ++plast;
+        }
+
+        for (; first < glast; --glast) {
+            const std::int32_t pivot = (*pfirst)->priority;
+            const std::int32_t cur = (*(glast - 1))->priority;
+            if (cur < pivot) {
+                continue;
+            }
+            if (pivot < cur) {
+                break;
+            }
+            --pfirst;
+            if (pfirst != glast - 1) {
+                std::swap(*pfirst, *(glast - 1));
+            }
+        }
+
+        if (glast == first && gfirst == last) {
+            return WorkerViewPartitionPair{pfirst, plast};
+        }
+
+        if (glast == first) {
+            if (plast != gfirst) {
+                std::swap(*pfirst, *plast);
+            }
+            ++plast;
+            std::swap(*pfirst, *gfirst);
+            ++pfirst;
+            ++gfirst;
+        } else if (gfirst == last) {
+            --glast;
+            --pfirst;
+            if (glast != pfirst) {
+                std::swap(*glast, *pfirst);
+            }
+            --plast;
+            std::swap(*pfirst, *plast);
+        } else {
+            --glast;
+            std::swap(*gfirst, *glast);
+            ++gfirst;
+        }
+    }
+}
+
+void assign_inline_narrow_text(InlineNarrowText& dst,
+                               const char* data,
+                               std::uint32_t len,
+                               const WorkerResourcePathInitHooks& hooks) {
+    if (dst.capacity >= 16u) {
+        void* heap_ptr = nullptr;
+        std::memcpy(&heap_ptr, dst.buffer, sizeof(heap_ptr));
+        if (hooks.deallocate_text != nullptr) {
+            hooks.deallocate_text(heap_ptr, hooks.user_data);
+        } else {
+            ::operator delete(heap_ptr);
+        }
+        dst.capacity = 15u;
+        dst.length = 0u;
+        dst.buffer[0] = 0u;
+    }
+
+    if (len < 16u) {
+        if (len > 0u) {
+            std::memcpy(dst.buffer, data, len);
+        }
+        dst.buffer[len] = 0u;
+        dst.length = len;
+        dst.capacity = 15u;
+    } else {
+        const std::uint32_t alloc_cap = len | 15u;
+        const std::size_t bytes = static_cast<std::size_t>(alloc_cap) + 1u;
+        char* const mem =
+            hooks.allocate_text != nullptr
+                ? static_cast<char*>(hooks.allocate_text(bytes, hooks.user_data))
+                : static_cast<char*>(::operator new(bytes, std::nothrow));
+        if (mem != nullptr) {
+            std::memcpy(mem, data, len);
+            mem[len] = '\0';
+            std::memcpy(dst.buffer, &mem, sizeof(mem));
+            dst.length = len;
+            dst.capacity = alloc_cap;
+        } else {
+            dst.length = 0u;
+            dst.capacity = 15u;
+            dst.buffer[0] = 0u;
+        }
+    }
+}
+
+void default_normalize_vec3(float vec[3]) {
+    const float len_sq = vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2];
+    if (len_sq > 0.0f) {
+        const float inv = 1.0f / std::sqrt(len_sq);
+        vec[0] *= inv;
+        vec[1] *= inv;
+        vec[2] *= inv;
+    }
+}
+
+Matrix3x4 identity_matrix3x4() {
+    Matrix3x4 m{};
+    m.values[0] = 1.0f;
+    m.values[4] = 1.0f;
+    m.values[8] = 1.0f;
+    return m;
+}
+
+} // namespace
+
+// Original VA 0x41DCB0, RVA 0x1DCB0, Decomp/native/worker_record12_copy_construct_range.S.
+WorkerRecord12* copy_construct_worker_record12_range(
+    const WorkerRecord12* first,
+    const WorkerRecord12* last,
+    WorkerRecord12* destination,
+    const WorkerRecord12CopyConstructHooks& hooks) {
+    WorkerRecord12* const initial_destination = destination;
+    WorkerRecord12* built_end = destination;
+
+    try {
+        for (const WorkerRecord12* src = first; src != last; ++src) {
+            if (built_end != nullptr) {
+                built_end->opaque = src->opaque;
+                const std::int32_t handle = src->handle;
+                built_end->handle = handle;
+                if (handle >= 0) {
+                    WorkerResourceNamePool* pool = nullptr;
+                    if (hooks.pool_slot != nullptr) {
+                        pool = *hooks.pool_slot;
+                        if (pool == nullptr) {
+                            void* const raw =
+                                hooks.allocate_pool != nullptr
+                                    ? hooks.allocate_pool(0x58u, hooks.user_data)
+                                    : ::operator new(sizeof(WorkerResourceNamePool), std::nothrow);
+                            if (raw != nullptr) {
+                                if (hooks.construct_pool != nullptr) {
+                                    pool = hooks.construct_pool(
+                                        raw, kWorkerRecord12PoolTableAddress, hooks.user_data);
+                                } else {
+                                    pool = ::new (raw) WorkerResourceNamePool{};
+                                }
+                            }
+                            *hooks.pool_slot = pool;
+                        }
+                    } else if (hooks.get_pool != nullptr) {
+                        pool = hooks.get_pool(hooks.user_data);
+                    }
+                    if (pool != nullptr) {
+                        const std::int32_t dense = static_cast<std::int32_t>(
+                            pool->index_map[static_cast<std::ptrdiff_t>(handle)]);
+                        ++pool->records[static_cast<std::ptrdiff_t>(dense)].references;
+                    }
+                }
+                built_end->object = src->object;
+                if (src->object != nullptr) {
+                    ++resolve_vb4_owner(src->object)->references;
+                }
+                ++built_end;
+            }
+        }
+    } catch (...) {
+        for (WorkerRecord12* it = initial_destination; it != built_end; ++it) {
+            if (hooks.destroy_one != nullptr) {
+                hooks.destroy_one(it, hooks.user_data);
+            } else {
+                destroy_worker_record12(*it, hooks.destroy_hooks);
+            }
+        }
+        throw;
+    }
+
+    return built_end;
+}
+
+// Original VA 0x42C310, RVA 0x2C310, Decomp/native/worker_view_pointer_sort.S.
+void worker_view_pointer_sort(WorkerViewSortItem** first,
+                              WorkerViewSortItem** last,
+                              std::int32_t ideal,
+                              std::uintptr_t context,
+                              const WorkerViewPointerSortHooks& hooks) {
+    std::ptrdiff_t count = last - first;
+    while (count > 32) {
+        if (ideal <= 0) {
+            if (count > 1) {
+                if (hooks.heap_prepare != nullptr) {
+                    hooks.heap_prepare(first, last, hooks.user_data);
+                } else {
+                    worker_view_heap_prepare(first, last);
+                }
+            }
+            if (hooks.heap_finish != nullptr) {
+                hooks.heap_finish(first, last, context, hooks.user_data);
+            } else {
+                worker_view_heap_finish(first, last, context);
+            }
+            return;
+        }
+
+        const WorkerViewPartitionPair mid =
+            hooks.partition != nullptr
+                ? hooks.partition(first, last, context, hooks.user_data)
+                : default_partition_views(first, last);
+
+        const std::int32_t half = ideal / 2;
+        ideal = half + (half / 2);
+
+        const std::ptrdiff_t left_count = mid.first - first;
+        const std::ptrdiff_t right_count = last - mid.last;
+        if (left_count < right_count) {
+            worker_view_pointer_sort(first, mid.first, ideal, context, hooks);
+            first = mid.last;
+        } else {
+            worker_view_pointer_sort(mid.last, last, ideal, context, hooks);
+            last = mid.first;
+        }
+        count = last - first;
+    }
+
+    if (count > 1) {
+        if (hooks.small_sort != nullptr) {
+            hooks.small_sort(first, last, hooks.user_data);
+        } else {
+            worker_view_pointer_small_sort(first, last);
+        }
+    }
+}
+
+// Original VA 0x4571F0, RVA 0x571F0, Decomp/native/worker_view_resource_construct.S.
+WorkerViewResource* construct_worker_view_resource(
+    WorkerViewResource& resource,
+    WorkerResourceNameHandle name_handle,
+    std::int32_t priority_188,
+    std::uint32_t initial_capacity,
+    std::uint32_t arg_14c,
+    std::uint32_t target_kind_158,
+    int initialize_virtual_base,
+    const WorkerViewResourceConstructHooks& hooks) {
+    if (initialize_virtual_base != 0) {
+        resource.vbtable_address_00 = kWorkerViewResourceVbtable;
+        resource.virtual_base_vtable_1cc = kWorkerViewResourceBaseVtable;
+        resource.virtual_base_refcount_1d0 = 0u;
+    }
+    resource.virtual_base_vtable_1cc = kWorkerViewResourceDerivedVtable;
+
+    for (WorkerViewLightBlock& light : resource.lights) {
+        light.direction[0] = 0.0f;
+        light.direction[1] = -1.0f;
+        light.direction[2] = 0.0f;
+        for (float& c : light.color0) {
+            c = 1.0f;
+        }
+        for (float& c : light.color1) {
+            c = 1.0f;
+        }
+        for (float& c : light.color2) {
+            c = 1.0f;
+        }
+    }
+
+    for (WorkerViewFogBlock& fog : resource.fogs) {
+        for (float& c : fog.color) {
+            c = 1.0f;
+        }
+        fog.near_distance = 100.0f;
+        fog.far_distance = 1000.0f;
+        fog.range_param = 100.0f;
+        fog.extra[0] = 0.0f;
+        fog.extra[1] = 0.0f;
+        fog.extra[2] = 0.0f;
+        fog.enabled = 0u;
+    }
+
+    resource.field_14c = arg_14c;
+    resource.field_150 = 0u;
+    resource.field_154 = 0xcu;
+    resource.target_kind_158 = target_kind_158;
+    resource.name_handle_15c = name_handle.index;
+
+    if (name_handle.index >= 0 && hooks.get_name_pool != nullptr) {
+        WorkerResourceNamePool* const pool = hooks.get_name_pool(hooks.user_data);
+        if (pool != nullptr) {
+            const std::int32_t dense = static_cast<std::int32_t>(
+                pool->index_map[static_cast<std::ptrdiff_t>(name_handle.index)]);
+            ++pool->records[static_cast<std::ptrdiff_t>(dense)].references;
+        }
+    }
+
+    resource.viewport_width_160 = 0.0f;
+    resource.viewport_height_164 = 0.0f;
+    resource.viewport_x_168 = 0.0f;
+    resource.viewport_y_16c = 0.0f;
+    resource.scale_x_170 = 1.0f;
+    resource.scale_y_174 = 1.0f;
+    resource.field_178 = 0u;
+    resource.field_17c = 0u;
+    resource.flags_180 = kWorkerViewResourceDefaultFlags;
+    resource.field_184 = 0u;
+    resource.priority_188 = priority_188;
+    resource.rect_left_18c = 0;
+    resource.rect_top_190 = 0;
+    resource.rect_left_alt_19c = 0;
+    resource.rect_top_alt_1a0 = 0;
+    resource.view_1ac = nullptr;
+    resource.children_1b0.begin = nullptr;
+    resource.children_1b0.end = nullptr;
+    resource.children_1b0.capacity_end = nullptr;
+    resource.field_1bc = 0u;
+    resource.field_1c0 = 0u;
+    resource.flag_1c4 = 1u;
+    resource.flag_1c5 = 0u;
+    resource.flag_1c6 = 0u;
+
+    const char* name_text = "";
+    if (name_handle.index >= 0 && hooks.get_name_pool != nullptr) {
+        WorkerResourceNamePool* const pool = hooks.get_name_pool(hooks.user_data);
+        if (pool != nullptr && hooks.string_pool_base != nullptr) {
+            const std::int32_t dense = static_cast<std::int32_t>(
+                pool->index_map[static_cast<std::ptrdiff_t>(name_handle.index)]);
+            const std::int32_t offset =
+                pool->records[static_cast<std::ptrdiff_t>(dense)].pool_offset;
+            name_text = reinterpret_cast<const char*>(hooks.string_pool_base + 4 + offset);
+        }
+    }
+
+    InlineNarrowText label{};
+    if (hooks.format_label != nullptr) {
+        hooks.format_label(&label, "Viewport Camera (%s) %02d-%02d", name_text, target_kind_158,
+                           arg_14c, hooks.user_data);
+    } else {
+        (void)construct_worker_empty_string(&label);
+    }
+    if (label.capacity >= 16u) {
+        void* heap_ptr = nullptr;
+        std::memcpy(&heap_ptr, label.buffer, sizeof(heap_ptr));
+        if (hooks.deallocate_label != nullptr) {
+            hooks.deallocate_label(heap_ptr, hooks.user_data);
+        } else {
+            ::operator delete(heap_ptr);
+        }
+    }
+
+    if (name_handle.index >= 0 && hooks.get_name_pool != nullptr) {
+        (void)hooks.get_name_pool(hooks.user_data);
+    }
+
+    if (hooks.view_list_slot != nullptr) {
+        WorkerPointerVectorPair* list = *hooks.view_list_slot;
+        if (list == nullptr) {
+            void* const raw =
+                hooks.allocate_view_list != nullptr
+                    ? hooks.allocate_view_list(0x18u, hooks.user_data)
+                    : ::operator new(sizeof(WorkerPointerVectorPair), std::nothrow);
+            if (raw != nullptr) {
+                auto* const created = ::new (raw) WorkerPointerVectorPair{};
+                list = construct_worker_pair_vector(*created, hooks.view_list_hooks);
+            }
+            *hooks.view_list_slot = list;
+        }
+        if (list != nullptr) {
+            void* self_ptr = &resource;
+            const bool deferred = hooks.is_view_list_deferred != nullptr &&
+                                  hooks.is_view_list_deferred(hooks.user_data) != 0u;
+            if (deferred) {
+                (void)append_worker_pointer_vector(list->second, &self_ptr, hooks.view_list_hooks);
+            } else {
+                (void)append_worker_pointer_vector(list->first, &self_ptr, hooks.view_list_hooks);
+                if (hooks.sort_views_override != nullptr) {
+                    hooks.sort_views_override(
+                        &list->first, reinterpret_cast<std::uintptr_t>(&resource), hooks.user_data);
+                } else if (list->first.begin != nullptr && list->first.end != nullptr) {
+                    const std::size_t n =
+                        static_cast<std::size_t>(list->first.end - list->first.begin);
+                    if (n > 1u) {
+                        std::vector<WorkerViewSortItem> items(n);
+                        std::vector<WorkerViewSortItem*> ptrs(n);
+                        for (std::size_t i = 0u; i < n; ++i) {
+                            auto* const item_res =
+                                static_cast<WorkerViewResource*>(list->first.begin[i]);
+                            std::memcpy(items[i].opaque, &item_res, sizeof(item_res));
+                            items[i].priority = item_res->priority_188;
+                            ptrs[i] = &items[i];
+                        }
+                        worker_view_pointer_sort(
+                            ptrs.data(), ptrs.data() + n, static_cast<std::int32_t>(n),
+                            reinterpret_cast<std::uintptr_t>(&resource), hooks.sort_hooks);
+                        for (std::size_t i = 0u; i < n; ++i) {
+                            WorkerViewResource* ordered = nullptr;
+                            std::memcpy(&ordered, ptrs[i]->opaque, sizeof(ordered));
+                            list->first.begin[i] = ordered;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (resource.target_kind_158 == 3u) {
+        resource.rect_right_194 = 1;
+        resource.rect_right_alt_1a4 = 1;
+        resource.rect_bottom_198 = 1;
+        resource.rect_bottom_alt_1a8 = 1;
+    } else {
+        float width = 0.0f;
+        float height = 0.0f;
+        if (hooks.query_target_dimensions != nullptr) {
+            hooks.query_target_dimensions(resource.target_kind_158, &width, &height,
+                                          hooks.user_data);
+        }
+        const std::int32_t right = static_cast<std::int32_t>(width) - 1;
+        const std::int32_t bottom = static_cast<std::int32_t>(height) - 1;
+        resource.rect_right_194 = right;
+        resource.rect_right_alt_1a4 = right;
+        resource.rect_bottom_198 = bottom;
+        resource.rect_bottom_alt_1a8 = bottom;
+    }
+
+    const float x = static_cast<float>(resource.rect_left_18c);
+    const float y = static_cast<float>(resource.rect_top_190);
+    resource.viewport_x_168 = x;
+    resource.viewport_y_16c = y;
+    resource.viewport_width_160 = static_cast<float>(resource.rect_right_194) - x + 1.0f;
+    resource.viewport_height_164 = static_cast<float>(resource.rect_bottom_198) - y + 1.0f;
+
+    const std::size_t current_cap =
+        resource.children_1b0.begin != nullptr
+            ? static_cast<std::size_t>(resource.children_1b0.capacity_end -
+                                       resource.children_1b0.begin)
+            : 0u;
+    if (current_cap < static_cast<std::size_t>(initial_capacity)) {
+        if (initial_capacity > 0x3fffffffu) {
+            if (hooks.on_length_error != nullptr) {
+                hooks.on_length_error("vector<T> too long", hooks.user_data);
+            }
+        } else {
+            (void)reallocate_worker_view_pointer_vector(
+                resource.children_1b0, initial_capacity, hooks.children_vector_hooks);
+        }
+    }
+
+    // Destroy the by-value name_handle argument on exit (lines 565-593).
+    if (name_handle.index >= 0 && hooks.get_name_pool != nullptr) {
+        WorkerResourceNamePool* const pool = hooks.get_name_pool(hooks.user_data);
+        if (pool != nullptr) {
+            const std::int32_t dense = static_cast<std::int32_t>(
+                pool->index_map[static_cast<std::ptrdiff_t>(name_handle.index)]);
+            WorkerResourceNameRecord& rec = pool->records[static_cast<std::ptrdiff_t>(dense)];
+            --rec.references;
+            if (rec.references == 0u) {
+                WorkerResourceNamePool* const rm_pool = hooks.get_name_pool(hooks.user_data);
+                if (hooks.remove_name_handle != nullptr) {
+                    hooks.remove_name_handle(rm_pool, name_handle.index, hooks.user_data);
+                }
+            }
+        }
+    }
+
+    return &resource;
+}
+
+// Original VA 0x43FD90, RVA 0x3FD90, Decomp/native/worker_resource_initialize.S.
+void initialize_worker_resource_paths(ApplicationWorkerObject& object,
+                                      const InlineNarrowText& input_path,
+                                      const WorkerResourcePathInitHooks& hooks) {
+    const char* const raw_input = narrow_text_c_str(input_path);
+    std::string remaining(raw_input != nullptr ? raw_input : "", input_path.length);
+    std::string token;
+
+    for (;;) {
+        const std::size_t pos = remaining.find("/graphics/");
+        if (pos == std::string::npos) {
+            break;
+        }
+        const std::size_t start = pos + 10u;
+        token = remaining.substr(start, remaining.size() - start);
+        remaining.erase(0u, start);
+
+        const std::size_t bdae_pos = token.find(".bdae");
+        if (bdae_pos != std::string::npos) {
+            token = token.substr(0u, bdae_pos);
+        }
+
+        const std::size_t anim_pos = token.find(".anim");
+        if (anim_pos != std::string::npos) {
+            token = token.substr(0u, anim_pos);
+            assign_inline_narrow_text(
+                object.text_a0, token.data(), static_cast<std::uint32_t>(token.size()), hooks);
+        } else {
+            assign_inline_narrow_text(
+                object.text_88, token.data(), static_cast<std::uint32_t>(token.size()), hooks);
+        }
+    }
+
+    if (object.text_88.length == 0u && object.text_a0.length > 0u) {
+        const char* const src = narrow_text_c_str(object.text_a0);
+        assign_inline_narrow_text(object.text_88, src, object.text_a0.length, hooks);
+    } else if (object.text_a0.length == 0u && object.text_88.length != 0u) {
+        const char* const src = narrow_text_c_str(object.text_88);
+        assign_inline_narrow_text(object.text_a0, src, object.text_88.length, hooks);
+    }
+}
+
+// Original VA 0x43F480, RVA 0x3F480, Decomp/native/worker_initialize_resources.S.
+void initialize_worker_resources(ApplicationWorkerObject& object,
+                                 const WorkerInitializeResourcesHooks& hooks) {
+    static constexpr std::uint32_t kManagerCapacities[kWorkerInitializeManagerCount] = {
+        0x400u, 0x200u, 0x200u, 0x20u, 0x20u, 0x20u, 0x140u, 0x400u, 0x28u, 0x200u};
+
+    if (hooks.get_manager_quad != nullptr) {
+        for (std::size_t i = 0u; i < kWorkerInitializeManagerCount; ++i) {
+            WorkerQuadVectors* const quad = hooks.get_manager_quad(i, hooks.user_data);
+            if (quad != nullptr) {
+                if (hooks.reserve_quad_override != nullptr) {
+                    (void)hooks.reserve_quad_override(quad, kManagerCapacities[i], hooks.user_data);
+                } else {
+                    (void)reserve_worker_quad_vectors(*quad, kManagerCapacities[i], hooks.quad_hooks);
+                }
+            }
+        }
+    }
+
+    if (hooks.record12_vector_slot != nullptr) {
+        WorkerRecord12Vector* vec = *hooks.record12_vector_slot;
+        if (vec == nullptr) {
+            void* const raw =
+                hooks.allocate_record12_vector != nullptr
+                    ? hooks.allocate_record12_vector(0x10u, hooks.user_data)
+                    : ::operator new(sizeof(WorkerRecord12Vector), std::nothrow);
+            if (raw != nullptr) {
+                vec = ::new (raw) WorkerRecord12Vector{};
+            }
+            *hooks.record12_vector_slot = vec;
+        }
+        if (vec != nullptr) {
+            const std::size_t cap =
+                vec->begin != nullptr
+                    ? static_cast<std::size_t>(vec->capacity_end - vec->begin)
+                    : 0u;
+            if (cap < 0x20u) {
+                if (hooks.reallocate_record12_override != nullptr) {
+                    (void)hooks.reallocate_record12_override(vec, 0x20u, hooks.user_data);
+                } else {
+                    (void)reallocate_worker_record12_vector(*vec, 0x20u, hooks.record12_hooks);
+                }
+            }
+        }
+    }
+
+    if (hooks.set_clear_color != nullptr) {
+        const float clear_color[4] = {0.1f, 0.2f, 0.3f, 1.0f};
+        hooks.set_clear_color(clear_color, 0u, hooks.user_data);
+    }
+
+    if (hooks.update_parameter_override != nullptr) {
+        hooks.update_parameter_override(hooks.worker_state, 0.0f, 0.3f, 1u, 0, 2, hooks.user_data);
+    } else if (hooks.worker_state != nullptr) {
+        update_worker_resource_parameter(*hooks.worker_state, 0.0f, 0.3f, 1u, 0, 2);
+    }
+
+    float light_dir[3] = {-0.5f, -0.7f, -0.8f};
+    if (hooks.normalize_vec3 != nullptr) {
+        hooks.normalize_vec3(light_dir, hooks.user_data);
+    } else {
+        default_normalize_vec3(light_dir);
+    }
+
+    WorkerViewResource* new_res = nullptr;
+    void* const raw_res =
+        hooks.allocate_view_resource != nullptr
+            ? hooks.allocate_view_resource(0x1d4u, hooks.user_data)
+            : ::operator new(sizeof(WorkerViewResource), std::nothrow);
+    if (raw_res != nullptr) {
+        WorkerResourceNameHandle mainview_handle{};
+        (void)construct_resource_name_handle(mainview_handle, "mainview", hooks.name_handle_hooks);
+        if (hooks.construct_view_resource_override != nullptr) {
+            new_res = hooks.construct_view_resource_override(
+                raw_res, mainview_handle, 0, 0x100u, 0u, 0u, 1, hooks.user_data);
+        } else {
+            auto* const res_obj = ::new (raw_res) WorkerViewResource{};
+            new_res = construct_worker_view_resource(
+                *res_obj, mainview_handle, 0, 0x100u, 0u, 0u, 1, hooks.view_resource_hooks);
+        }
+    }
+
+    WorkerViewResource* active_res = new_res;
+    if (hooks.view_resource_slot != nullptr) {
+        WorkerViewResource* const old_res = *hooks.view_resource_slot;
+        if (old_res != new_res) {
+            if (old_res != nullptr) {
+                --old_res->virtual_base_refcount_1d0;
+                if (old_res->virtual_base_refcount_1d0 == 0u &&
+                    hooks.release_view_resource != nullptr) {
+                    hooks.release_view_resource(old_res, hooks.user_data);
+                }
+            }
+            *hooks.view_resource_slot = new_res;
+            if (new_res != nullptr) {
+                ++new_res->virtual_base_refcount_1d0;
+            }
+        }
+        active_res = *hooks.view_resource_slot;
+    }
+
+    WorkerView* new_view = nullptr;
+    void* const raw_view =
+        hooks.allocate_view != nullptr
+            ? hooks.allocate_view(0xfcu, hooks.user_data)
+            : ::operator new(sizeof(WorkerView), std::nothrow);
+    if (raw_view != nullptr) {
+        if (hooks.construct_view_override != nullptr) {
+            new_view = hooks.construct_view_override(raw_view, 1, hooks.user_data);
+        } else {
+            auto* const view_obj = ::new (raw_view) WorkerView{};
+            new_view = construct_worker_view(*view_obj, 1, hooks.view_construct_hooks);
+        }
+    }
+
+    if (active_res != nullptr) {
+        WorkerView* const old_view = active_res->view_1ac;
+        if (old_view != new_view) {
+            if (old_view != nullptr) {
+                --old_view->virtual_count;
+                if (old_view->virtual_count == 0u && hooks.release_view != nullptr) {
+                    hooks.release_view(old_view, hooks.user_data);
+                }
+            }
+            active_res->view_1ac = new_view;
+            if (new_view != nullptr) {
+                ++new_view->virtual_count;
+            }
+        }
+
+        WorkerView* const active_view = active_res->view_1ac;
+        if (active_view != nullptr) {
+            active_view->parameter_d4 = 60.0f;
+            active_view->sine_d8 =
+                hooks.sine != nullptr ? hooks.sine(kWorkerViewHalfFovAngle, hooks.user_data)
+                                      : std::sin(kWorkerViewHalfFovAngle);
+            active_view->cosine_dc =
+                hooks.cosine != nullptr ? hooks.cosine(kWorkerViewHalfFovAngle, hooks.user_data)
+                                        : std::cos(kWorkerViewHalfFovAngle);
+        }
+
+        active_res->lights[0].direction[0] = light_dir[0];
+        active_res->lights[0].direction[1] = light_dir[1];
+        active_res->lights[0].direction[2] = light_dir[2];
+        if (hooks.normalize_vec3 != nullptr) {
+            hooks.normalize_vec3(active_res->lights[0].direction, hooks.user_data);
+        } else {
+            default_normalize_vec3(active_res->lights[0].direction);
+        }
+
+        active_res->lights[0].color0[0] = 0.3f;
+        active_res->lights[0].color0[1] = 0.3f;
+        active_res->lights[0].color0[2] = 0.3f;
+        active_res->lights[0].color0[3] = 1.0f;
+        active_res->lights[0].color1[0] = 0.6f;
+        active_res->lights[0].color1[1] = 0.6f;
+        active_res->lights[0].color1[2] = 0.7f;
+        active_res->lights[0].color1[3] = 1.0f;
+        active_res->lights[0].color2[0] = 1.0f;
+        active_res->lights[0].color2[1] = 1.0f;
+        active_res->lights[0].color2[2] = 1.0f;
+        active_res->lights[0].color2[3] = 1.0f;
+
+        if (active_view != nullptr) {
+            active_view->far_value = 3000.0f;
+        }
+    }
+
+    if (hooks.initialize_core != nullptr) {
+        hooks.initialize_core(&object, hooks.user_data);
+    }
+
+    if (hooks.view_resource_slot != nullptr) {
+        active_res = *hooks.view_resource_slot;
+    }
+    if (active_res != nullptr && active_res->view_1ac != nullptr) {
+        object.embedded.transform = active_res->view_1ac->transforms[0];
+    }
+}
+
+// Original VA 0x4987C0, RVA 0x987C0, Decomp/native/worker_frame_update.S.
+void worker_frame_update(WorkerFrameUpdateContext& ctx,
+                         std::uint8_t mode_flag,
+                         const WorkerFrameUpdateHooks& hooks) {
+    if (hooks.view_list_slot != nullptr) {
+        WorkerPointerVectorPair* list = *hooks.view_list_slot;
+        if (list == nullptr) {
+            void* const raw =
+                hooks.allocate_view_list != nullptr
+                    ? hooks.allocate_view_list(0x18u, hooks.user_data)
+                    : ::operator new(sizeof(WorkerPointerVectorPair), std::nothrow);
+            if (raw != nullptr) {
+                auto* const created = ::new (raw) WorkerPointerVectorPair{};
+                list = construct_worker_pair_vector(*created, hooks.view_list_hooks);
+            }
+            *hooks.view_list_slot = list;
+        }
+        if (list != nullptr && list->first.begin != nullptr && list->first.end != nullptr) {
+            for (void** it = list->first.begin; it != list->first.end; ++it) {
+                auto* const view = static_cast<WorkerViewResource*>(*it);
+                if (view == nullptr || view->flag_1c4 == 0u) {
+                    continue;
+                }
+                const std::uint32_t flags = view->flags_180;
+                if (mode_flag != 0u) {
+                    if ((flags & 0x1000u) == 0u) {
+                        continue;
+                    }
+                } else {
+                    if ((flags & 0x1000u) != 0u) {
+                        continue;
+                    }
+                }
+                if ((flags & 0x60000000u) != 0u || view->field_1c0 != 0u) {
+                    continue;
+                }
+                if (hooks.render_view != nullptr) {
+                    hooks.render_view(&ctx, view, hooks.user_data);
+                }
+            }
+        }
+    }
+
+    if (mode_flag == 0u && hooks.finalize_primary_pass != nullptr) {
+        hooks.finalize_primary_pass(&ctx, hooks.user_data);
+    }
+
+    WorkerFrameSlot* const slot = ctx.active_slot_2ccc;
+    if (slot != nullptr) {
+        slot->field_70 = ctx.field_9c;
+        slot->field_74 = ctx.field_1c;
+        slot->field_78 = ctx.field_20;
+        slot->field_7c = ctx.field_2cd4;
+        slot->field_84 = ctx.field_0c;
+        slot->field_80 = ctx.field_24;
+        slot->text_buffer_94 = &ctx.text_buffers[ctx.active_text_index_2cd8];
+        slot->field_88 = ctx.field_10;
+        slot->field_8c = ctx.field_28;
+        slot->mode_flag_90 = mode_flag;
+        for (std::size_t i = 0u; i < 4u; ++i) {
+            slot->quad_60[i] = ctx.quad_2928[i];
+        }
+
+        if (ctx.capture_pending_2e20 != 0u) {
+            WorkerFrameRecord* matched = nullptr;
+            if (slot->records_begin != nullptr && slot->records_end != nullptr) {
+                const std::size_t count =
+                    static_cast<std::size_t>(slot->records_end - slot->records_begin);
+                for (std::size_t i = 0u; i < count; ++i) {
+                    WorkerFrameRecord* const rec = slot->records_begin[i];
+                    if (rec != nullptr && rec->flag_5dc == 0u &&
+                        rec->id_5d4 == ctx.capture_target_id_2e58) {
+                        matched = rec;
+                        break;
+                    }
+                }
+            }
+
+            if (matched != nullptr) {
+                const std::uint32_t limit =
+                    std::min(hooks.graphics_width_1b8, hooks.graphics_height_1bc);
+                ctx.capture_scale_2e18 = 1u;
+                std::uint32_t dim = ctx.capture_size_2e54;
+                if (dim > limit) {
+                    std::uint32_t scale = 1u;
+                    do {
+                        dim >>= 1u;
+                        scale += scale;
+                    } while (dim > limit);
+                    ctx.capture_scale_2e18 = scale;
+                    ctx.capture_size_2e54 = dim;
+                }
+                const float fdim = static_cast<float>(static_cast<double>(ctx.capture_size_2e54));
+                const float fdim_m1 = fdim - 1.0f;
+                matched->field_78 = 0.0f;
+                matched->field_7c = 0.0f;
+                matched->field_80 = fdim_m1;
+                matched->field_84 = fdim_m1;
+                matched->field_88 = fdim;
+                matched->field_8c = fdim;
+                matched->matrix_a0 = ctx.capture_matrix_2e24;
+                matched->matrix_d0 = ctx.capture_matrix_2e24;
+                matched->field_100 = 90.0f;
+                matched->field_104 = 90.0f;
+                matched->field_108 = 1.0f;
+            } else {
+                ctx.capture_pending_2e20 = 0u;
+            }
+            ctx.capture_flags_2e1c &= 0xffffffb3u;
+        }
+
+        slot->byte_98 = ctx.byte_2d13;
+        slot->byte_99 = ctx.byte_2d14;
+        slot->byte_9a = ctx.byte_2d15;
+        for (std::size_t i = 0u; i < sizeof(slot->capture_name_9b); ++i) {
+            const char ch = ctx.capture_name_2d16[i];
+            slot->capture_name_9b[i] = ch;
+            if (ch == '\0') {
+                break;
+            }
+        }
+        slot->tail_19c = ctx.capture_scale_2e18;
+        slot->tail_1a0 = ctx.capture_flags_2e1c;
+        slot->flag_1a4 = ctx.capture_pending_2e20;
+        slot->tail_1a8 = ctx.capture_target_id_2e58;
+    }
+
+    ctx.byte_2d13 = 0u;
+    ctx.byte_2d14 = 0u;
+    ctx.byte_2d15 = 0u;
+    ctx.capture_name_2d16[0] = '\0';
+    ctx.capture_scale_2e18 = 0u;
+    ctx.capture_flags_2e1c = 0u;
+    ctx.capture_pending_2e20 = 0u;
+    ctx.capture_matrix_2e24 = identity_matrix3x4();
+    ctx.capture_size_2e54 = 0u;
+    ctx.capture_target_id_2e58 = 0u;
+}
+
+// Original VA 0x498C20, RVA 0x98C20, Decomp/native/worker_frame_update.S.
+void worker_frame_reset_buffers(WorkerFrameUpdateContext& ctx,
+                                const WorkerFrameResetBuffersHooks& hooks) {
+    auto is_worker_thread = [&hooks]() -> bool {
+        if (hooks.worker_thread_id == 0u || hooks.get_current_thread_id == nullptr) {
+            return false;
+        }
+        return hooks.get_current_thread_id(hooks.user_data) == hooks.worker_thread_id;
+    };
+
+    const std::size_t bank = is_worker_thread() ? 1u : 0u;
+    ctx.vectors_a[bank].end = ctx.vectors_a[bank].begin;
+    ctx.vectors_b[bank].end = ctx.vectors_b[bank].begin;
+    if (hooks.clear_vector_c_override != nullptr) {
+        hooks.clear_vector_c_override(&ctx.vectors_c[bank], hooks.user_data);
+    } else {
+        clear_record_range(ctx.vectors_c[bank], hooks.release_hooks);
+    }
+    ctx.counter_90[bank] = 4u;
+
+    if (is_worker_thread()) {
+        ctx.field_2cc4 = 0u;
+    } else {
+        ctx.text_buffers[ctx.active_text_index_2cd8].used = 0u;
+    }
+}
+
+// Original VA 0x5282E0, RVA 0x1272E0, Decomp/native/application_worker.S.
+std::int32_t run_application_worker(ApplicationWorkerRuntime& runtime,
+                                    const ApplicationWorkerRunHooks& hooks) {
+    auto alloc_bytes = [&hooks](std::size_t bytes) -> void* {
+        if (hooks.allocate != nullptr) {
+            return hooks.allocate(bytes, hooks.user_data);
+        }
+        return ::operator new(bytes, std::nothrow);
+    };
+
+    if (hooks.get_current_thread_id != nullptr) {
+        const std::uint32_t tid = hooks.get_current_thread_id(hooks.user_data);
+        if (hooks.main_thread_id_slot != nullptr) {
+            *hooks.main_thread_id_slot = tid;
+        }
+    }
+    if (hooks.co_initialize_ex != nullptr) {
+        hooks.co_initialize_ex(nullptr, 0u, hooks.user_data);
+    }
+
+    if (hooks.queue_context_slot != nullptr && *hooks.queue_context_slot == nullptr) {
+        void* const mem = alloc_bytes(0x2e5cu);
+        WorkerQueueContext* constructed = nullptr;
+        if (mem != nullptr) {
+            if (hooks.construct_queue_context != nullptr) {
+                constructed = hooks.construct_queue_context(mem, hooks.user_data);
+            } else {
+                constructed = ::new (mem) WorkerQueueContext{};
+            }
+        }
+        *hooks.queue_context_slot = constructed;
+    }
+
+    if (hooks.init_51b910 != nullptr) {
+        hooks.init_51b910(hooks.user_data);
+    }
+
+    if (hooks.sound_manager_slot != nullptr && *hooks.sound_manager_slot == nullptr) {
+        void* const mem = alloc_bytes(0x770u);
+        *hooks.sound_manager_slot =
+            (mem != nullptr && hooks.construct_sound_manager != nullptr)
+                ? hooks.construct_sound_manager(mem, hooks.user_data)
+                : mem;
+    }
+
+    if (hooks.construct_transient_48 != nullptr) {
+        void* const mem = alloc_bytes(0x48u);
+        if (mem != nullptr) {
+            hooks.construct_transient_48(mem, hooks.user_data);
+        }
+    }
+
+    if (hooks.init_56faa0 != nullptr) {
+        hooks.init_56faa0(hooks.user_data);
+    }
+
+    if (hooks.secondary_service_slot != nullptr && *hooks.secondary_service_slot == nullptr) {
+        void* const mem = alloc_bytes(0x1064u);
+        ApplicationWorkerSecondaryService* svc = nullptr;
+        if (mem != nullptr) {
+            svc = ::new (mem) ApplicationWorkerSecondaryService{};
+            if (hooks.construct_secondary_base != nullptr) {
+                hooks.construct_secondary_base(svc, hooks.user_data);
+            }
+            svc->vtable_00 = kAppWorkerSecondaryServiceVtable;
+            if (hooks.create_secondary_thread_override != nullptr) {
+                (void)hooks.create_secondary_thread_override(&svc->thread, hooks.user_data);
+            } else {
+                (void)create_secondary_worker_thread(svc->thread, hooks.secondary_thread_hooks);
+            }
+        }
+        *hooks.secondary_service_slot = svc;
+    }
+
+    if (hooks.obj_bfcd34_slot != nullptr) {
+        void* const mem = alloc_bytes(4u);
+        auto* const obj4 = static_cast<std::uint32_t*>(mem);
+        if (obj4 != nullptr) {
+            if (hooks.obj_c0d578_slot != nullptr) {
+                *hooks.obj_c0d578_slot = obj4;
+            }
+            *obj4 = kAppWorkerObject4AVtable;
+        }
+        *hooks.obj_bfcd34_slot = obj4;
+    }
+
+    if (hooks.worker_global_record_slot != nullptr &&
+        *hooks.worker_global_record_slot == nullptr) {
+        void* const mem = alloc_bytes(0x86cu);
+        *hooks.worker_global_record_slot =
+            (mem != nullptr && hooks.construct_worker_global_record != nullptr)
+                ? hooks.construct_worker_global_record(mem, hooks.user_data)
+                : mem;
+    }
+
+    if (hooks.worker_state_slot != nullptr && *hooks.worker_state_slot == nullptr) {
+        void* const mem = alloc_bytes(sizeof(WorkerState));
+        WorkerState* st = nullptr;
+        if (mem != nullptr) {
+            if (hooks.construct_worker_state_override != nullptr) {
+                st = hooks.construct_worker_state_override(mem, hooks.user_data);
+            } else {
+                auto* const placed = ::new (mem) WorkerState{};
+                st = construct_worker_state(*placed);
+            }
+        }
+        *hooks.worker_state_slot = st;
+    }
+
+    if (hooks.obj_bfbaa4_slot != nullptr && *hooks.obj_bfbaa4_slot == nullptr) {
+        void* const mem = alloc_bytes(0x74u);
+        *hooks.obj_bfbaa4_slot =
+            (mem != nullptr && hooks.construct_obj_74 != nullptr)
+                ? hooks.construct_obj_74(mem, hooks.user_data)
+                : mem;
+    }
+
+    if (hooks.queue_buckets_slot != nullptr && *hooks.queue_buckets_slot == nullptr) {
+        if (hooks.allocate_queue_buckets != nullptr) {
+            *hooks.queue_buckets_slot = hooks.allocate_queue_buckets(hooks.user_data);
+        } else {
+            *hooks.queue_buckets_slot = new (std::nothrow) WorkerQueueBucket[3]{};
+        }
+    }
+
+    if (hooks.init_48cf60 != nullptr) {
+        hooks.init_48cf60(hooks.obj_bfcc2c, hooks.user_data);
+    }
+
+    WorkerQueueContext* const queue_ctx =
+        hooks.queue_context_slot != nullptr ? *hooks.queue_context_slot : nullptr;
+    if (hooks.init_491fd0 != nullptr) {
+        hooks.init_491fd0(queue_ctx, hooks.user_data);
+    }
+    if (hooks.start_queue_thread != nullptr) {
+        hooks.start_queue_thread(queue_ctx, 0u, hooks.user_data);
+    }
+
+    if (hooks.reserve_record_vectors_override != nullptr) {
+        (void)hooks.reserve_record_vectors_override(hooks.record_bank_bfcc74, hooks.user_data);
+    } else if (hooks.record_bank_bfcc74 != nullptr) {
+        (void)reserve_worker_record_vectors(*hooks.record_bank_bfcc74, hooks.record_reserve_hooks);
+    }
+
+    const bool vfs_ok = hooks.init_vfs_55e740 == nullptr ||
+                        hooks.init_vfs_55e740(hooks.vfs_bfcd2c, hooks.user_data) != 0u;
+    if (!vfs_ok) {
+        if (hooks.stop_app_worker_override != nullptr) {
+            hooks.stop_app_worker_override(queue_ctx, hooks.user_data);
+        } else if (queue_ctx != nullptr) {
+            stop_application_worker(*queue_ctx, hooks.stop_app_worker_hooks);
+        }
+        if (hooks.show_vfs_error_override != nullptr) {
+            hooks.show_vfs_error_override(hooks.vfs_bfcd2c, hooks.user_data);
+        } else if (hooks.vfs_error_message_30 != nullptr) {
+            show_worker_wide_service_error(*hooks.vfs_error_message_30, hooks.wide_error_hooks);
+        }
+        return -1;
+    }
+
+    const char* const cmdline = runtime.command_line != nullptr ? runtime.command_line : "";
+    if (std::strstr(cmdline, "-steamreset") != nullptr &&
+        hooks.steam_reset_flag_bfcbba != nullptr) {
+        *hooks.steam_reset_flag_bfcbba = 1u;
+    }
+
+    if (hooks.init_4150f0 != nullptr &&
+        hooks.init_4150f0(hooks.obj_bfb610, hooks.user_data) == 0u) {
+        return -1;
+    }
+
+    if (hooks.acquire_bc9158 != nullptr) {
+        void* const acquired = hooks.acquire_bc9158(hooks.user_data);
+        if (hooks.obj_bfcd30_field10_slot != nullptr) {
+            *hooks.obj_bfcd30_field10_slot = acquired;
+        }
+        if (acquired == nullptr) {
+            return -1;
+        }
+    }
+
+    if (hooks.steam_reset_flag_bfcbba != nullptr && *hooks.steam_reset_flag_bfcbba != 0u) {
+        void* const steam_svc =
+            hooks.get_bc9134 != nullptr ? hooks.get_bc9134(hooks.user_data) : nullptr;
+        if (hooks.reset_steam_54 != nullptr) {
+            hooks.reset_steam_54(steam_svc, 1u, hooks.user_data);
+        }
+    }
+
+    if (hooks.init_510ee0 != nullptr) {
+        hooks.init_510ee0(hooks.user_data);
+    }
+    if (hooks.init_sound_571480 != nullptr) {
+        void* const sound_mgr =
+            hooks.sound_manager_slot != nullptr ? *hooks.sound_manager_slot : nullptr;
+        hooks.init_sound_571480(sound_mgr, hooks.user_data);
+    }
+
+    if (hooks.obj_bfcd44_slot != nullptr) {
+        void* const mem = alloc_bytes(4u);
+        auto* const obj4b = static_cast<std::uint32_t*>(mem);
+        if (obj4b != nullptr) {
+            *obj4b = kAppWorkerObject4BVtable;
+        }
+        *hooks.obj_bfcd44_slot = obj4b;
+    }
+
+    if (std::strstr(cmdline, "-modelviewer") != nullptr ||
+        std::strstr(cmdline, ".bdae") != nullptr) {
+        if (hooks.init_app_worker_singleton_override != nullptr) {
+            (void)hooks.init_app_worker_singleton_override(cmdline, hooks.user_data);
+        } else if (hooks.app_worker_singleton_hooks.singleton_slot != nullptr) {
+            (void)initialize_application_worker_singleton(cmdline,
+                                                          hooks.app_worker_singleton_hooks);
+        }
+    }
+
+    if (std::strstr(cmdline, "-scenelink") != nullptr &&
+        hooks.scenelink_flag_bfcbb8 != nullptr) {
+        *hooks.scenelink_flag_bfcbb8 = 1u;
+    }
+
+    const bool has_model_viewer = hooks.app_worker_singleton_slot != nullptr &&
+                                  *hooks.app_worker_singleton_slot != nullptr;
+    if (!has_model_viewer) {
+        void* const game =
+            hooks.get_game_service != nullptr ? hooks.get_game_service(hooks.user_data) : nullptr;
+        if (hooks.game_init_04 != nullptr) {
+            hooks.game_init_04(game, hooks.user_data);
+        }
+    }
+
+    if ((std::strstr(cmdline, "-mutesound") != nullptr ||
+         std::strstr(cmdline, "-nosound") != nullptr) &&
+        hooks.sound_muted_3b0 != nullptr) {
+        *hooks.sound_muted_3b0 = 1u;
+    }
+
+    if (hooks.game_service_worker_04_slot != nullptr) {
+        void* const mem = alloc_bytes(sizeof(ApplicationWorker));
+        ApplicationWorker* app_worker = nullptr;
+        if (mem != nullptr) {
+            void* const game = hooks.get_game_service != nullptr
+                                   ? hooks.get_game_service(hooks.user_data)
+                                   : nullptr;
+            if (hooks.create_app_worker_override != nullptr) {
+                app_worker = hooks.create_app_worker_override(mem, game, hooks.user_data);
+            } else {
+                auto* const placed = ::new (mem) ApplicationWorker{};
+                const std::uint32_t owner_tag =
+                    static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(game));
+                app_worker =
+                    create_application_worker(*placed, owner_tag, hooks.create_app_worker_hooks);
+            }
+        }
+        *hooks.game_service_worker_04_slot = app_worker;
+    }
+
+    if (hooks.tick_timer_14 != nullptr) {
+        (void)hooks.tick_timer_14(queue_ctx, hooks.user_data);
+    }
+
+    std::uint32_t frame_result = 1u;
+    while (hooks.app_state_bfcbbc != nullptr && hooks.app_state_bfcbbc->quit_flag_2d == 0u) {
+        const float dt =
+            hooks.tick_timer_14 != nullptr ? hooks.tick_timer_14(queue_ctx, hooks.user_data) : 0.0f;
+
+        if (hooks.window_state_bfcc28 != nullptr) {
+            const std::uint32_t hwnd_a = hooks.window_state_bfcc28->hwnd_primary_04;
+            const std::uint32_t hwnd_b = hooks.window_state_bfcc28->hwnd_secondary_08;
+            const bool iconic = hooks.is_iconic != nullptr &&
+                                hooks.is_iconic(hwnd_a, hooks.user_data) != 0;
+            hooks.app_state_bfcbbc->is_iconic_2f = iconic ? 1u : 0u;
+            const std::uint32_t fg = hooks.get_foreground_window != nullptr
+                                         ? hooks.get_foreground_window(hooks.user_data)
+                                         : 0u;
+            const bool focused = (fg == hwnd_a || fg == hwnd_b);
+            hooks.app_state_bfcbbc->is_focused_2e = (focused && !iconic) ? 1u : 0u;
+        }
+
+        if (hooks.update_48d090 != nullptr) {
+            const float scaled_dt =
+                static_cast<float>(static_cast<std::int32_t>(frame_result)) * dt;
+            hooks.update_48d090(hooks.obj_bfcc2c, scaled_dt, hooks.user_data);
+        }
+
+        if (hooks.window_state_bfcc28 != nullptr) {
+            const std::uint8_t pending = hooks.window_state_bfcc28->flag_29;
+            hooks.window_state_bfcc28->flag_29 = 0u;
+            if (pending != 0u) {
+                void* const game = hooks.get_game_service != nullptr
+                                       ? hooks.get_game_service(hooks.user_data)
+                                       : nullptr;
+                const bool suppressed = hooks.game_check_10 != nullptr &&
+                                        hooks.game_check_10(game, hooks.user_data) != 0u;
+                if (!suppressed && hooks.on_window_flag_29 != nullptr) {
+                    hooks.on_window_flag_29(hooks.app_state_bfcbbc, hooks.user_data);
+                }
+            }
+        }
+
+        ApplicationWorkerObject* const mv = hooks.app_worker_singleton_slot != nullptr
+                                                ? *hooks.app_worker_singleton_slot
+                                                : nullptr;
+        if (mv != nullptr) {
+            if (hooks.update_model_viewer_43f800 != nullptr) {
+                hooks.update_model_viewer_43f800(mv, frame_result, dt, hooks.user_data);
+            }
+        } else {
+            void* const game = hooks.get_game_service != nullptr
+                                   ? hooks.get_game_service(hooks.user_data)
+                                   : nullptr;
+            if (hooks.game_update_08 != nullptr) {
+                hooks.game_update_08(game, frame_result, dt, hooks.user_data);
+            }
+        }
+
+        if (hooks.update_worker_state_424380 != nullptr) {
+            WorkerState* const st =
+                hooks.worker_state_slot != nullptr ? *hooks.worker_state_slot : nullptr;
+            hooks.update_worker_state_424380(st, frame_result, dt, hooks.user_data);
+        }
+        if (hooks.update_sound_571d10 != nullptr) {
+            void* const sound_mgr =
+                hooks.sound_manager_slot != nullptr ? *hooks.sound_manager_slot : nullptr;
+            hooks.update_sound_571d10(sound_mgr, frame_result, dt, hooks.user_data);
+        }
+
+        if (hooks.frame_step_override != nullptr) {
+            frame_result = hooks.frame_step_override(queue_ctx, hooks.user_data);
+        } else if (queue_ctx != nullptr) {
+            frame_result = worker_frame_step(*queue_ctx, hooks.frame_step_hooks);
+        }
+
+        if (hooks.vfs_tick_561170 != nullptr) {
+            hooks.vfs_tick_561170(hooks.vfs_bfcd2c, hooks.user_data);
+        }
+
+        if (hooks.update_async_override != nullptr) {
+            hooks.update_async_override(hooks.async_list_c0055c, hooks.user_data);
+        } else if (hooks.async_list_c0055c != nullptr) {
+            update_worker_resource_states(*hooks.async_list_c0055c, hooks.async_update_hooks);
+        }
+
+        if (hooks.network_parse_tick != nullptr) {
+            hooks.network_parse_tick(hooks.user_data);
+        }
+
+        if (hooks.bfb610_flag_1e2 != nullptr && *hooks.bfb610_flag_1e2 != 0u &&
+            hooks.poll_bfb610_d4_28 != nullptr) {
+            const bool done = hooks.poll_bfb610_d4_28(hooks.bfb610_sub_d4, hooks.user_data) != 0u;
+            *hooks.bfb610_flag_1e2 = done ? 0u : 1u;
+        }
+
+        if (hooks.callback_bc9150 != nullptr) {
+            hooks.callback_bc9150(hooks.user_data);
+        }
+
+        if (hooks.process_queue_override != nullptr) {
+            hooks.process_queue_override(0u, hooks.user_data);
+        } else if (hooks.queue_process_hooks.context != nullptr ||
+                   hooks.queue_process_hooks.buckets_slot != nullptr) {
+            process_worker_queue(0u, hooks.queue_process_hooks);
+        }
+    }
+
+    // Graceful shutdown (0x5288be..0x528926).
+    if (hooks.game_service_worker_04_slot != nullptr &&
+        *hooks.game_service_worker_04_slot != nullptr) {
+        ApplicationWorker* const app_worker = *hooks.game_service_worker_04_slot;
+        app_worker->stop = 1u;
+        if (hooks.app_worker_stop_08 != nullptr) {
+            hooks.app_worker_stop_08(app_worker, hooks.user_data);
+        }
+        if (hooks.set_event != nullptr) {
+            (void)hooks.set_event(app_worker->request_event, hooks.user_data);
+        }
+    }
+
+    if (hooks.ref_c00ab0_slot != nullptr && *hooks.ref_c00ab0_slot != nullptr) {
+        decrement_and_release(*hooks.ref_c00ab0_slot, hooks.ref_c00ab0_release_hooks);
+        *hooks.ref_c00ab0_slot = nullptr;
+    }
+
+    if (hooks.shutdown_secondary_14 != nullptr) {
+        ApplicationWorkerSecondaryService* const svc =
+            hooks.secondary_service_slot != nullptr ? *hooks.secondary_service_slot : nullptr;
+        hooks.shutdown_secondary_14(svc, hooks.user_data);
+    }
+
+    if (hooks.stop_app_worker_override != nullptr) {
+        hooks.stop_app_worker_override(queue_ctx, hooks.user_data);
+    } else if (queue_ctx != nullptr) {
+        stop_application_worker(*queue_ctx, hooks.stop_app_worker_hooks);
+    }
+
+    if (hooks.shutdown_bc9148 != nullptr) {
+        hooks.shutdown_bc9148(hooks.user_data);
+    }
+
+    if (hooks.shutdown_vfs_55f3b0 != nullptr) {
+        hooks.shutdown_vfs_55f3b0(hooks.vfs_bfcd2c, hooks.user_data);
+    }
+
+    return 0;
 }
 
 } // namespace rr::recovered::worker

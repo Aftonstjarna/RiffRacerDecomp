@@ -89,6 +89,14 @@
 //   - resize-resources                      (VA 0x528F80, RVA 0x127F80, resize_resources.S)
 //   - request-cleanup                       (VA 0x4A1BC0, RVA 0xA1BC0, request_cleanup.S)
 //   - request-dispatch                      (VA 0x4A1900, RVA 0xA1900, request_dispatch.S)
+//   - worker-record12-copy-construct-range  (VA 0x41DCB0, RVA 0x1DCB0, worker_record12_copy_construct_range.S)
+//   - worker-view-pointer-sort              (VA 0x42C310, RVA 0x2C310, worker_view_pointer_sort.S)
+//   - worker-view-resource-construct        (VA 0x4571F0, RVA 0x571F0, worker_view_resource_construct.S)
+//   - worker-resource-initialize            (VA 0x43FD90, RVA 0x3FD90, worker_resource_initialize.S)
+//   - worker-initialize-resources           (VA 0x43F480, RVA 0x3F480, worker_initialize_resources.S)
+//   - worker-frame-update                   (VA 0x4987C0, RVA 0x987C0, worker_frame_update.S)
+//   - worker-frame-reset-buffers            (VA 0x498C20, RVA 0x98C20, worker_frame_update.S)
+//   - application-worker                    (VA 0x5282E0, RVA 0x1272E0, application_worker.S)
 //
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -2423,5 +2431,586 @@ std::uint8_t cleanup_request_aux_targets(RequestDispatchState& state,
 std::uint8_t dispatch_worker_request(RequestDispatchState& state,
                                      const WorkerRequestPayload& payload,
                                      const RequestDispatchHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
+// Remaining worker completion cluster: record12 copy-construct range,
+// view-pointer introsort, view-resource constructor, model-viewer resource
+// path & full resource initialization, frame update & buffer reset, and main
+// application-worker lifecycle/loop
+// (Decomp/native/{worker_record12_copy_construct_range,worker_view_pointer_sort,
+//  worker_view_resource_construct,worker_resource_initialize,
+//  worker_initialize_resources,worker_frame_update,application_worker}.S).
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kWorkerRecord12PoolTableAddress = 0x00baac0cu;
+inline constexpr std::uint32_t kWorkerViewResourceVbtable = 0x009fa5d0u;
+inline constexpr std::uint32_t kWorkerViewResourceBaseVtable = 0x00ba20bcu;
+inline constexpr std::uint32_t kWorkerViewResourceDerivedVtable = 0x009fa5dcu;
+inline constexpr std::uint32_t kWorkerViewResourceDefaultFlags = 0x26ffu;
+inline constexpr std::uint32_t kAppWorkerSecondaryServiceVtable = 0x00a0103cu;
+inline constexpr std::uint32_t kAppWorkerObject4AVtable = 0x00a00fe0u;
+inline constexpr std::uint32_t kAppWorkerObject4BVtable = 0x00a0123cu;
+inline constexpr std::size_t kWorkerInitializeManagerCount = 10u;
+
+/// Explicit hooks for copy_construct_worker_record12_range (VA 0x41DCB0,
+/// Decomp/native/worker_record12_copy_construct_range.S).
+/// Supports exact lazy singleton initialization via `pool_slot` +
+/// `allocate_pool`/`construct_pool` (original global 0xc0d3d8, 0x58 bytes)
+/// or direct `get_pool` lookup, plus rollback via `destroy_one` or linked
+/// `destroy_worker_record12`.
+struct WorkerRecord12CopyConstructHooks {
+    WorkerResourceNamePool** pool_slot = nullptr; // original 0xc0d3d8
+    void* (*allocate_pool)(std::size_t bytes, void* user_data) = nullptr;
+    WorkerResourceNamePool* (*construct_pool)(void* memory,
+                                              std::uint32_t table_address,
+                                              void* user_data) = nullptr; // VA 0x417810
+    WorkerResourceNamePool* (*get_pool)(void* user_data) = nullptr;
+    void (*destroy_one)(WorkerRecord12* record, void* user_data) = nullptr; // VA 0x41dde0
+    WorkerRecord12DestroyHooks destroy_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Partition boundary pair returned by the 3-way partition helper (VA 0x42C400)
+/// invoked by worker_view_pointer_sort (VA 0x42C310).
+struct WorkerViewPartitionPair {
+    WorkerViewSortItem** first = nullptr;
+    WorkerViewSortItem** last = nullptr;
+};
+
+/// Explicit hooks for worker_view_pointer_sort (VA 0x42C310,
+/// Decomp/native/worker_view_pointer_sort.S). When null, the integrated
+/// 3-way Dutch-flag partition (via linked `worker_view_pivot_order`),
+/// `worker_view_pointer_small_sort`, `worker_view_heap_prepare`, and
+/// `worker_view_heap_finish` routines are used directly.
+struct WorkerViewPointerSortHooks {
+    WorkerViewPartitionPair (*partition)(WorkerViewSortItem** first,
+                                         WorkerViewSortItem** last,
+                                         std::uintptr_t context,
+                                         void* user_data) = nullptr; // VA 0x42c400
+    void (*small_sort)(WorkerViewSortItem** first,
+                       WorkerViewSortItem** last,
+                       void* user_data) = nullptr; // VA 0x42c920
+    void (*heap_prepare)(WorkerViewSortItem** first,
+                         WorkerViewSortItem** last,
+                         void* user_data) = nullptr; // VA 0x42c7d0
+    void (*heap_finish)(WorkerViewSortItem** first,
+                        WorkerViewSortItem** last,
+                        std::uintptr_t context,
+                        void* user_data) = nullptr; // VA 0x42c8c0
+    void* user_data = nullptr;
+};
+
+/// One 0x3c-byte (15-float) directional light block inside WorkerViewResource
+/// (original offsets +0x04, +0x40, +0x7c, +0xb8; VA 0x4571F0).
+struct WorkerViewLightBlock {
+    float direction[3]{}; // default {0.0f, -1.0f, 0.0f}
+    float color0[4]{};    // default {1.0f, 1.0f, 1.0f, 1.0f}
+    float color1[4]{};    // default {1.0f, 1.0f, 1.0f, 1.0f}
+    float color2[4]{};    // default {1.0f, 1.0f, 1.0f, 1.0f}
+};
+static_assert(sizeof(WorkerViewLightBlock) == 0x3cu, "WorkerViewLightBlock size mismatch");
+
+/// One 0x2c-byte fog/range block inside WorkerViewResource
+/// (original offsets +0xf4 and +0x120; VA 0x4571F0).
+struct WorkerViewFogBlock {
+    float color[4]{};            // default {1.0f, 1.0f, 1.0f, 1.0f}
+    float near_distance = 0.0f;  // default 100.0f
+    float far_distance = 0.0f;   // default 1000.0f
+    float range_param = 0.0f;    // default 100.0f
+    float extra[3]{};            // default {0.0f, 0.0f, 0.0f}
+    std::uint8_t enabled = 0;    // default 0
+    std::uint8_t padding[3]{};
+};
+static_assert(sizeof(WorkerViewFogBlock) == 0x2cu, "WorkerViewFogBlock size mismatch");
+
+/// Portable representation of the 0x1d4-byte viewport/camera resource
+/// constructed by construct_worker_view_resource (VA 0x4571F0,
+/// Decomp/native/worker_view_resource_construct.S).
+/// Preserves exact prefix field offsets through `priority_188` (+0x188) so the
+/// priority key offset matches `kWorkerViewSortKeyOffset`.
+struct WorkerViewResource {
+    std::uint32_t vbtable_address_00 = 0; // original +0x00 (0x009fa5d0)
+    WorkerViewLightBlock lights[4]{};     // original +0x04..+0xf3
+    WorkerViewFogBlock fogs[2]{};         // original +0xf4..+0x14b
+    std::uint32_t field_14c = 0;          // original +0x14c
+    std::uint32_t field_150 = 0;          // original +0x150
+    std::uint32_t field_154 = 0;          // original +0x154 (0xc)
+    std::uint32_t target_kind_158 = 0;    // original +0x158
+    std::int32_t name_handle_15c = -1;    // original +0x15c
+    float viewport_width_160 = 0.0f;      // original +0x160
+    float viewport_height_164 = 0.0f;     // original +0x164
+    float viewport_x_168 = 0.0f;          // original +0x168
+    float viewport_y_16c = 0.0f;          // original +0x16c
+    float scale_x_170 = 0.0f;             // original +0x170 (1.0f)
+    float scale_y_174 = 0.0f;             // original +0x174 (1.0f)
+    std::uint32_t field_178 = 0;          // original +0x178
+    std::uint32_t field_17c = 0;          // original +0x17c
+    std::uint32_t flags_180 = 0;          // original +0x180 (0x26ff)
+    std::uint32_t field_184 = 0;          // original +0x184
+    std::int32_t priority_188 = 0;        // original +0x188
+    std::int32_t rect_left_18c = 0;       // original +0x18c
+    std::int32_t rect_top_190 = 0;        // original +0x190
+    std::int32_t rect_right_194 = 0;      // original +0x194
+    std::int32_t rect_bottom_198 = 0;     // original +0x198
+    std::int32_t rect_left_alt_19c = 0;   // original +0x19c
+    std::int32_t rect_top_alt_1a0 = 0;    // original +0x1a0
+    std::int32_t rect_right_alt_1a4 = 0;  // original +0x1a4
+    std::int32_t rect_bottom_alt_1a8 = 0; // original +0x1a8
+    WorkerView* view_1ac = nullptr;       // original +0x1ac
+    WorkerViewPointerVector children_1b0{}; // original +0x1b0..+0x1bb
+    std::uint32_t field_1bc = 0;          // original +0x1bc
+    std::uint32_t field_1c0 = 0;          // original +0x1c0
+    std::uint8_t flag_1c4 = 0;            // original +0x1c4 (1)
+    std::uint8_t flag_1c5 = 0;            // original +0x1c5 (0)
+    std::uint8_t flag_1c6 = 0;            // original +0x1c6 (0)
+    std::uint32_t virtual_base_vtable_1cc = 0; // original +0x1cc (0xba20bc -> 0x9fa5dc)
+    std::uint32_t virtual_base_refcount_1d0 = 0; // original +0x1d0 (0)
+};
+static_assert(offsetof(WorkerViewResource, priority_188) == kWorkerViewSortKeyOffset,
+              "WorkerViewResource priority_188 offset mismatch");
+
+/// Explicit hooks for construct_worker_view_resource (VA 0x4571F0,
+/// Decomp/native/worker_view_resource_construct.S).
+struct WorkerViewResourceConstructHooks {
+    WorkerResourceNamePool* (*get_name_pool)(void* user_data) = nullptr; // VA 0x417270
+    void (*remove_name_handle)(WorkerResourceNamePool* pool,
+                               std::int32_t handle,
+                               void* user_data) = nullptr; // VA 0x41c090
+    const std::uint8_t* string_pool_base = nullptr;        // original global 0xbfcb38
+    void (*format_label)(InlineNarrowText* out,
+                         const char* fmt,
+                         const char* name,
+                         std::uint32_t target_kind,
+                         std::uint32_t arg_14c,
+                         void* user_data) = nullptr; // VA 0x4571b0
+    void (*deallocate_label)(void* ptr, void* user_data) = nullptr;
+    WorkerPointerVectorPair** view_list_slot = nullptr; // original global 0xbfcb48
+    void* (*allocate_view_list)(std::size_t bytes, void* user_data) = nullptr; // 0x18 bytes
+    std::uint8_t (*is_view_list_deferred)(void* user_data) = nullptr; // 0xc0d408 vtable +0x168
+    void (*query_target_dimensions)(std::uint32_t target_kind,
+                                    float* out_width,
+                                    float* out_height,
+                                    void* user_data) = nullptr; // 0xc0d408 vtable +0x10
+    void (*on_length_error)(const char* message, void* user_data) = nullptr;
+    void (*sort_views_override)(WorkerOpaquePointerVector* list,
+                                std::uintptr_t context,
+                                void* user_data) = nullptr;
+    WorkerPointerVectorHooks view_list_hooks{};
+    WorkerViewPointerSortHooks sort_hooks{};
+    WorkerViewVectorHooks children_vector_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for initialize_worker_resource_paths (VA 0x43FD90,
+/// Decomp/native/worker_resource_initialize.S).
+struct WorkerResourcePathInitHooks {
+    void (*deallocate_text)(void* ptr, void* user_data) = nullptr;
+    void* (*allocate_text)(std::size_t bytes, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for initialize_worker_resources (VA 0x43F480,
+/// Decomp/native/worker_initialize_resources.S).
+struct WorkerInitializeResourcesHooks {
+    /// Returns the WorkerQuadVectors (+0x4) of resource manager `index` (0..9)
+    /// in exact original order: 0x417540 (0x400), 0x417150 (0x200),
+    /// 0x4170c0 (0x200), 0x4171e0 (0x20), 0x417270 (0x20), 0x417300 (0x20),
+    /// 0x417390 (0x140), 0x417420 (0x400), 0x4174b0 (0x28), 0x4176f0 (0x200).
+    WorkerQuadVectors* (*get_manager_quad)(std::size_t index, void* user_data) = nullptr;
+    bool (*reserve_quad_override)(WorkerQuadVectors* quad,
+                                  std::uint32_t capacity,
+                                  void* user_data) = nullptr;
+    WorkerQuadVectorReserveHooks quad_hooks{};
+    WorkerRecord12Vector** record12_vector_slot = nullptr; // original 0xc0d404
+    void* (*allocate_record12_vector)(std::size_t bytes, void* user_data) = nullptr; // 0x10 bytes
+    bool (*reallocate_record12_override)(WorkerRecord12Vector* vec,
+                                         std::uint32_t capacity,
+                                         void* user_data) = nullptr;
+    WorkerRecord12VectorHooks record12_hooks{};
+    void (*set_clear_color)(const float color[4],
+                            std::uint32_t arg,
+                            void* user_data) = nullptr; // 0xc0d408 vtable +0x20
+    WorkerState* worker_state = nullptr;                // original 0xbfbaac
+    void (*update_parameter_override)(WorkerState* state,
+                                      float target,
+                                      float duration,
+                                      std::uint32_t mode,
+                                      std::int32_t channel,
+                                      std::int32_t sub_index,
+                                      void* user_data) = nullptr; // VA 0x4248e0
+    void (*normalize_vec3)(float vec[3], void* user_data) = nullptr; // VA 0x426d90
+    WorkerViewResource** view_resource_slot = nullptr;               // original object+0x00
+    void* (*allocate_view_resource)(std::size_t bytes, void* user_data) = nullptr; // 0x1d4 bytes
+    WorkerViewResource* (*construct_view_resource_override)(void* memory,
+                                                            WorkerResourceNameHandle name_handle,
+                                                            std::int32_t priority,
+                                                            std::uint32_t capacity,
+                                                            std::uint32_t arg_14c,
+                                                            std::uint32_t target_kind,
+                                                            int init_vb,
+                                                            void* user_data) = nullptr;
+    void (*release_view_resource)(WorkerViewResource* res, void* user_data) = nullptr;
+    WorkerViewResourceConstructHooks view_resource_hooks{};
+    WorkerResourceNameHandleHooks name_handle_hooks{};
+    void* (*allocate_view)(std::size_t bytes, void* user_data) = nullptr; // 0xfc bytes
+    WorkerView* (*construct_view_override)(void* memory,
+                                           int init_vb,
+                                           void* user_data) = nullptr;
+    void (*release_view)(WorkerView* view, void* user_data) = nullptr;
+    WorkerViewConstructHooks view_construct_hooks{};
+    float (*sine)(float angle, void* user_data) = nullptr;   // VA 0x41f4d0
+    float (*cosine)(float angle, void* user_data) = nullptr; // VA 0x41f4a0
+    void (*initialize_core)(ApplicationWorkerObject* object, void* user_data) = nullptr; // VA 0x440120
+    void* user_data = nullptr;
+};
+
+/// Record entry inspected during capture matching in worker_frame_update
+/// (VA 0x4987C0, Decomp/native/worker_frame_update.S).
+struct WorkerFrameRecord {
+    float field_78 = 0.0f;       // original +0x78
+    float field_7c = 0.0f;       // original +0x7c
+    float field_80 = 0.0f;       // original +0x80 (fdim - 1.0f)
+    float field_84 = 0.0f;       // original +0x84 (fdim - 1.0f)
+    float field_88 = 0.0f;       // original +0x88 (fdim)
+    float field_8c = 0.0f;       // original +0x8c (fdim)
+    Matrix3x4 matrix_a0{};       // original +0xa0..+0xcf
+    Matrix3x4 matrix_d0{};       // original +0xd0..+0xff
+    float field_100 = 0.0f;      // original +0x100 (90.0f)
+    float field_104 = 0.0f;      // original +0x104 (90.0f)
+    float field_108 = 0.0f;      // original +0x108 (1.0f)
+    std::uint32_t id_5d4 = 0;    // original +0x5d4
+    std::uint32_t flag_5dc = 0;  // original +0x5dc (must be 0 to match)
+};
+
+/// Active output frame slot populated by worker_frame_update (original
+/// `ctx+0x2ccc`, VA 0x4987C0).
+struct WorkerFrameSlot {
+    WorkerFrameRecord** records_begin = nullptr; // original +0x00
+    WorkerFrameRecord** records_end = nullptr;   // original +0x04
+    std::uint32_t quad_60[4]{};                  // original +0x60..+0x6f
+    std::uint32_t field_70 = 0;                  // original +0x70
+    std::uint32_t field_74 = 0;                  // original +0x74
+    std::uint32_t field_78 = 0;                  // original +0x78
+    std::uint32_t field_7c = 0;                  // original +0x7c
+    std::uint32_t field_80 = 0;                  // original +0x80
+    std::uint32_t field_84 = 0;                  // original +0x84
+    std::uint32_t field_88 = 0;                  // original +0x88
+    std::uint32_t field_8c = 0;                  // original +0x8c
+    std::uint8_t mode_flag_90 = 0;               // original +0x90
+    WorkerTextBuffer* text_buffer_94 = nullptr;  // original +0x94
+    std::uint8_t byte_98 = 0;                    // original +0x98
+    std::uint8_t byte_99 = 0;                    // original +0x99
+    std::uint8_t byte_9a = 0;                    // original +0x9a
+    char capture_name_9b[256]{};                 // original +0x9b..+0x19a
+    std::uint32_t tail_19c = 0;                  // original +0x19c
+    std::uint32_t tail_1a0 = 0;                  // original +0x1a0
+    std::uint8_t flag_1a4 = 0;                   // original +0x1a4
+    std::uint32_t tail_1a8 = 0;                  // original +0x1a8
+};
+
+/// Portable frame-update & buffer-reset context (VAs 0x4987C0 and 0x498C20,
+/// Decomp/native/worker_frame_update.S).
+struct WorkerFrameUpdateContext {
+    std::uint32_t field_0c = 0;                         // original +0x0c
+    std::uint32_t field_10 = 0;                         // original +0x10
+    std::uint32_t field_1c = 0;                         // original +0x1c
+    std::uint32_t field_20 = 0;                         // original +0x20
+    std::uint32_t field_24 = 0;                         // original +0x24
+    std::uint32_t field_28 = 0;                         // original +0x28
+    VectorHeader32 vectors_a[2]{};                      // original +0x30, +0x3c
+    VectorHeader32 vectors_b[2]{};                      // original +0x48, +0x54
+    WorkerRecordRange vectors_c[2]{};                   // original +0x60, +0x6c
+    std::uint32_t counter_90[2]{};                      // original +0x90, +0x94
+    std::uint32_t field_9c = 0;                         // original +0x9c
+    std::uint32_t quad_2928[4]{};                       // original +0x2928..+0x2937
+    WorkerTextBuffer text_buffers[kWorkerSlotCount]{};  // original +0x2c9c
+    std::uint32_t field_2cc4 = 0;                       // original +0x2cc4
+    WorkerFrameSlot* active_slot_2ccc = nullptr;        // original +0x2ccc
+    std::uint32_t field_2cd4 = 0;                       // original +0x2cd4
+    std::uint32_t active_text_index_2cd8 = 0;           // original +0x2cd8
+    std::uint8_t byte_2d13 = 0;                         // original +0x2d13
+    std::uint8_t byte_2d14 = 0;                         // original +0x2d14
+    std::uint8_t byte_2d15 = 0;                         // original +0x2d15
+    char capture_name_2d16[256]{};                      // original +0x2d16
+    std::uint32_t capture_scale_2e18 = 0;               // original +0x2e18
+    std::uint32_t capture_flags_2e1c = 0;               // original +0x2e1c
+    std::uint8_t capture_pending_2e20 = 0;              // original +0x2e20
+    Matrix3x4 capture_matrix_2e24{};                    // original +0x2e24..+0x2e53
+    std::uint32_t capture_size_2e54 = 0;                // original +0x2e54
+    std::uint32_t capture_target_id_2e58 = 0;           // original +0x2e58
+};
+
+/// Explicit hooks for worker_frame_update (VA 0x4987C0,
+/// Decomp/native/worker_frame_update.S).
+struct WorkerFrameUpdateHooks {
+    WorkerPointerVectorPair** view_list_slot = nullptr; // original global 0xbfcb48
+    void* (*allocate_view_list)(std::size_t bytes, void* user_data) = nullptr;
+    WorkerPointerVectorHooks view_list_hooks{};
+    void (*render_view)(WorkerFrameUpdateContext* ctx,
+                        WorkerViewResource* view,
+                        void* user_data) = nullptr; // VA 0x4979f0
+    void (*finalize_primary_pass)(WorkerFrameUpdateContext* ctx,
+                                  void* user_data) = nullptr; // VA 0x498cc0
+    std::uint32_t graphics_width_1b8 = 0;                     // original [0xbfcc44]+0x1b8
+    std::uint32_t graphics_height_1bc = 0;                    // original [0xbfcc44]+0x1bc
+    void* user_data = nullptr;
+};
+
+/// Explicit hooks for worker_frame_reset_buffers (VA 0x498C20,
+/// Decomp/native/worker_frame_update.S).
+struct WorkerFrameResetBuffersHooks {
+    std::uint32_t worker_thread_id = 0; // original global 0xbfcc34
+    std::uint32_t (*get_current_thread_id)(void* user_data) = nullptr;
+    void (*clear_vector_c_override)(WorkerRecordRange* range, void* user_data) = nullptr; // VA 0x49a940
+    WorkerReleaseHooks release_hooks{};
+    void* user_data = nullptr;
+};
+
+/// Runtime owner object passed in `ECX` to run_application_worker
+/// (VA 0x5282E0, Decomp/native/application_worker.S).
+struct ApplicationWorkerRuntime {
+    const char* command_line = nullptr; // original +0x10
+};
+
+/// Window state queried each frame by run_application_worker (original 0xbfcc28).
+struct ApplicationWorkerWindowState {
+    std::uint32_t hwnd_primary_04 = 0;   // original +0x04
+    std::uint32_t hwnd_secondary_08 = 0; // original +0x08
+    std::uint8_t flag_29 = 0;            // original +0x29 (edge-triggered, cleared each frame)
+};
+
+/// Application focus/quit state updated each frame by run_application_worker
+/// (original 0xbfcbbc).
+struct ApplicationWorkerAppState {
+    std::uint8_t quit_flag_2d = 0;  // original +0x2d
+    std::uint8_t is_focused_2e = 0; // original +0x2e
+    std::uint8_t is_iconic_2f = 0;  // original +0x2f
+};
+
+/// Secondary service object lazily allocated at 0xbfcd3c (0x1064 bytes) by
+/// run_application_worker (VA 0x5282E0).
+struct ApplicationWorkerSecondaryService {
+    std::uint32_t vtable_00 = 0;      // set to kAppWorkerSecondaryServiceVtable (0xa0103c)
+    SecondaryWorkerThread thread{};   // original +0x14
+};
+
+/// Explicit hooks for run_application_worker (VA 0x5282E0,
+/// Decomp/native/application_worker.S). All global singletons, Win32/COM/Parse
+/// imports, and subsystem callbacks are injected explicitly with no mutable
+/// global state.
+struct ApplicationWorkerRunHooks {
+    // Thread / COM / allocation
+    std::uint32_t* main_thread_id_slot = nullptr; // original 0xbfcc38
+    std::uint32_t (*get_current_thread_id)(void* user_data) = nullptr;
+    void (*co_initialize_ex)(void* reserved, std::uint32_t coinit, void* user_data) = nullptr;
+    void* (*allocate)(std::size_t bytes, void* user_data) = nullptr;
+
+    // Lazy singletons
+    WorkerQueueContext** queue_context_slot = nullptr; // original 0xbfcc40 (0x2e5c bytes)
+    WorkerQueueContext* (*construct_queue_context)(void* mem, void* user_data) = nullptr; // VA 0x4914e0
+    void (*init_51b910)(void* user_data) = nullptr;
+    void** sound_manager_slot = nullptr; // original 0xbfcd40 (0x770 bytes)
+    void* (*construct_sound_manager)(void* mem, void* user_data) = nullptr; // VA 0x56fe10
+    void (*construct_transient_48)(void* mem, void* user_data) = nullptr;   // VA 0x5747c0
+    void (*init_56faa0)(void* user_data) = nullptr;
+    ApplicationWorkerSecondaryService** secondary_service_slot = nullptr; // original 0xbfcd3c (0x1064 bytes)
+    void (*construct_secondary_base)(ApplicationWorkerSecondaryService* svc, void* user_data) = nullptr; // VA 0x48bd40
+    SecondaryWorkerThread* (*create_secondary_thread_override)(SecondaryWorkerThread* thread,
+                                                               void* user_data) = nullptr; // VA 0x5a1850
+    SecondaryWorkerThreadHooks secondary_thread_hooks{};
+    std::uint32_t** obj_bfcd34_slot = nullptr; // original 0xbfcd34 (4 bytes, vtable 0xa00fe0)
+    std::uint32_t** obj_c0d578_slot = nullptr; // original 0xc0d578 (mirrored when non-null)
+    void** worker_global_record_slot = nullptr; // original 0xbfcb34 (0x86c bytes)
+    void* (*construct_worker_global_record)(void* mem, void* user_data) = nullptr; // VA 0x424a30
+    WorkerState** worker_state_slot = nullptr;                                     // original 0xbfbaac (0x234 bytes)
+    WorkerState* (*construct_worker_state_override)(void* mem, void* user_data) = nullptr; // VA 0x4242e0
+    void** obj_bfbaa4_slot = nullptr;                                                      // original 0xbfbaa4 (0x74 bytes)
+    void* (*construct_obj_74)(void* mem, void* user_data) = nullptr;                       // VA 0x41fc30
+    WorkerQueueBucket** queue_buckets_slot = nullptr;                                      // original 0xbfcc6c (3 x 0x18)
+    WorkerQueueBucket* (*allocate_queue_buckets)(void* user_data) = nullptr;
+
+    // Startup sequence
+    void* obj_bfcc2c = nullptr;
+    void (*init_48cf60)(void* obj_bfcc2c, void* user_data) = nullptr;
+    void (*init_491fd0)(WorkerQueueContext* ctx, void* user_data) = nullptr;
+    void (*start_queue_thread)(WorkerQueueContext* ctx, std::uint32_t arg, void* user_data) = nullptr; // +0xac vtable +0x04
+    WorkerRecordVectorBank* record_bank_bfcc74 = nullptr;
+    bool (*reserve_record_vectors_override)(WorkerRecordVectorBank* bank, void* user_data) = nullptr; // VA 0x51db50
+    WorkerRecordVectorReserveHooks record_reserve_hooks{};
+    void* vfs_bfcd2c = nullptr;
+    std::uint8_t (*init_vfs_55e740)(void* vfs, void* user_data) = nullptr;
+    const WorkerWideText* vfs_error_message_30 = nullptr;
+    void (*show_vfs_error_override)(void* vfs, void* user_data) = nullptr; // VA 0x44f5b0
+    WorkerWideServiceErrorHooks wide_error_hooks{};
+
+    // Command-line & online/service bootstrap
+    std::uint8_t* steam_reset_flag_bfcbba = nullptr;
+    void* obj_bfb610 = nullptr;
+    std::uint8_t* bfb610_flag_1e2 = nullptr;
+    void* bfb610_sub_d4 = nullptr;
+    std::uint8_t (*init_4150f0)(void* obj_bfb610, void* user_data) = nullptr;
+    void** obj_bfcd30_field10_slot = nullptr;
+    void* (*acquire_bc9158)(void* user_data) = nullptr;
+    void* (*get_bc9134)(void* user_data) = nullptr;
+    void (*reset_steam_54)(void* steam_svc, std::uint32_t flag, void* user_data) = nullptr;
+    void (*init_510ee0)(void* user_data) = nullptr;
+    void (*init_sound_571480)(void* sound_mgr, void* user_data) = nullptr;
+    std::uint32_t** obj_bfcd44_slot = nullptr; // 4 bytes, vtable 0xa0123c
+    ApplicationWorkerObject** app_worker_singleton_slot = nullptr; // original 0xbfcbb0
+    ApplicationWorkerObject* (*init_app_worker_singleton_override)(const char* cmdline,
+                                                                   void* user_data) = nullptr; // VA 0x5280b0
+    ApplicationWorkerSingletonHooks app_worker_singleton_hooks{};
+    std::uint8_t* scenelink_flag_bfcbb8 = nullptr;
+    void* (*get_game_service)(void* user_data) = nullptr; // VA 0x6d86bb
+    void (*game_init_04)(void* game_service, void* user_data) = nullptr;
+    std::uint8_t* sound_muted_3b0 = nullptr;
+    ApplicationWorker** game_service_worker_04_slot = nullptr;
+    ApplicationWorker* (*create_app_worker_override)(void* mem,
+                                                     void* game_service,
+                                                     void* user_data) = nullptr; // VA 0x528120
+    ApplicationWorkerHooks create_app_worker_hooks{};
+
+    // Frame loop
+    float (*tick_timer_14)(WorkerQueueContext* ctx, void* user_data) = nullptr;
+    ApplicationWorkerAppState* app_state_bfcbbc = nullptr;
+    ApplicationWorkerWindowState* window_state_bfcc28 = nullptr;
+    std::int32_t (*is_iconic)(std::uint32_t hwnd, void* user_data) = nullptr;
+    std::uint32_t (*get_foreground_window)(void* user_data) = nullptr;
+    void (*update_48d090)(void* obj_bfcc2c, float scaled_dt, void* user_data) = nullptr;
+    std::uint8_t (*game_check_10)(void* game_service, void* user_data) = nullptr;
+    void (*on_window_flag_29)(ApplicationWorkerAppState* app, void* user_data) = nullptr;
+    void (*update_model_viewer_43f800)(ApplicationWorkerObject* mv,
+                                       std::uint32_t frame_result,
+                                       float dt,
+                                       void* user_data) = nullptr;
+    void (*game_update_08)(void* game_service,
+                           std::uint32_t frame_result,
+                           float dt,
+                           void* user_data) = nullptr;
+    void (*update_worker_state_424380)(WorkerState* state,
+                                       std::uint32_t frame_result,
+                                       float dt,
+                                       void* user_data) = nullptr;
+    void (*update_sound_571d10)(void* sound_mgr,
+                                std::uint32_t frame_result,
+                                float dt,
+                                void* user_data) = nullptr;
+    std::uint32_t (*frame_step_override)(WorkerQueueContext* ctx, void* user_data) = nullptr; // VA 0x492860
+    WorkerFrameStepHooks frame_step_hooks{};
+    void (*vfs_tick_561170)(void* vfs, void* user_data) = nullptr;
+    AsyncWorkerResourceList* async_list_c0055c = nullptr;
+    void (*update_async_override)(AsyncWorkerResourceList* list, void* user_data) = nullptr; // VA 0x59efd0
+    WorkerResourceStateUpdateHooks async_update_hooks{};
+    void (*network_parse_tick)(void* user_data) = nullptr;
+    std::uint8_t (*poll_bfb610_d4_28)(void* sub_d4, void* user_data) = nullptr;
+    void (*callback_bc9150)(void* user_data) = nullptr;
+    void (*process_queue_override)(std::uint32_t bucket_index, void* user_data) = nullptr; // VA 0x528930
+    WorkerQueueProcessHooks queue_process_hooks{};
+
+    // Shutdown sequence
+    void (*app_worker_stop_08)(ApplicationWorker* app_worker, void* user_data) = nullptr;
+    std::int32_t (*set_event)(std::uint32_t handle, void* user_data) = nullptr;
+    WorkerReleaseOwner** ref_c00ab0_slot = nullptr;
+    WorkerReleaseHooks ref_c00ab0_release_hooks{};
+    void (*shutdown_secondary_14)(ApplicationWorkerSecondaryService* svc, void* user_data) = nullptr;
+    void (*stop_app_worker_override)(WorkerQueueContext* ctx, void* user_data) = nullptr; // VA 0x491f50
+    ApplicationWorkerStopHooks stop_app_worker_hooks{};
+    void (*shutdown_bc9148)(void* user_data) = nullptr;
+    void (*shutdown_vfs_55f3b0)(void* vfs, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+/// Forward copy-constructs `[first, last)` of WorkerRecord12 entries into
+/// `destination` (original VA 0x41DCB0, RVA 0x1DCB0,
+/// Decomp/native/worker_record12_copy_construct_range.S): retains nonnegative
+/// pool handles (lazily allocating/constructing the 0x58-byte pool singleton
+/// when `pool_slot` is provided and null), retains non-null vbtable(+4)
+/// objects, rolls back `[initial_destination, built_end)` via
+/// `destroy_worker_record12` on exception, and returns the advanced pointer.
+WorkerRecord12* copy_construct_worker_record12_range(
+    const WorkerRecord12* first,
+    const WorkerRecord12* last,
+    WorkerRecord12* destination,
+    const WorkerRecord12CopyConstructHooks& hooks = {});
+
+/// Introsort over half-open `[first, last)` of WorkerViewSortItem* pointers
+/// ordered by signed priority at +0x188 (original VA 0x42C310, RVA 0x2C310,
+/// Decomp/native/worker_view_pointer_sort.S): partitions ranges > 32 elements
+/// while `ideal > 0` with `ideal = (ideal/2) + (ideal/2)/2`, recurses on the
+/// smaller partition and tail-loops on the larger, falls back to linked
+/// `worker_view_heap_prepare` + `worker_view_heap_finish` when `ideal <= 0`,
+/// and finishes ranges `2..32` via linked `worker_view_pointer_small_sort`.
+void worker_view_pointer_sort(WorkerViewSortItem** first,
+                              WorkerViewSortItem** last,
+                              std::int32_t ideal,
+                              std::uintptr_t context = 0u,
+                              const WorkerViewPointerSortHooks& hooks = {});
+
+/// Constructs a 0x1d4-byte WorkerViewResource in place (original VA 0x4571F0,
+/// RVA 0x571F0, Decomp/native/worker_view_resource_construct.S): initializes
+/// virtual base metadata, 4 default light blocks, 2 default fog blocks,
+/// retains and later destroys the by-value `name_handle`, formats/frees the
+/// camera label, registers into the global `WorkerPointerVectorPair` (deferred
+/// or active + linked `worker_view_pointer_sort`), computes initial viewport
+/// rect/dimensions, reserves `children_1b0` to `initial_capacity` via linked
+/// `reallocate_worker_view_pointer_vector`, and returns `&resource`.
+WorkerViewResource* construct_worker_view_resource(
+    WorkerViewResource& resource,
+    WorkerResourceNameHandle name_handle,
+    std::int32_t priority_188,
+    std::uint32_t initial_capacity,
+    std::uint32_t arg_14c,
+    std::uint32_t target_kind_158,
+    int initialize_virtual_base,
+    const WorkerViewResourceConstructHooks& hooks = {});
+
+/// Splits a model-viewer command/asset path around `"/graphics/"`, stripping
+/// `".bdae"` and `".anim"` suffixes into `object.text_88` (model) and
+/// `object.text_a0` (animation) and mirroring whichever is populated if the
+/// other is empty (original VA 0x43FD90, RVA 0x3FD90,
+/// Decomp/native/worker_resource_initialize.S).
+void initialize_worker_resource_paths(ApplicationWorkerObject& object,
+                                      const InlineNarrowText& input_path,
+                                      const WorkerResourcePathInitHooks& hooks = {});
+
+/// Initializes all 10 resource manager quad-vector tables, global record12
+/// vector (>= 0x20), clear colour `{0.1, 0.2, 0.3, 1.0}`, WorkerState channel
+/// 0 parameter ramp, `"mainview"` WorkerViewResource, WorkerView camera with
+/// 60-degree FOV and far plane 3000.0f, light 0 defaults, core resources
+/// (`0x440120`), and copies `view->transforms[0]` into
+/// `object.embedded.transform` (original VA 0x43F480, RVA 0x3F480,
+/// Decomp/native/worker_initialize_resources.S).
+void initialize_worker_resources(ApplicationWorkerObject& object,
+                                 const WorkerInitializeResourcesHooks& hooks = {});
+
+/// Executes one active-frame update pass (original VA 0x4987C0, RVA 0x987C0,
+/// Decomp/native/worker_frame_update.S): ensures the global view list, filters
+/// and dispatches active viewports by `mode_flag` (`0x1000` / `0x60000000` /
+/// `flag_1c4` / `field_1c0`), finalizes primary pass when `mode_flag == 0`,
+/// copies active frame fields and capture metadata into `active_slot_2ccc`,
+/// scales/commits any matching pending capture record, and resets capture state
+/// (including restoring `capture_matrix_2e24` to identity).
+void worker_frame_update(WorkerFrameUpdateContext& ctx,
+                         std::uint8_t mode_flag,
+                         const WorkerFrameUpdateHooks& hooks = {});
+
+/// Resets per-thread frame scratch vectors and text-buffer cursor on
+/// `WorkerFrameUpdateContext` (original VA 0x498C20, RVA 0x98C20,
+/// Decomp/native/worker_frame_update.S): selects bank `1` on the worker thread
+/// (`GetCurrentThreadId() == worker_thread_id`) or `0` otherwise, resets
+/// `vectors_a`/`vectors_b`, clears `vectors_c` via linked `clear_record_range`,
+/// sets `counter_90[bank] = 4`, and zeroes `field_2cc4` or
+/// `text_buffers[active_text_index_2cd8].used`.
+void worker_frame_reset_buffers(WorkerFrameUpdateContext& ctx,
+                                const WorkerFrameResetBuffersHooks& hooks = {});
+
+/// Runs the main application worker lifecycle: COM/thread setup, lazy singleton
+/// construction, subsystem startup, VFS failure teardown, command-line switch
+/// parsing (`-steamreset`, `-modelviewer`, `.bdae`, `-scenelink`, `-mutesound`,
+/// `-nosound`), frame loop, and graceful shutdown (original VA 0x5282E0,
+/// RVA 0x1272E0, Decomp/native/application_worker.S). Returns 0 on normal
+/// shutdown or -1 on early initialization failure.
+std::int32_t run_application_worker(ApplicationWorkerRuntime& runtime,
+                                    const ApplicationWorkerRunHooks& hooks = {});
 
 } // namespace rr::recovered::worker

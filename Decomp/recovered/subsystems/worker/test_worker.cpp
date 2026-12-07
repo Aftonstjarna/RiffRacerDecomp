@@ -5293,6 +5293,878 @@ void test_cleanup_and_dispatch_worker_request() {
     }
 }
 
+void test_copy_construct_worker_record12_range() {
+    // 1. Empty range returns destination unchanged.
+    {
+        WorkerRecord12 dst[2]{};
+        assert(copy_construct_worker_record12_range(nullptr, nullptr, dst) == dst);
+    }
+
+    // 2. Lazy singleton pool allocation, handle retain, negative handle skip, vb4 retain.
+    {
+        std::int16_t index_map[4] = {1, 0, 2, 3};
+        WorkerResourceNameRecord pool_records[4]{};
+        pool_records[0] = {10, 2u};
+        pool_records[1] = {20, 5u};
+
+        struct PoolEnv {
+            std::int16_t* index_map = nullptr;
+            WorkerResourceNameRecord* records = nullptr;
+            std::size_t alloc_bytes = 0u;
+            std::uint32_t seen_table = 0u;
+            int construct_calls = 0;
+        } env{index_map, pool_records, 0u, 0u, 0};
+
+        WorkerResourceNamePool* pool_singleton = nullptr;
+        WorkerResourceNamePool backing_pool{};
+
+        WorkerRecord12CopyConstructHooks hooks{};
+        hooks.pool_slot = &pool_singleton;
+        hooks.allocate_pool = [](std::size_t bytes, void* ud) -> void* {
+            static_cast<PoolEnv*>(ud)->alloc_bytes = bytes;
+            return ::operator new(sizeof(WorkerResourceNamePool));
+        };
+        hooks.construct_pool = [](void* mem, std::uint32_t table_addr,
+                                  void* ud) -> WorkerResourceNamePool* {
+            auto* e = static_cast<PoolEnv*>(ud);
+            ++e->construct_calls;
+            e->seen_table = table_addr;
+            auto* p = ::new (mem) WorkerResourceNamePool{};
+            p->index_map = e->index_map;
+            p->records = e->records;
+            return p;
+        };
+        hooks.user_data = &env;
+
+        struct TestVb4Holder {
+            WorkerVb4Object vb4{};
+            WorkerReleaseOwner owner{};
+        };
+        static const std::ptrdiff_t kVb4Table[2] = {
+            0, static_cast<std::ptrdiff_t>(offsetof(TestVb4Holder, owner) -
+                                           (offsetof(TestVb4Holder, vb4) +
+                                            offsetof(WorkerVb4Object, vbtable)))};
+        TestVb4Holder obj_a{};
+        obj_a.vb4.vbtable = kVb4Table;
+        obj_a.owner.references = 3u;
+
+        WorkerRecord12 src[3]{};
+        src[0] = {0x1111u, -1, nullptr};
+        src[1] = {0x2222u, 0, &obj_a.vb4}; // dense 1 -> refs 5 -> 6
+        src[2] = {0x3333u, 1, &obj_a.vb4}; // dense 0 -> refs 2 -> 3
+
+        WorkerRecord12 dst[3]{};
+        WorkerRecord12* end = copy_construct_worker_record12_range(src, src + 3, dst, hooks);
+        assert(end == dst + 3);
+        assert(pool_singleton != nullptr);
+        assert(env.alloc_bytes == 0x58u);
+        assert(env.construct_calls == 1);
+        assert(env.seen_table == kWorkerRecord12PoolTableAddress);
+        assert(dst[0].opaque == 0x1111u && dst[0].handle == -1 && dst[0].object == nullptr);
+        assert(dst[1].opaque == 0x2222u && dst[1].handle == 0 && dst[1].object == &obj_a.vb4);
+        assert(dst[2].opaque == 0x3333u && dst[2].handle == 1 && dst[2].object == &obj_a.vb4);
+        assert(pool_records[1].references == 6u);
+        assert(pool_records[0].references == 3u);
+        assert(obj_a.owner.references == 5u);
+        (void)backing_pool;
+        delete pool_singleton;
+    }
+
+    // 3. Exception rollback destroys already-built elements in forward order.
+    {
+        std::int16_t index_map[4] = {0, 1, 2, 3};
+        WorkerResourceNameRecord pool_records[4]{};
+        pool_records[0] = {0, 1u};
+        pool_records[1] = {4, 1u};
+        WorkerResourceNamePool pool{};
+        pool.index_map = index_map;
+        pool.records = pool_records;
+
+        struct ThrowEnv {
+            WorkerResourceNamePool* pool = nullptr;
+            int get_calls = 0;
+            std::vector<std::int32_t> removed_handles;
+        } env{&pool, 0, {}};
+
+        WorkerRecord12CopyConstructHooks hooks{};
+        hooks.get_pool = [](void* ud) -> WorkerResourceNamePool* {
+            auto* e = static_cast<ThrowEnv*>(ud);
+            ++e->get_calls;
+            if (e->get_calls == 3) {
+                throw 42;
+            }
+            return e->pool;
+        };
+        hooks.destroy_hooks.get_pool = [](void* ud) -> WorkerResourceNamePool* {
+            return static_cast<ThrowEnv*>(ud)->pool;
+        };
+        hooks.destroy_hooks.remove_handle = [](WorkerResourceNamePool*, std::int32_t h, void* ud) {
+            static_cast<ThrowEnv*>(ud)->removed_handles.push_back(h);
+        };
+        hooks.destroy_hooks.user_data = &env;
+        hooks.user_data = &env;
+
+        WorkerRecord12 src[3]{};
+        src[0] = {1u, 0, nullptr};
+        src[1] = {2u, 1, nullptr};
+        src[2] = {3u, 2, nullptr}; // triggers throw on 3rd get_pool
+        WorkerRecord12 dst[3]{};
+
+        bool caught = false;
+        try {
+            (void)copy_construct_worker_record12_range(src, src + 3, dst, hooks);
+        } catch (int code) {
+            caught = (code == 42);
+        }
+        assert(caught);
+        assert(dst[0].handle == -1);
+        assert(dst[1].handle == -1);
+        assert(pool_records[0].references == 1u);
+        assert(pool_records[1].references == 1u);
+        assert(env.removed_handles.empty());
+    }
+}
+
+void test_worker_view_pointer_sort() {
+    // 1. Small ranges (0, 1, 16 <= 32) use small_sort.
+    {
+        WorkerViewSortItem items[16]{};
+        WorkerViewSortItem* ptrs[16]{};
+        const std::int32_t vals[16] = {9, -4, 3, 3, 12, -100, 0, 7, 1, 8, -2, 5, 5, -4, 20, -1};
+        for (int i = 0; i < 16; ++i) {
+            items[i].priority = vals[i];
+            ptrs[i] = &items[i];
+        }
+        worker_view_pointer_sort(ptrs, ptrs, 0);
+        worker_view_pointer_sort(ptrs, ptrs + 1, 1);
+        worker_view_pointer_sort(ptrs, ptrs + 16, 16);
+        for (int i = 1; i < 16; ++i) {
+            assert(ptrs[i - 1]->priority <= ptrs[i]->priority);
+        }
+    }
+
+    // 2. Large range (> 32) with default 3-way partition and introsort recursion.
+    {
+        constexpr int kN = 100;
+        std::vector<WorkerViewSortItem> items(kN);
+        std::vector<WorkerViewSortItem*> ptrs(kN);
+        for (int i = 0; i < kN; ++i) {
+            items[static_cast<std::size_t>(i)].priority = ((i * 37) % 29) - 14;
+            ptrs[static_cast<std::size_t>(i)] = &items[static_cast<std::size_t>(i)];
+        }
+        worker_view_pointer_sort(ptrs.data(), ptrs.data() + kN, kN, 0x1234u);
+        for (int i = 1; i < kN; ++i) {
+            assert(ptrs[static_cast<std::size_t>(i - 1)]->priority <=
+                   ptrs[static_cast<std::size_t>(i)]->priority);
+        }
+    }
+
+    // 3. Large range with ideal == 0 triggers heap_prepare + heap_finish fallback.
+    {
+        constexpr int kN = 40;
+        std::vector<WorkerViewSortItem> items(kN);
+        std::vector<WorkerViewSortItem*> ptrs(kN);
+        for (int i = 0; i < kN; ++i) {
+            items[static_cast<std::size_t>(i)].priority = kN - i;
+            ptrs[static_cast<std::size_t>(i)] = &items[static_cast<std::size_t>(i)];
+        }
+        struct HeapTrace {
+            int prep_calls = 0;
+            int finish_calls = 0;
+            std::uintptr_t seen_ctx = 0u;
+        } trace{};
+        WorkerViewPointerSortHooks hooks{};
+        hooks.heap_prepare = [](WorkerViewSortItem** f, WorkerViewSortItem** l, void* ud) {
+            ++static_cast<HeapTrace*>(ud)->prep_calls;
+            worker_view_heap_prepare(f, l);
+        };
+        hooks.heap_finish = [](WorkerViewSortItem** f, WorkerViewSortItem** l,
+                               std::uintptr_t ctx, void* ud) {
+            auto* t = static_cast<HeapTrace*>(ud);
+            ++t->finish_calls;
+            t->seen_ctx = ctx;
+            worker_view_heap_finish(f, l, ctx);
+        };
+        hooks.user_data = &trace;
+
+        worker_view_pointer_sort(ptrs.data(), ptrs.data() + kN, 0, 0xbeefu, hooks);
+        assert(trace.prep_calls == 1);
+        assert(trace.finish_calls == 1);
+        assert(trace.seen_ctx == 0xbeefu);
+        for (int i = 0; i < kN; ++i) {
+            assert(ptrs[static_cast<std::size_t>(i)]->priority == i + 1);
+        }
+    }
+}
+
+void test_construct_worker_view_resource() {
+    std::int16_t index_map[4] = {0, 1, 2, 3};
+    WorkerResourceNameRecord pool_records[4]{};
+    pool_records[0] = {0, 2u}; // caller holds 2 refs
+    pool_records[1] = {12, 1u};
+    WorkerResourceNamePool pool{};
+    pool.index_map = index_map;
+    pool.records = pool_records;
+
+    std::uint8_t str_pool[32]{};
+    std::memcpy(str_pool + 4, "mainview", 9u);
+
+    struct ViewResEnv {
+        WorkerResourceNamePool* pool = nullptr;
+        int pool_calls = 0;
+        int format_calls = 0;
+        std::string seen_name;
+        std::uint8_t deferred = 0u;
+        int length_errors = 0;
+        int remove_calls = 0;
+    } env{&pool, 0, 0, {}, 0u, 0, 0};
+
+    WorkerPointerVectorPair* global_views = nullptr;
+
+    WorkerViewResourceConstructHooks hooks{};
+    hooks.get_name_pool = [](void* ud) -> WorkerResourceNamePool* {
+        auto* e = static_cast<ViewResEnv*>(ud);
+        ++e->pool_calls;
+        return e->pool;
+    };
+    hooks.remove_name_handle = [](WorkerResourceNamePool*, std::int32_t, void* ud) {
+        ++static_cast<ViewResEnv*>(ud)->remove_calls;
+    };
+    hooks.string_pool_base = str_pool;
+    hooks.format_label = [](InlineNarrowText* out, const char* fmt, const char* name,
+                            std::uint32_t target_kind, std::uint32_t arg_14c, void* ud) {
+        (void)fmt;
+        (void)target_kind;
+        (void)arg_14c;
+        auto* e = static_cast<ViewResEnv*>(ud);
+        ++e->format_calls;
+        e->seen_name = name != nullptr ? name : "";
+        (void)construct_worker_empty_string(out);
+    };
+    hooks.view_list_slot = &global_views;
+    hooks.is_view_list_deferred = [](void* ud) -> std::uint8_t {
+        return static_cast<ViewResEnv*>(ud)->deferred;
+    };
+    hooks.query_target_dimensions = [](std::uint32_t, float* w, float* h, void*) {
+        *w = 1280.0f;
+        *h = 720.0f;
+    };
+    hooks.on_length_error = [](const char*, void* ud) {
+        ++static_cast<ViewResEnv*>(ud)->length_errors;
+    };
+    hooks.user_data = &env;
+
+    // Active registration + sorting by priority_188 + target dimensions.
+    WorkerViewResource res_a{};
+    WorkerViewResource res_b{};
+    WorkerViewResource res_c{};
+
+    WorkerViewResource* ret_a = construct_worker_view_resource(
+        res_a, WorkerResourceNameHandle{0}, 30, 8u, 2u, 0u, 1, hooks);
+    assert(ret_a == &res_a);
+    assert(res_a.vbtable_address_00 == kWorkerViewResourceVbtable);
+    assert(res_a.virtual_base_vtable_1cc == kWorkerViewResourceDerivedVtable);
+    assert(res_a.virtual_base_refcount_1d0 == 0u);
+    assert(res_a.lights[0].direction[1] == -1.0f);
+    assert(res_a.lights[3].color2[3] == 1.0f);
+    assert(res_a.fogs[0].near_distance == 100.0f && res_a.fogs[1].far_distance == 1000.0f);
+    assert(res_a.field_14c == 2u && res_a.field_154 == 0xcu);
+    assert(res_a.flags_180 == kWorkerViewResourceDefaultFlags);
+    assert(res_a.scale_x_170 == 1.0f && res_a.scale_y_174 == 1.0f);
+    assert(res_a.flag_1c4 == 1u && res_a.flag_1c5 == 0u && res_a.flag_1c6 == 0u);
+    assert(res_a.rect_right_194 == 1279 && res_a.rect_bottom_198 == 719);
+    assert(res_a.viewport_width_160 == 1280.0f && res_a.viewport_height_164 == 720.0f);
+    assert(res_a.children_1b0.capacity_end - res_a.children_1b0.begin == 8);
+    assert(env.seen_name == "mainview");
+    assert(pool_records[0].references == 2u); // +1 on store, -1 on by-value arg dtor
+    assert(env.remove_calls == 0);
+
+    // Target kind 3 sets rect_right/bottom to 1 -> viewport 2x2.
+    (void)construct_worker_view_resource(
+        res_b, WorkerResourceNameHandle{-1}, -5, 0u, 0u, 3u, 1, hooks);
+    assert(res_b.rect_right_194 == 1 && res_b.rect_bottom_198 == 1);
+    assert(res_b.viewport_width_160 == 2.0f && res_b.viewport_height_164 == 2.0f);
+
+    (void)construct_worker_view_resource(
+        res_c, WorkerResourceNameHandle{-1}, 10, 0x40000000u, 0u, 3u, 0, hooks);
+    assert(env.length_errors == 1);
+
+    assert(global_views != nullptr);
+    assert(global_views->first.end - global_views->first.begin == 3);
+    assert(global_views->first.begin[0] == &res_b); // priority -5
+    assert(global_views->first.begin[1] == &res_c); // priority 10
+    assert(global_views->first.begin[2] == &res_a); // priority 30
+
+    // Deferred path appends to second list.
+    env.deferred = 1u;
+    WorkerViewResource res_d{};
+    (void)construct_worker_view_resource(
+        res_d, WorkerResourceNameHandle{-1}, 0, 0u, 0u, 3u, 1, hooks);
+    assert(global_views->second.end - global_views->second.begin == 1);
+    assert(global_views->second.begin[0] == &res_d);
+
+    ::operator delete(res_a.children_1b0.begin);
+    ::operator delete(global_views->first.begin);
+    ::operator delete(global_views->second.begin);
+    delete global_views;
+}
+
+void test_initialize_worker_resource_paths() {
+    auto make_text = [](const char* s) -> InlineNarrowText {
+        InlineNarrowText t{};
+        const std::size_t len = std::strlen(s);
+        if (len < 16u) {
+            std::memcpy(t.buffer, s, len + 1u);
+            t.length = static_cast<std::uint32_t>(len);
+            t.capacity = 15u;
+        } else {
+            char* heap = static_cast<char*>(::operator new(len + 1u));
+            std::memcpy(heap, s, len + 1u);
+            std::memcpy(t.buffer, &heap, sizeof(heap));
+            t.length = static_cast<std::uint32_t>(len);
+            t.capacity = static_cast<std::uint32_t>(len);
+        }
+        return t;
+    };
+    auto read_text = [](const InlineNarrowText& t) -> std::string {
+        if (t.capacity >= 16u) {
+            const char* p = nullptr;
+            std::memcpy(&p, t.buffer, sizeof(p));
+            return std::string(p, t.length);
+        }
+        return std::string(reinterpret_cast<const char*>(t.buffer), t.length);
+    };
+    auto free_text = [](InlineNarrowText& t) {
+        if (t.capacity >= 16u) {
+            void* p = nullptr;
+            std::memcpy(&p, t.buffer, sizeof(p));
+            ::operator delete(p);
+            t.capacity = 15u;
+            t.length = 0u;
+            t.buffer[0] = 0u;
+        }
+    };
+
+    // 1. Model-only path mirrors into anim (text_a0).
+    {
+        ApplicationWorkerObject obj{};
+        (void)construct_worker_empty_string(&obj.text_88);
+        (void)construct_worker_empty_string(&obj.text_a0);
+        InlineNarrowText in = make_text("C:/game/graphics/cars/gtr.bdae");
+        initialize_worker_resource_paths(obj, in);
+        assert(read_text(obj.text_88) == "cars/gtr");
+        assert(read_text(obj.text_a0) == "cars/gtr");
+        free_text(in);
+        free_text(obj.text_88);
+        free_text(obj.text_a0);
+    }
+
+    // 2. Anim-only long heap path mirrors into model (text_88).
+    {
+        ApplicationWorkerObject obj{};
+        (void)construct_worker_empty_string(&obj.text_88);
+        (void)construct_worker_empty_string(&obj.text_a0);
+        InlineNarrowText in =
+            make_text("/graphics/characters/driver_long_animation_clip.anim");
+        initialize_worker_resource_paths(obj, in);
+        assert(read_text(obj.text_a0) == "characters/driver_long_animation_clip");
+        assert(read_text(obj.text_88) == "characters/driver_long_animation_clip");
+        free_text(in);
+        free_text(obj.text_88);
+        free_text(obj.text_a0);
+    }
+
+    // 3. Separate model + anim paths stay distinct.
+    {
+        ApplicationWorkerObject obj{};
+        (void)construct_worker_empty_string(&obj.text_88);
+        (void)construct_worker_empty_string(&obj.text_a0);
+        InlineNarrowText in =
+            make_text("/graphics/cars/body.bdae /graphics/cars/spin.anim");
+        initialize_worker_resource_paths(obj, in);
+        assert(read_text(obj.text_88) == "cars/body");
+        assert(read_text(obj.text_a0) == "cars/spin");
+        free_text(in);
+        free_text(obj.text_88);
+        free_text(obj.text_a0);
+    }
+}
+
+void test_initialize_worker_resources() {
+    ApplicationWorkerObject obj{};
+    WorkerQuadVectors quads[kWorkerInitializeManagerCount]{};
+    WorkerRecord12Vector* rec12_vec = nullptr;
+    WorkerState state{};
+    (void)construct_worker_state(state);
+
+    WorkerViewResource old_res{};
+    old_res.virtual_base_refcount_1d0 = 1u;
+    WorkerViewResource* res_slot = &old_res;
+
+    struct InitResEnv {
+        WorkerQuadVectors* quads = nullptr;
+        std::vector<std::uint32_t> reserved_caps;
+        float clear_color[4]{};
+        std::uint32_t clear_arg = 99u;
+        int released_old_res = 0;
+        int init_core_calls = 0;
+    } env{quads, {}, {}, 99u, 0, 0};
+
+    WorkerInitializeResourcesHooks hooks{};
+    hooks.get_manager_quad = [](std::size_t idx, void* ud) -> WorkerQuadVectors* {
+        return &static_cast<InitResEnv*>(ud)->quads[idx];
+    };
+    hooks.reserve_quad_override = [](WorkerQuadVectors*, std::uint32_t cap, void* ud) -> bool {
+        static_cast<InitResEnv*>(ud)->reserved_caps.push_back(cap);
+        return true;
+    };
+    hooks.record12_vector_slot = &rec12_vec;
+    hooks.set_clear_color = [](const float c[4], std::uint32_t arg, void* ud) {
+        auto* e = static_cast<InitResEnv*>(ud);
+        for (int i = 0; i < 4; ++i) {
+            e->clear_color[i] = c[i];
+        }
+        e->clear_arg = arg;
+    };
+    hooks.worker_state = &state;
+    hooks.view_resource_slot = &res_slot;
+    hooks.release_view_resource = [](WorkerViewResource*, void* ud) {
+        ++static_cast<InitResEnv*>(ud)->released_old_res;
+    };
+    hooks.initialize_core = [](ApplicationWorkerObject*, void* ud) {
+        ++static_cast<InitResEnv*>(ud)->init_core_calls;
+    };
+    hooks.user_data = &env;
+
+    initialize_worker_resources(obj, hooks);
+
+    const std::uint32_t expected_caps[kWorkerInitializeManagerCount] = {
+        0x400u, 0x200u, 0x200u, 0x20u, 0x20u, 0x20u, 0x140u, 0x400u, 0x28u, 0x200u};
+    assert(env.reserved_caps.size() == kWorkerInitializeManagerCount);
+    for (std::size_t i = 0u; i < kWorkerInitializeManagerCount; ++i) {
+        assert(env.reserved_caps[i] == expected_caps[i]);
+    }
+    assert(rec12_vec != nullptr);
+    assert(rec12_vec->capacity_end - rec12_vec->begin == 0x20);
+    assert(std::fabs(env.clear_color[0] - 0.1f) < 1e-6f);
+    assert(std::fabs(env.clear_color[1] - 0.2f) < 1e-6f);
+    assert(std::fabs(env.clear_color[2] - 0.3f) < 1e-6f);
+    assert(env.clear_color[3] == 1.0f && env.clear_arg == 0u);
+    assert(state.state_words[0] == 1u && state.state_words[1] == 1u);
+    assert(env.released_old_res == 1);
+    assert(res_slot != nullptr && res_slot != &old_res);
+    assert(res_slot->virtual_base_refcount_1d0 == 1u);
+    assert(res_slot->view_1ac != nullptr);
+    assert(res_slot->view_1ac->virtual_count == 1u);
+    assert(res_slot->view_1ac->parameter_d4 == 60.0f);
+    assert(res_slot->view_1ac->far_value == 3000.0f);
+    assert(std::fabs(res_slot->lights[0].color0[0] - 0.3f) < 1e-6f);
+    assert(std::fabs(res_slot->lights[0].color1[2] - 0.7f) < 1e-6f);
+    assert(res_slot->lights[0].color2[0] == 1.0f);
+    const float dir_len = std::sqrt(
+        res_slot->lights[0].direction[0] * res_slot->lights[0].direction[0] +
+        res_slot->lights[0].direction[1] * res_slot->lights[0].direction[1] +
+        res_slot->lights[0].direction[2] * res_slot->lights[0].direction[2]);
+    assert(std::fabs(dir_len - 1.0f) < 1e-5f);
+    assert(env.init_core_calls == 1);
+    assert(obj.embedded.transform.values[0] == 1.0f && obj.embedded.transform.values[4] == 1.0f &&
+           obj.embedded.transform.values[8] == 1.0f);
+
+    ::operator delete(res_slot->children_1b0.begin);
+    delete res_slot->view_1ac;
+    delete res_slot;
+    ::operator delete(rec12_vec->begin);
+    delete rec12_vec;
+}
+
+void test_worker_frame_update_and_reset_buffers() {
+    // 1. Frame update: view filtering, mode 0 vs 1, capture match/scaling, and reset.
+    {
+        WorkerViewResource v_primary{};
+        v_primary.flag_1c4 = 1u;
+        v_primary.flags_180 = 0x00ffu;
+        WorkerViewResource v_secondary{};
+        v_secondary.flag_1c4 = 1u;
+        v_secondary.flags_180 = 0x1000u;
+        WorkerViewResource v_disabled{};
+        v_disabled.flag_1c4 = 0u;
+        v_disabled.flags_180 = 0x00ffu;
+        WorkerViewResource v_masked{};
+        v_masked.flag_1c4 = 1u;
+        v_masked.flags_180 = 0x20000000u;
+        WorkerViewResource v_blocked{};
+        v_blocked.flag_1c4 = 1u;
+        v_blocked.flags_180 = 0x00ffu;
+        v_blocked.field_1c0 = 1u;
+
+        void* view_ptrs[5] = {&v_primary, &v_secondary, &v_disabled, &v_masked, &v_blocked};
+        WorkerPointerVectorPair view_list{};
+        view_list.first.begin = view_ptrs;
+        view_list.first.end = view_ptrs + 5;
+        view_list.first.capacity_end = view_ptrs + 5;
+        WorkerPointerVectorPair* view_list_slot = &view_list;
+
+        WorkerFrameRecord rec_skip{};
+        rec_skip.flag_5dc = 1u;
+        rec_skip.id_5d4 = 77u;
+        WorkerFrameRecord rec_match{};
+        rec_match.flag_5dc = 0u;
+        rec_match.id_5d4 = 77u;
+        WorkerFrameRecord* rec_ptrs[2] = {&rec_skip, &rec_match};
+
+        WorkerFrameSlot slot{};
+        slot.records_begin = rec_ptrs;
+        slot.records_end = rec_ptrs + 2;
+
+        WorkerFrameUpdateContext ctx{};
+        ctx.active_slot_2ccc = &slot;
+        ctx.active_text_index_2cd8 = 1u;
+        ctx.field_0c = 1u;
+        ctx.field_10 = 2u;
+        ctx.field_1c = 3u;
+        ctx.field_20 = 4u;
+        ctx.field_24 = 5u;
+        ctx.field_28 = 6u;
+        ctx.field_9c = 7u;
+        ctx.field_2cd4 = 8u;
+        ctx.quad_2928[0] = 10u;
+        ctx.quad_2928[3] = 40u;
+        ctx.byte_2d13 = 0xaau;
+        ctx.byte_2d14 = 0xbbu;
+        ctx.byte_2d15 = 0xccu;
+        std::memcpy(ctx.capture_name_2d16, "shot01", 7u);
+        ctx.capture_flags_2e1c = 0xffffffffu;
+        ctx.capture_pending_2e20 = 1u;
+        ctx.capture_size_2e54 = 4096u;
+        ctx.capture_target_id_2e58 = 77u;
+        ctx.capture_matrix_2e24.values[0] = 2.0f;
+        ctx.capture_matrix_2e24.values[11] = 9.0f;
+
+        struct FrameEnv {
+            std::vector<WorkerViewResource*> rendered;
+            int finalized = 0;
+        } env{};
+
+        WorkerFrameUpdateHooks hooks{};
+        hooks.view_list_slot = &view_list_slot;
+        hooks.render_view = [](WorkerFrameUpdateContext*, WorkerViewResource* v, void* ud) {
+            static_cast<FrameEnv*>(ud)->rendered.push_back(v);
+        };
+        hooks.finalize_primary_pass = [](WorkerFrameUpdateContext*, void* ud) {
+            ++static_cast<FrameEnv*>(ud)->finalized;
+        };
+        hooks.graphics_width_1b8 = 1920u;
+        hooks.graphics_height_1bc = 1080u;
+        hooks.user_data = &env;
+
+        worker_frame_update(ctx, 0u, hooks);
+        assert(env.rendered.size() == 1u && env.rendered[0] == &v_primary);
+        assert(env.finalized == 1);
+        assert(slot.field_70 == 7u && slot.field_74 == 3u && slot.field_78 == 4u);
+        assert(slot.field_7c == 8u && slot.field_80 == 5u && slot.field_84 == 1u);
+        assert(slot.field_88 == 2u && slot.field_8c == 6u && slot.mode_flag_90 == 0u);
+        assert(slot.text_buffer_94 == &ctx.text_buffers[1]);
+        assert(slot.quad_60[0] == 10u && slot.quad_60[3] == 40u);
+        assert(slot.byte_98 == 0xaau && slot.byte_99 == 0xbbu && slot.byte_9a == 0xccu);
+        assert(std::strcmp(slot.capture_name_9b, "shot01") == 0);
+        // 4096 > min(1920,1080)=1080 -> 2048 -> 1024, scale = 4
+        assert(slot.tail_19c == 4u);
+        assert(slot.tail_1a0 == 0xffffffb3u);
+        assert(slot.flag_1a4 == 1u);
+        assert(slot.tail_1a8 == 77u);
+        assert(rec_match.field_80 == 1023.0f && rec_match.field_88 == 1024.0f);
+        assert(rec_match.matrix_a0.values[0] == 2.0f && rec_match.matrix_d0.values[11] == 9.0f);
+        assert(rec_match.field_100 == 90.0f && rec_match.field_104 == 90.0f &&
+               rec_match.field_108 == 1.0f);
+        // Context capture fields reset including identity matrix.
+        assert(ctx.capture_pending_2e20 == 0u && ctx.capture_size_2e54 == 0u);
+        assert(ctx.capture_matrix_2e24.values[0] == 1.0f &&
+               ctx.capture_matrix_2e24.values[4] == 1.0f &&
+               ctx.capture_matrix_2e24.values[8] == 1.0f &&
+               ctx.capture_matrix_2e24.values[11] == 0.0f);
+
+        // Mode 1 dispatches only 0x1000 view, skips finalize, and unmatched capture clears flag_1a4.
+        env.rendered.clear();
+        ctx.capture_pending_2e20 = 1u;
+        ctx.capture_flags_2e1c = 0xffffffffu;
+        ctx.capture_target_id_2e58 = 999u; // no match
+        worker_frame_update(ctx, 1u, hooks);
+        assert(env.rendered.size() == 1u && env.rendered[0] == &v_secondary);
+        assert(env.finalized == 1);
+        assert(slot.flag_1a4 == 0u);
+        assert(slot.tail_1a0 == 0xffffffb3u);
+    }
+
+    // 2. worker_frame_reset_buffers: bank 0 (main thread) vs bank 1 (worker thread).
+    {
+        WorkerFrameUpdateContext ctx{};
+        ctx.vectors_a[0] = {0x100u, 0x140u, 0x180u};
+        ctx.vectors_a[1] = {0x200u, 0x240u, 0x280u};
+        ctx.vectors_b[0] = {0x300u, 0x340u, 0x380u};
+        ctx.vectors_b[1] = {0x400u, 0x440u, 0x480u};
+        ctx.active_text_index_2cd8 = 1u;
+        ctx.text_buffers[1].used = 55u;
+        ctx.field_2cc4 = 99u;
+
+        std::uint32_t current_tid = 100u;
+        int clear_c_calls = 0;
+        WorkerFrameResetBuffersHooks hooks{};
+        hooks.worker_thread_id = 200u;
+        hooks.get_current_thread_id = [](void* ud) -> std::uint32_t {
+            return *static_cast<std::uint32_t*>(ud);
+        };
+        hooks.clear_vector_c_override = [](WorkerRecordRange*, void*) {};
+        hooks.user_data = &current_tid;
+
+        worker_frame_reset_buffers(ctx, hooks);
+        assert(ctx.vectors_a[0].end == 0x100u && ctx.vectors_b[0].end == 0x300u);
+        assert(ctx.vectors_a[1].end == 0x240u && ctx.vectors_b[1].end == 0x440u);
+        assert(ctx.counter_90[0] == 4u && ctx.counter_90[1] == 0u);
+        assert(ctx.text_buffers[1].used == 0u);
+        assert(ctx.field_2cc4 == 99u);
+
+        current_tid = 200u;
+        ctx.text_buffers[1].used = 44u;
+        worker_frame_reset_buffers(ctx, hooks);
+        assert(ctx.vectors_a[1].end == 0x200u && ctx.vectors_b[1].end == 0x400u);
+        assert(ctx.counter_90[1] == 4u);
+        assert(ctx.field_2cc4 == 0u);
+        assert(ctx.text_buffers[1].used == 44u);
+        (void)clear_c_calls;
+    }
+}
+
+void test_run_application_worker() {
+    // 1. VFS init failure triggers stop + wide error and returns -1.
+    {
+        ApplicationWorkerRuntime runtime{};
+        runtime.command_line = "";
+        WorkerQueueContext qctx{};
+        WorkerQueueContext* qctx_slot = &qctx;
+        struct FailEnv {
+            int stop_calls = 0;
+            int err_calls = 0;
+        } env{};
+
+        ApplicationWorkerRunHooks hooks{};
+        hooks.queue_context_slot = &qctx_slot;
+        hooks.init_vfs_55e740 = [](void*, void*) -> std::uint8_t { return 0u; };
+        hooks.stop_app_worker_override = [](WorkerQueueContext*, void* ud) {
+            ++static_cast<FailEnv*>(ud)->stop_calls;
+        };
+        hooks.show_vfs_error_override = [](void*, void* ud) {
+            ++static_cast<FailEnv*>(ud)->err_calls;
+        };
+        hooks.user_data = &env;
+
+        assert(run_application_worker(runtime, hooks) == -1);
+        assert(env.stop_calls == 1);
+        assert(env.err_calls == 1);
+    }
+
+    // 2. Full lifecycle: switches, lazy singletons, 2 frame iterations, graceful shutdown.
+    {
+        ApplicationWorkerRuntime runtime{};
+        runtime.command_line = "Game.exe -steamreset -scenelink -nosound";
+
+        std::uint32_t main_tid = 0u;
+        WorkerQueueContext* qctx_slot = nullptr;
+        void* sound_slot = nullptr;
+        ApplicationWorkerSecondaryService* sec_slot = nullptr;
+        std::uint32_t* obj4a = nullptr;
+        std::uint32_t* obj4a_mirror = nullptr;
+        void* global_rec = nullptr;
+        WorkerState* wstate_slot = nullptr;
+        void* obj74 = nullptr;
+        WorkerQueueBucket* buckets_slot = nullptr;
+        std::uint8_t steam_reset = 0u;
+        std::uint8_t scenelink = 0u;
+        std::uint8_t sound_muted = 0u;
+        std::uint8_t bfb610_flag = 1u;
+        void* bc9158_slot = nullptr;
+        std::uint32_t* obj4b = nullptr;
+        ApplicationWorkerObject* mv_slot = nullptr;
+        ApplicationWorker* app_worker_slot = nullptr;
+        WorkerReleaseOwner ref_owner{};
+        ref_owner.references = 1u;
+        WorkerReleaseOwner* ref_slot = &ref_owner;
+
+        ApplicationWorkerAppState app_state{};
+        ApplicationWorkerWindowState win_state{};
+        win_state.hwnd_primary_04 = 0x1111u;
+        win_state.hwnd_secondary_08 = 0x2222u;
+        win_state.flag_29 = 1u;
+
+        struct FullEnv {
+            ApplicationWorkerAppState* app = nullptr;
+            int co_init_calls = 0;
+            int steam_reset_calls = 0;
+            int game_init_calls = 0;
+            int flag29_calls = 0;
+            int game_updates = 0;
+            int mv_updates = 0;
+            int parse_ticks = 0;
+            int queue_calls = 0;
+            int app_worker_stops = 0;
+            int set_events = 0;
+            int ref_released = 0;
+            int stop_calls = 0;
+            int vfs_shutdowns = 0;
+        } env{&app_state, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+        ApplicationWorkerRunHooks hooks{};
+        hooks.main_thread_id_slot = &main_tid;
+        hooks.get_current_thread_id = [](void*) -> std::uint32_t { return 777u; };
+        hooks.co_initialize_ex = [](void*, std::uint32_t, void* ud) {
+            ++static_cast<FullEnv*>(ud)->co_init_calls;
+        };
+        hooks.queue_context_slot = &qctx_slot;
+        hooks.sound_manager_slot = &sound_slot;
+        hooks.secondary_service_slot = &sec_slot;
+        hooks.obj_bfcd34_slot = &obj4a;
+        hooks.obj_c0d578_slot = &obj4a_mirror;
+        hooks.worker_global_record_slot = &global_rec;
+        hooks.worker_state_slot = &wstate_slot;
+        hooks.obj_bfbaa4_slot = &obj74;
+        hooks.queue_buckets_slot = &buckets_slot;
+        hooks.init_vfs_55e740 = [](void*, void*) -> std::uint8_t { return 1u; };
+        hooks.steam_reset_flag_bfcbba = &steam_reset;
+        hooks.init_4150f0 = [](void*, void*) -> std::uint8_t { return 1u; };
+        hooks.obj_bfcd30_field10_slot = &bc9158_slot;
+        hooks.acquire_bc9158 = [](void*) -> void* { return reinterpret_cast<void*>(0x1234u); };
+        hooks.reset_steam_54 = [](void*, std::uint32_t flag, void* ud) {
+            assert(flag == 1u);
+            ++static_cast<FullEnv*>(ud)->steam_reset_calls;
+        };
+        hooks.obj_bfcd44_slot = &obj4b;
+        hooks.app_worker_singleton_slot = &mv_slot;
+        hooks.scenelink_flag_bfcbb8 = &scenelink;
+        hooks.game_init_04 = [](void*, void* ud) { ++static_cast<FullEnv*>(ud)->game_init_calls; };
+        hooks.sound_muted_3b0 = &sound_muted;
+        hooks.game_service_worker_04_slot = &app_worker_slot;
+        hooks.tick_timer_14 = [](WorkerQueueContext*, void*) -> float { return 0.016f; };
+        hooks.app_state_bfcbbc = &app_state;
+        hooks.window_state_bfcc28 = &win_state;
+        hooks.is_iconic = [](std::uint32_t, void*) -> std::int32_t { return 0; };
+        hooks.get_foreground_window = [](void*) -> std::uint32_t { return 0x1111u; };
+        hooks.on_window_flag_29 = [](ApplicationWorkerAppState*, void* ud) {
+            ++static_cast<FullEnv*>(ud)->flag29_calls;
+        };
+        hooks.game_update_08 = [](void*, std::uint32_t, float, void* ud) {
+            auto* e = static_cast<FullEnv*>(ud);
+            ++e->game_updates;
+            if (e->game_updates >= 2) {
+                e->app->quit_flag_2d = 1u;
+            }
+        };
+        hooks.update_model_viewer_43f800 = [](ApplicationWorkerObject*, std::uint32_t, float,
+                                              void* ud) {
+            ++static_cast<FullEnv*>(ud)->mv_updates;
+        };
+        hooks.frame_step_override = [](WorkerQueueContext*, void*) -> std::uint32_t { return 1u; };
+        hooks.network_parse_tick = [](void* ud) { ++static_cast<FullEnv*>(ud)->parse_ticks; };
+        hooks.bfb610_flag_1e2 = &bfb610_flag;
+        hooks.poll_bfb610_d4_28 = [](void*, void*) -> std::uint8_t { return 1u; };
+        hooks.process_queue_override = [](std::uint32_t idx, void* ud) {
+            assert(idx == 0u);
+            ++static_cast<FullEnv*>(ud)->queue_calls;
+        };
+        hooks.app_worker_stop_08 = [](ApplicationWorker* w, void* ud) {
+            assert(w->stop == 1u);
+            ++static_cast<FullEnv*>(ud)->app_worker_stops;
+        };
+        hooks.set_event = [](std::uint32_t, void* ud) -> std::int32_t {
+            ++static_cast<FullEnv*>(ud)->set_events;
+            return 1;
+        };
+        hooks.ref_c00ab0_slot = &ref_slot;
+        hooks.ref_c00ab0_release_hooks.release_owner = [](WorkerReleaseOwner*, int, void* ud) {
+            ++static_cast<FullEnv*>(ud)->ref_released;
+        };
+        hooks.ref_c00ab0_release_hooks.user_data = &env;
+        hooks.stop_app_worker_override = [](WorkerQueueContext*, void* ud) {
+            ++static_cast<FullEnv*>(ud)->stop_calls;
+        };
+        hooks.shutdown_vfs_55f3b0 = [](void*, void* ud) {
+            ++static_cast<FullEnv*>(ud)->vfs_shutdowns;
+        };
+        hooks.user_data = &env;
+
+        assert(run_application_worker(runtime, hooks) == 0);
+        assert(main_tid == 777u);
+        assert(env.co_init_calls == 1);
+        assert(qctx_slot != nullptr && sound_slot != nullptr && sec_slot != nullptr);
+        assert(sec_slot->vtable_00 == kAppWorkerSecondaryServiceVtable);
+        assert(obj4a != nullptr && obj4a == obj4a_mirror && *obj4a == kAppWorkerObject4AVtable);
+        assert(obj4b != nullptr && *obj4b == kAppWorkerObject4BVtable);
+        assert(wstate_slot != nullptr && wstate_slot->state_words[0] == 2u);
+        assert(steam_reset == 1u && env.steam_reset_calls == 1);
+        assert(scenelink == 1u && sound_muted == 1u);
+        assert(env.game_init_calls == 1);
+        assert(env.flag29_calls == 1 && win_state.flag_29 == 0u);
+        assert(app_state.is_focused_2e == 1u && app_state.is_iconic_2f == 0u);
+        assert(env.game_updates == 2 && env.mv_updates == 0);
+        assert(env.parse_ticks == 2 && env.queue_calls == 2);
+        assert(bfb610_flag == 0u);
+        assert(env.app_worker_stops == 1 && env.set_events == 1);
+        assert(env.ref_released == 1 && ref_slot == nullptr);
+        assert(env.stop_calls == 1 && env.vfs_shutdowns == 1);
+
+        ::operator delete(qctx_slot);
+        ::operator delete(sound_slot);
+        ::operator delete(sec_slot);
+        ::operator delete(obj4a);
+        ::operator delete(global_rec);
+        ::operator delete(wstate_slot);
+        ::operator delete(obj74);
+        delete[] buckets_slot;
+        ::operator delete(obj4b);
+        ::operator delete(app_worker_slot);
+    }
+
+    // 3. Model-viewer mode (-modelviewer) skips game_init_04 and dispatches update_model_viewer.
+    {
+        ApplicationWorkerRuntime runtime{};
+        runtime.command_line = "Game.exe -modelviewer /graphics/car.bdae";
+        ApplicationWorkerObject mv_obj{};
+        ApplicationWorkerObject* mv_slot = nullptr;
+        ApplicationWorkerAppState app_state{};
+
+        struct MvEnv {
+            ApplicationWorkerObject* obj = nullptr;
+            ApplicationWorkerObject** slot = nullptr;
+            ApplicationWorkerAppState* app = nullptr;
+            int game_init = 0;
+            int mv_init = 0;
+            int mv_update = 0;
+        } env{&mv_obj, &mv_slot, &app_state, 0, 0, 0};
+
+        ApplicationWorkerRunHooks hooks{};
+        hooks.app_worker_singleton_slot = &mv_slot;
+        hooks.init_app_worker_singleton_override = [](const char*,
+                                                      void* ud) -> ApplicationWorkerObject* {
+            auto* e = static_cast<MvEnv*>(ud);
+            ++e->mv_init;
+            *e->slot = e->obj;
+            return e->obj;
+        };
+        hooks.game_init_04 = [](void*, void* ud) { ++static_cast<MvEnv*>(ud)->game_init; };
+        hooks.app_state_bfcbbc = &app_state;
+        hooks.update_model_viewer_43f800 = [](ApplicationWorkerObject*, std::uint32_t, float,
+                                              void* ud) {
+            auto* e = static_cast<MvEnv*>(ud);
+            ++e->mv_update;
+            e->app->quit_flag_2d = 1u;
+        };
+        hooks.user_data = &env;
+
+        assert(run_application_worker(runtime, hooks) == 0);
+        assert(env.mv_init == 1);
+        assert(env.game_init == 0);
+        assert(env.mv_update == 1);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -5343,6 +6215,13 @@ int main() {
     test_record68_reallocate_and_request_buffers_ensure();
     test_prepare_and_resize_request_resources();
     test_cleanup_and_dispatch_worker_request();
-    std::printf("test-worker: all 84 consolidated worker routines passed\n");
+    test_copy_construct_worker_record12_range();
+    test_worker_view_pointer_sort();
+    test_construct_worker_view_resource();
+    test_initialize_worker_resource_paths();
+    test_initialize_worker_resources();
+    test_worker_frame_update_and_reset_buffers();
+    test_run_application_worker();
+    std::printf("test-worker: all 92 consolidated worker routines passed\n");
     return 0;
 }
