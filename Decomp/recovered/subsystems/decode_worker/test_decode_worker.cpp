@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -4440,6 +4441,525 @@ void test_decode_ogg_vorbis_buffer() {
     }
 }
 
+struct DispatchTestEnv {
+    DecodeWorkerThread* worker = nullptr;
+    void** buffer_3c = nullptr;
+    void** buffer_44 = nullptr;
+    std::string heap_path;
+
+    struct Step {
+        std::string path;
+        bool use_heap = false;
+        void* input_buf = nullptr;
+        std::uint32_t input_size = 0u;
+        void* initial_out_buf = nullptr;
+        std::uint32_t initial_out_count = 0u;
+        std::uint32_t target_rate = 44100u;
+        bool stop = false;
+    };
+    std::vector<Step> steps;
+    std::size_t step_index = 0u;
+
+    std::vector<std::string> events;
+    std::vector<std::pair<std::string, std::string>> stricmp_calls;
+    std::vector<void*> deleted_blocks;
+
+    bool flac_return = true;
+    bool mp3_return = true;
+    bool ogg_return = true;
+    float* produced_samples = nullptr;
+    std::uint32_t produced_count = 0u;
+    std::string produced_title;
+    std::string produced_artist;
+
+    bool saw_flac_repeated_slots = false;
+    bool saw_mp3_repeated_slots = false;
+    std::uint32_t last_mp3_rate = 0u;
+    std::uint32_t last_ogg_rate = 0u;
+    const std::uint8_t* last_input_ptr = nullptr;
+    std::uint32_t last_input_size = 0u;
+};
+
+void assign_dispatch_path(DecodeWorkerThread& worker,
+                          const std::string& path,
+                          bool use_heap,
+                          std::string& heap_storage) {
+    std::memset(worker.text.buffer, 0, sizeof(worker.text.buffer));
+    worker.text.length = static_cast<std::uint32_t>(path.size());
+    if (!use_heap && path.size() < sizeof(worker.text.buffer)) {
+        if (!path.empty()) {
+            std::memcpy(worker.text.buffer, path.data(), path.size());
+        }
+        worker.text.capacity = 15u;
+    } else {
+        heap_storage = path;
+        worker.text.capacity = static_cast<std::uint32_t>(path.size() < 16u ? 31u : path.size());
+    }
+}
+
+std::uint32_t spy_dispatch_wait(std::uint32_t handle,
+                                std::uint32_t timeout_ms,
+                                void* user_data) {
+    auto* env = static_cast<DispatchTestEnv*>(user_data);
+    assert(timeout_ms == kWaitInfiniteTimeout);
+    env->events.push_back("wait:" + std::to_string(handle));
+    if (env->step_index < env->steps.size()) {
+        const auto& s = env->steps[env->step_index++];
+        env->worker->stop = s.stop ? 1u : 0u;
+        if (!s.stop) {
+            assign_dispatch_path(*env->worker, s.path, s.use_heap, env->heap_path);
+            env->worker->unknown_38 = s.target_rate;
+            if (env->buffer_3c != nullptr) {
+                *env->buffer_3c = s.initial_out_buf;
+            }
+            env->worker->unknown_3c = static_cast<std::uint32_t>(
+                reinterpret_cast<std::uintptr_t>(s.initial_out_buf) & 0xffffffffu);
+            env->worker->unknown_40 = s.initial_out_count;
+            if (env->buffer_44 != nullptr) {
+                *env->buffer_44 = s.input_buf;
+            }
+            env->worker->unknown_44 = static_cast<std::uint32_t>(
+                reinterpret_cast<std::uintptr_t>(s.input_buf) & 0xffffffffu);
+            env->worker->unknown_48 = s.input_size;
+        }
+    } else {
+        env->worker->stop = 1u;
+    }
+    return 0u;
+}
+
+std::int32_t spy_dispatch_set_event(std::uint32_t handle, void* user_data) {
+    auto* env = static_cast<DispatchTestEnv*>(user_data);
+    env->events.push_back("set:" + std::to_string(handle));
+    return 1;
+}
+
+const char* spy_dispatch_resolve_text(const rr::recovered::InlineNarrowText* /*text*/,
+                                      void* user_data) {
+    auto* env = static_cast<DispatchTestEnv*>(user_data);
+    return env->heap_path.c_str();
+}
+
+int spy_dispatch_stricmp(const char* lhs, const char* rhs, void* user_data) {
+    auto* env = static_cast<DispatchTestEnv*>(user_data);
+    env->stricmp_calls.emplace_back(lhs != nullptr ? lhs : "", rhs != nullptr ? rhs : "");
+    for (;;) {
+        unsigned char ca = static_cast<unsigned char>(*lhs);
+        unsigned char cb = static_cast<unsigned char>(*rhs);
+        if (ca >= 'A' && ca <= 'Z') {
+            ca = static_cast<unsigned char>(ca + ('a' - 'A'));
+        }
+        if (cb >= 'A' && cb <= 'Z') {
+            cb = static_cast<unsigned char>(cb + ('a' - 'A'));
+        }
+        if (ca != cb) {
+            return static_cast<int>(ca) - static_cast<int>(cb);
+        }
+        if (ca == 0u) {
+            return 0;
+        }
+        ++lhs;
+        ++rhs;
+    }
+}
+
+bool spy_dispatch_flac(const std::uint8_t* input_data,
+                       std::uint32_t input_size,
+                       std::uint32_t* slot1_40,
+                       float** out_samples,
+                       std::uint32_t* out_sample_count,
+                       char* out_title,
+                       std::uint32_t* slot5_40,
+                       char* out_artist,
+                       std::uint32_t* slot7_40,
+                       void* user_data) {
+    auto* env = static_cast<DispatchTestEnv*>(user_data);
+    env->events.push_back("decode_flac");
+    env->last_input_ptr = input_data;
+    env->last_input_size = input_size;
+    env->saw_flac_repeated_slots =
+        (slot1_40 == &env->worker->unknown_40) &&
+        (out_sample_count == &env->worker->unknown_40) &&
+        (slot5_40 == &env->worker->unknown_40) &&
+        (slot7_40 == &env->worker->unknown_40) &&
+        (out_title == reinterpret_cast<char*>(&env->worker->unknown_4c[0])) &&
+        (out_artist == reinterpret_cast<char*>(&env->worker->unknown_4c[0x100u]));
+    *out_samples = env->produced_samples;
+    *out_sample_count = env->produced_count;
+    if (!env->produced_title.empty()) {
+        std::memcpy(out_title, env->produced_title.c_str(), env->produced_title.size() + 1u);
+    }
+    if (!env->produced_artist.empty()) {
+        std::memcpy(out_artist, env->produced_artist.c_str(), env->produced_artist.size() + 1u);
+    }
+    return env->flac_return;
+}
+
+bool spy_dispatch_mp3(const std::uint8_t* input_data,
+                      std::uint32_t input_size,
+                      std::uint32_t target_sample_rate,
+                      float** out_samples,
+                      std::uint32_t* out_sample_count,
+                      char* out_title,
+                      std::uint32_t* slot5_40,
+                      char* out_artist,
+                      std::uint32_t* slot7_40,
+                      void* user_data) {
+    auto* env = static_cast<DispatchTestEnv*>(user_data);
+    env->events.push_back("decode_mp3");
+    env->last_input_ptr = input_data;
+    env->last_input_size = input_size;
+    env->last_mp3_rate = target_sample_rate;
+    env->saw_mp3_repeated_slots =
+        (out_sample_count == &env->worker->unknown_40) &&
+        (slot5_40 == &env->worker->unknown_40) &&
+        (slot7_40 == &env->worker->unknown_40) &&
+        (out_title == reinterpret_cast<char*>(&env->worker->unknown_4c[0])) &&
+        (out_artist == reinterpret_cast<char*>(&env->worker->unknown_4c[0x100u]));
+    *out_samples = env->produced_samples;
+    *out_sample_count = env->produced_count;
+    return env->mp3_return;
+}
+
+bool spy_dispatch_ogg(const std::uint8_t* input_data,
+                      std::uint32_t input_size,
+                      std::uint32_t target_sample_rate,
+                      float** out_samples,
+                      std::uint32_t* out_sample_count,
+                      void* user_data) {
+    auto* env = static_cast<DispatchTestEnv*>(user_data);
+    env->events.push_back("decode_ogg");
+    env->last_input_ptr = input_data;
+    env->last_input_size = input_size;
+    env->last_ogg_rate = target_sample_rate;
+    *out_samples = env->produced_samples;
+    *out_sample_count = env->produced_count;
+    return env->ogg_return;
+}
+
+void spy_dispatch_delete_array(void* block, void* user_data) {
+    auto* env = static_cast<DispatchTestEnv*>(user_data);
+    env->events.push_back("delete");
+    env->deleted_blocks.push_back(block);
+}
+
+void test_decode_worker_dispatch() {
+    assert(decode_worker_dispatch(nullptr) == 0u);
+
+    // 1. Immediate stop on initial wait: returns 0 without signaling idle_event or touching buffers.
+    {
+        DecodeWorkerThread worker{};
+        worker.request_event = 0x111u;
+        worker.idle_event = 0x222u;
+        worker.stop = 1u;
+        void* buf3c = reinterpret_cast<void*>(0x1234u);
+        void* buf44 = reinterpret_cast<void*>(0x5678u);
+        DispatchTestEnv env{};
+        env.worker = &worker;
+        env.buffer_3c = &buf3c;
+        env.buffer_44 = &buf44;
+        env.steps.push_back({"", false, nullptr, 0u, nullptr, 0u, 0u, true});
+
+        DecodeWorkerDispatchHooks hooks{};
+        hooks.buffer_3c = &buf3c;
+        hooks.buffer_44 = &buf44;
+        hooks.wait_for_single_object = &spy_dispatch_wait;
+        hooks.set_event = &spy_dispatch_set_event;
+        hooks.delete_array = &spy_dispatch_delete_array;
+        hooks.user_data = &env;
+
+        assert(decode_worker_dispatch(&worker, hooks) == 0u);
+        assert(env.events == std::vector<std::string>({"wait:273"}));
+        assert(env.deleted_blocks.empty());
+        assert(buf3c == reinterpret_cast<void*>(0x1234u));
+        assert(buf44 == reinterpret_cast<void*>(0x5678u));
+    }
+
+    // 2. .flac (heap path with multiple dots), success: deletes input, preserves output & tags.
+    {
+        DecodeWorkerThread worker{};
+        worker.request_event = 10u;
+        worker.idle_event = 20u;
+        std::uint8_t in_bytes[16]{};
+        float out_pcm[4]{1.0f, 2.0f, 3.0f, 4.0f};
+        void* buf3c = nullptr;
+        void* buf44 = nullptr;
+
+        DispatchTestEnv env{};
+        env.worker = &worker;
+        env.buffer_3c = &buf3c;
+        env.buffer_44 = &buf44;
+        env.flac_return = true;
+        env.produced_samples = out_pcm;
+        env.produced_count = 4u;
+        env.produced_title = "RiffTitle";
+        env.produced_artist = "RiffArtist";
+        env.steps.push_back({"music.v1/track.backup.FLAC", true, in_bytes, 16u, nullptr, 0u, 48000u, false});
+        env.steps.push_back({"", false, nullptr, 0u, nullptr, 0u, 0u, true});
+
+        DecodeWorkerDispatchHooks hooks{};
+        hooks.buffer_3c = &buf3c;
+        hooks.buffer_44 = &buf44;
+        hooks.wait_for_single_object = &spy_dispatch_wait;
+        hooks.set_event = &spy_dispatch_set_event;
+        hooks.resolve_text_cstr = &spy_dispatch_resolve_text;
+        hooks.stricmp_fn = &spy_dispatch_stricmp;
+        hooks.decode_flac = &spy_dispatch_flac;
+        hooks.delete_array = &spy_dispatch_delete_array;
+        hooks.user_data = &env;
+
+        assert(decode_worker_dispatch(&worker, hooks) == 0u);
+        assert(env.saw_flac_repeated_slots);
+        assert(env.last_input_ptr == in_bytes);
+        assert(env.last_input_size == 16u);
+        // Short-circuited on the very first _stricmp against ".flac".
+        assert(env.stricmp_calls.size() == 1u);
+        assert(env.stricmp_calls[0].first == ".FLAC");
+        assert(env.stricmp_calls[0].second == ".flac");
+        // Deleted input only; preserved output buffer, sample count, and tags.
+        assert(env.deleted_blocks == std::vector<void*>({in_bytes}));
+        assert(buf44 == nullptr && worker.unknown_44 == 0u && worker.unknown_48 == 0u);
+        assert(buf3c == out_pcm && worker.unknown_40 == 4u);
+        assert(std::strcmp(reinterpret_cast<const char*>(&worker.unknown_4c[0]), "RiffTitle") == 0);
+        assert(std::strcmp(reinterpret_cast<const char*>(&worker.unknown_4c[0x100u]), "RiffArtist") == 0);
+        assert(env.events == std::vector<std::string>(
+                                 {"wait:10", "decode_flac", "delete", "set:20", "wait:10"}));
+    }
+
+    // 3. .fla (second check) failure: deletes input AND deletes output, clears +0x3c/+0x40.
+    {
+        DecodeWorkerThread worker{};
+        worker.request_event = 11u;
+        worker.idle_event = 21u;
+        std::uint8_t in_bytes[8]{};
+        float partial_pcm[2]{};
+        void* buf3c = nullptr;
+        void* buf44 = nullptr;
+
+        DispatchTestEnv env{};
+        env.worker = &worker;
+        env.buffer_3c = &buf3c;
+        env.buffer_44 = &buf44;
+        env.flac_return = false;
+        env.produced_samples = partial_pcm;
+        env.produced_count = 99u;
+        env.steps.push_back({"song.Fla", false, in_bytes, 8u, nullptr, 0u, 44100u, false});
+        env.steps.push_back({"", false, nullptr, 0u, nullptr, 0u, 0u, true});
+
+        DecodeWorkerDispatchHooks hooks{};
+        hooks.buffer_3c = &buf3c;
+        hooks.buffer_44 = &buf44;
+        hooks.wait_for_single_object = &spy_dispatch_wait;
+        hooks.set_event = &spy_dispatch_set_event;
+        hooks.stricmp_fn = &spy_dispatch_stricmp;
+        hooks.decode_flac = &spy_dispatch_flac;
+        hooks.delete_array = &spy_dispatch_delete_array;
+        hooks.user_data = &env;
+
+        assert(decode_worker_dispatch(&worker, hooks) == 0u);
+        assert(env.stricmp_calls.size() == 2u);
+        assert(env.stricmp_calls[0].second == ".flac");
+        assert(env.stricmp_calls[1].second == ".fla");
+        assert(env.deleted_blocks == std::vector<void*>({in_bytes, partial_pcm}));
+        assert(buf44 == nullptr && worker.unknown_44 == 0u && worker.unknown_48 == 0u);
+        assert(buf3c == nullptr && worker.unknown_3c == 0u && worker.unknown_40 == 0u);
+    }
+
+    // 4. .mp3 (dot at index 0: ".MP3") and .ogg (exact check order + multi-iteration loop).
+    {
+        DecodeWorkerThread worker{};
+        worker.request_event = 12u;
+        worker.idle_event = 22u;
+        std::uint8_t in_mp3[12]{};
+        std::uint8_t in_ogg[20]{};
+        float out_ogg[3]{};
+        void* buf3c = nullptr;
+        void* buf44 = nullptr;
+
+        DispatchTestEnv env{};
+        env.worker = &worker;
+        env.buffer_3c = &buf3c;
+        env.buffer_44 = &buf44;
+        env.mp3_return = true;
+        env.ogg_return = true;
+        env.produced_samples = out_ogg;
+        env.produced_count = 3u;
+        env.steps.push_back({".MP3", false, in_mp3, 12u, nullptr, 0u, 44100u, false});
+        env.steps.push_back({"track.OgG", false, in_ogg, 20u, nullptr, 0u, 22050u, false});
+        env.steps.push_back({"", false, nullptr, 0u, nullptr, 0u, 0u, true});
+
+        DecodeWorkerDispatchHooks hooks{};
+        hooks.buffer_3c = &buf3c;
+        hooks.buffer_44 = &buf44;
+        hooks.wait_for_single_object = &spy_dispatch_wait;
+        hooks.set_event = &spy_dispatch_set_event;
+        hooks.stricmp_fn = &spy_dispatch_stricmp;
+        hooks.decode_mp3 = &spy_dispatch_mp3;
+        hooks.decode_ogg = &spy_dispatch_ogg;
+        hooks.delete_array = &spy_dispatch_delete_array;
+        hooks.user_data = &env;
+
+        assert(decode_worker_dispatch(&worker, hooks) == 0u);
+        assert(env.saw_mp3_repeated_slots);
+        assert(env.last_mp3_rate == 44100u);
+        assert(env.last_ogg_rate == 22050u);
+        // 3 checks for .MP3 (.flac, .fla, .mp3) + 4 checks for .OgG (.flac, .fla, .mp3, .ogg).
+        assert(env.stricmp_calls.size() == 7u);
+        assert(env.stricmp_calls[2].second == ".mp3");
+        assert(env.stricmp_calls[6].second == ".ogg");
+        assert(env.deleted_blocks == std::vector<void*>({in_mp3, in_ogg}));
+        assert(buf3c == out_ogg && worker.unknown_40 == 3u);
+    }
+
+    // 5. Unrecognized extension (.m4a — no M4A branch), no dot, and empty path bypass cleanup.
+    {
+        DecodeWorkerThread worker{};
+        worker.request_event = 13u;
+        worker.idle_event = 23u;
+        std::uint8_t sentinel_in[4]{};
+        float sentinel_out[2]{};
+        void* buf3c = nullptr;
+        void* buf44 = nullptr;
+
+        DispatchTestEnv env{};
+        env.worker = &worker;
+        env.buffer_3c = &buf3c;
+        env.buffer_44 = &buf44;
+        env.steps.push_back({"song.m4a", false, sentinel_in, 4u, sentinel_out, 77u, 44100u, false});
+        env.steps.push_back({"nodotname", false, sentinel_in, 5u, sentinel_out, 88u, 44100u, false});
+        env.steps.push_back({"", false, sentinel_in, 6u, sentinel_out, 99u, 44100u, false});
+        env.steps.push_back({"", false, nullptr, 0u, nullptr, 0u, 0u, true});
+
+        DecodeWorkerDispatchHooks hooks{};
+        hooks.buffer_3c = &buf3c;
+        hooks.buffer_44 = &buf44;
+        hooks.wait_for_single_object = &spy_dispatch_wait;
+        hooks.set_event = &spy_dispatch_set_event;
+        hooks.stricmp_fn = &spy_dispatch_stricmp;
+        hooks.decode_flac = &spy_dispatch_flac;
+        hooks.decode_mp3 = &spy_dispatch_mp3;
+        hooks.decode_ogg = &spy_dispatch_ogg;
+        hooks.delete_array = &spy_dispatch_delete_array;
+        hooks.user_data = &env;
+
+        assert(decode_worker_dispatch(&worker, hooks) == 0u);
+        assert(env.deleted_blocks.empty());
+        // Only .m4a ran the 4 _stricmp probes; nodotname and empty skipped _stricmp.
+        assert(env.stricmp_calls.size() == 4u);
+        assert(env.stricmp_calls[0].first == ".m4a");
+        assert(buf44 == sentinel_in && worker.unknown_48 == 6u);
+        assert(buf3c == sentinel_out && worker.unknown_40 == 99u);
+    }
+
+    // 6. Default fallback into decode_ogg_vorbis_buffer with null wait_for_single_object (single cycle).
+    {
+        DecodeWorkerThread worker{};
+        worker.request_event = 14u;
+        worker.idle_event = 24u;
+        worker.stop = 0u;
+        std::string unused_heap;
+        assign_dispatch_path(worker, "fail.ogg", false, unused_heap);
+        std::uint8_t in_bytes[4]{};
+        float stale_out[2]{};
+        void* buf3c = stale_out;
+        void* buf44 = in_bytes;
+        worker.unknown_3c = 0xdeadbeefu;
+        worker.unknown_40 = 123u;
+        worker.unknown_44 = 0xcafebabeu;
+        worker.unknown_48 = 4u;
+
+        DispatchTestEnv env{};
+        env.worker = &worker;
+        env.buffer_3c = &buf3c;
+        env.buffer_44 = &buf44;
+
+        DecodeWorkerDispatchHooks hooks{};
+        hooks.buffer_3c = &buf3c;
+        hooks.buffer_44 = &buf44;
+        hooks.set_event = &spy_dispatch_set_event;
+        hooks.delete_array = &spy_dispatch_delete_array;
+        // ogg_hooks.open_callbacks == nullptr -> decode_ogg_vorbis_buffer returns false.
+        hooks.user_data = &env;
+
+        assert(decode_worker_dispatch(&worker, hooks) == 0u);
+        assert(env.deleted_blocks == std::vector<void*>({in_bytes, stale_out}));
+        assert(buf44 == nullptr && worker.unknown_44 == 0u && worker.unknown_48 == 0u);
+        assert(buf3c == nullptr && worker.unknown_3c == 0u && worker.unknown_40 == 0u);
+        assert(env.events == std::vector<std::string>({"delete", "delete", "set:24"}));
+    }
+}
+
+void test_page_header_stream_id_le32() {
+    assert(page_header_stream_id_le32(nullptr) == 0u);
+    {
+        OggPageHeaderView empty{};
+        assert(page_header_stream_id_le32(&empty) == 0u);
+    }
+
+    auto check_case = [](std::uint32_t value, unsigned alignment, unsigned salt) {
+        std::uint8_t data[80]{};
+        std::uint8_t before[80]{};
+        for (unsigned i = 0u; i < 80u; ++i) {
+            data[i] = static_cast<std::uint8_t>(i * 37u + salt);
+        }
+        std::uint8_t* const header = data + alignment;
+        for (unsigned i = 0u; i < 4u; ++i) {
+            header[14u + i] = static_cast<std::uint8_t>(value >> (8u * i));
+        }
+        std::memcpy(before, data, sizeof(data));
+
+        struct Fixture {
+            OggPageHeaderView view{};
+            std::uint32_t untouched[7]{};
+        } fixture{};
+        fixture.view.header = header;
+        for (unsigned i = 0u; i < 7u; ++i) {
+            fixture.untouched[i] = 0x12345678u + i + salt;
+        }
+
+        const std::uint32_t actual = page_header_stream_id_le32(&fixture.view);
+        assert(actual == value);
+        assert(fixture.view.header == header);
+        for (unsigned i = 0u; i < 7u; ++i) {
+            assert(fixture.untouched[i] == 0x12345678u + i + salt);
+        }
+        assert(std::memcmp(data, before, sizeof(data)) == 0);
+    };
+
+    const std::uint32_t edges[] = {
+        0u,
+        1u,
+        0xffffffffu,
+        0x80000000u,
+        0x7fffffffu,
+        0x12345678u,
+        0x80ff01feu,
+        0xff000000u,
+        0x000000ffu,
+    };
+    for (unsigned a = 0u; a < 8u; ++a) {
+        for (unsigned i = 0u; i < sizeof(edges) / sizeof(edges[0]); ++i) {
+            check_case(edges[i], a, i);
+        }
+        for (unsigned pos = 0u; pos < 4u; ++pos) {
+            const std::uint32_t shift = pos * 8u;
+            for (unsigned b = 0u; b < 256u; ++b) {
+                check_case(static_cast<std::uint32_t>(b) << shift, a, b);
+                check_case((0xffffffffu & ~(0xffu << shift)) |
+                               (static_cast<std::uint32_t>(b) << shift),
+                           a,
+                           b);
+            }
+        }
+    }
+
+    std::uint32_t state = 0x87654321u;
+    for (unsigned i = 0u; i < 4096u; ++i) {
+        state = state * 1664525u + 1013904223u;
+        check_case(state, i % 8u, i);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -4484,6 +5004,8 @@ int main() {
     test_decode_request_prepare();
     test_decode_mp3_buffer();
     test_decode_ogg_vorbis_buffer();
+    test_decode_worker_dispatch();
+    test_page_header_stream_id_le32();
     std::printf("PASS: test-decode-worker\n");
     return 0;
 }

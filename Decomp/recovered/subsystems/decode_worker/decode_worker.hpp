@@ -55,6 +55,11 @@ inline constexpr std::uint32_t kOggMemoryCloseCallbackAddress = 0x00000000u;
 inline constexpr std::uint32_t kOggMemoryTellCallbackAddress = 0x004f9070u;
 inline constexpr std::size_t kOggScratchBufferBytes = 0x40000u;
 inline constexpr std::int32_t kOggReadChunkSamples = 0x8000;
+inline constexpr std::uint32_t kWaitInfiniteTimeout = 0xffffffffu;
+inline constexpr const char* kDecodeExtensionFlac = ".flac"; // Game.exe VA 0x9fbe0c
+inline constexpr const char* kDecodeExtensionFla = ".fla";   // Game.exe VA 0x9fbe14
+inline constexpr const char* kDecodeExtensionMp3 = ".mp3";   // Game.exe VA 0x9fbdfc
+inline constexpr const char* kDecodeExtensionOgg = ".ogg";   // Game.exe VA 0x9fbe04
 
 /// Partial layout of the decode worker thread object (VAs 0x48d6e0, 0x48d7d0, 0x48d800).
 /// unknown_4c[0] corresponds to +0x4c (primary text first byte) and
@@ -1301,6 +1306,64 @@ bool decode_mp3_buffer(const std::uint8_t* input_data,
                        char* out_artist,
                        const Mp3DecodeHooks& hooks);
 
+/// Partial view of an Ogg page header descriptor (original VA 0x59b370, source-728).
+/// Offset +0x00 holds a pointer to the page header bytes; offsets [14..17] hold
+/// the unsigned little-endian 32-bit stream ID.
+struct OggPageHeaderView {
+    const std::uint8_t* header = nullptr; // +0x00
+};
+
+/// Hooks for decode_worker_dispatch (original VA 0x48d9c0, decode_worker_dispatch.S).
+struct DecodeWorkerDispatchHooks {
+    void** buffer_3c = nullptr; // portable native pointer paired with worker->unknown_3c
+    void** buffer_44 = nullptr; // portable native pointer paired with worker->unknown_44
+    std::uint32_t (*wait_for_single_object)(std::uint32_t handle,
+                                            std::uint32_t timeout_ms,
+                                            void* user_data) = nullptr; // IAT 0x92d124
+    std::int32_t (*set_event)(std::uint32_t handle, void* user_data) = nullptr; // IAT 0x92d120
+    const char* (*resolve_text_cstr)(const InlineNarrowText* text,
+                                     void* user_data) = nullptr; // VA 0x416160 / SSO >= 16
+    int (*stricmp_fn)(const char* lhs,
+                      const char* rhs,
+                      void* user_data) = nullptr; // IAT 0x92d3d8
+    /// FLAC decode hook (VA 0x4f9080). Preserves all 7 original stack slots,
+    /// including repeated &worker->unknown_40 in slots 1, 3, 5, and 7.
+    bool (*decode_flac)(const std::uint8_t* input_data,
+                        std::uint32_t input_size,
+                        std::uint32_t* slot1_40,
+                        float** out_samples,
+                        std::uint32_t* out_sample_count,
+                        char* out_title,
+                        std::uint32_t* slot5_40,
+                        char* out_artist,
+                        std::uint32_t* slot7_40,
+                        void* user_data) = nullptr;
+    /// MP3 decode hook (VA 0x4f87e0). Preserves repeated &worker->unknown_40 in
+    /// slots 3, 5, and 7; defaults to decode_mp3_buffer(..., mp3_hooks) when null.
+    bool (*decode_mp3)(const std::uint8_t* input_data,
+                       std::uint32_t input_size,
+                       std::uint32_t target_sample_rate,
+                       float** out_samples,
+                       std::uint32_t* out_sample_count,
+                       char* out_title,
+                       std::uint32_t* slot5_40,
+                       char* out_artist,
+                       std::uint32_t* slot7_40,
+                       void* user_data) = nullptr;
+    /// Ogg Vorbis decode hook (VA 0x4f8a90); defaults to
+    /// decode_ogg_vorbis_buffer(..., ogg_hooks) when null.
+    bool (*decode_ogg)(const std::uint8_t* input_data,
+                       std::uint32_t input_size,
+                       std::uint32_t target_sample_rate,
+                       float** out_samples,
+                       std::uint32_t* out_sample_count,
+                       void* user_data) = nullptr;
+    Mp3DecodeHooks mp3_hooks{};
+    OggDecodeHooks ogg_hooks{};
+    void (*delete_array)(void* block, void* user_data) = nullptr; // IAT 0x92d4a0
+    void* user_data = nullptr;
+};
+
 /// Decodes and resamples an in-memory Ogg Vorbis buffer using 2x128 KiB ping-pong scratch
 /// halves, flushing the resampler and freeing resampler sub-buffers in original order
 /// (original VA 0x4f8a90, decode_worker_record_destroy.S).
@@ -1310,5 +1373,22 @@ bool decode_ogg_vorbis_buffer(const std::uint8_t* input_data,
                               float** out_samples,
                               std::uint32_t* out_sample_count,
                               const OggDecodeHooks& hooks);
+
+/// Runs the DecodeWorkerThread dispatch loop (original VA 0x48d9c0..0x48db7c,
+/// decode_worker_dispatch.S): waits on request_event, returns 0 when stop != 0,
+/// scans backward from the end of text (+0x20) for the final '.', matches
+/// ".flac"/".fla"/".mp3"/".ogg" case-insensitively (no M4A branch), invokes the
+/// matched decoder, deletes and clears the input buffer (+0x44/+0x48) after any
+/// recognized format (and deletes/clears +0x3c/+0x40 when decode returns false),
+/// signals idle_event (+0x18), and waits again. Unrecognized extensions or paths
+/// without '.' bypass input/output cleanup. When wait_for_single_object is null
+/// and stop == 0, executes one dispatch cycle then returns 0 to avoid spinning.
+std::uint32_t decode_worker_dispatch(DecodeWorkerThread* worker,
+                                     const DecodeWorkerDispatchHooks& hooks = {});
+
+/// Reads Ogg page header bytes [14..17] in original descending order (17, 16, 15, 14)
+/// as an unsigned little-endian 32-bit stream ID (original VA 0x59b370, RVA 0x19b370,
+/// source-728 / page_header_stream_id_le32.S). Returns 0 if view or view->header is null.
+std::uint32_t page_header_stream_id_le32(const OggPageHeaderView* view);
 
 } // namespace rr::recovered::decode_worker

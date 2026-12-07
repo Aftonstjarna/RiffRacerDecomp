@@ -175,9 +175,11 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `reference-*`), and `copy_retain_pointer_slot_range`.
 5. **`decode_worker/`** (`integrated`): `DecodeWorkerThread`
    (`construct_decode_worker`, `cleanup_decode_worker`,
-   `scalar_deleting_destructor`, `decode_request_prepare`), in-memory MP3 + ID3
-   and Ogg Vorbis + ping-pong resample decode pipelines (`decode_mp3_buffer`,
-   `decode_ogg_vorbis_buffer`), unified `0x6FC8`-byte `AudioDecoder`
+   `scalar_deleting_destructor`, `decode_request_prepare`,
+   `decode_worker_dispatch`), in-memory MP3 + ID3 and Ogg Vorbis + ping-pong
+   resample decode pipelines plus Ogg page header stream ID accessor
+   (`decode_mp3_buffer`, `decode_ogg_vorbis_buffer`,
+   `page_header_stream_id_le32`), unified `0x6FC8`-byte `AudioDecoder`
    lifecycle (`create_audio_decoder`, `reset_format_state`,
    `get_name_buffers`, `update_name_state`, `clear_decoder_metadata`,
    `audio_unavailable_callback`, `audio_decoder_reset_buffers`,
@@ -213,10 +215,11 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    (`audio_unity_arrays_initialize`), even-entry index compaction
    (`audio_index_compact_even`), stereo bridge, and Q15 resample phase & output
    count (`audio_resample_phase_at_count`, `audio_resample_output_count`,
-   `source-246`..`source-2240` plus reviewed `Decomp/native/audio_*.S` and
-   `Decomp/native/decode_*.S`; completes the `audio-*` and `buffer-*` batch
-   clusters as well as all `Decomp/native/audio_*.S` and non-EH
-   `Decomp/native/decode_*.S` routines).
+   `source-246`..`source-2240` including `source-728`, plus reviewed
+   `Decomp/native/audio_*.S`, `Decomp/native/page_*.S`, and
+   `Decomp/native/decode_*.S`; completes the `audio-*`, `buffer-*`, and
+   `page-*` batch clusters as well as all `Decomp/native/audio_*.S`,
+   `Decomp/native/page_*.S`, and non-EH `Decomp/native/decode_*.S` routines).
 6. **`network/`** (`integrated`): `WsNetworkCloudStorage`, `WsNetworkHTTP`,
    `HttpConnection` reset, HTTP response string erase / request header append /
    prefix string construct (`construct_http_string_prefix`), HTTP/1.1 GET/POST

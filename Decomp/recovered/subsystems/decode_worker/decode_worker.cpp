@@ -2371,4 +2371,224 @@ bool decode_ogg_vorbis_buffer(const std::uint8_t* input_data,
     return true;
 }
 
+std::uint32_t decode_worker_dispatch(DecodeWorkerThread* worker,
+                                     const DecodeWorkerDispatchHooks& hooks) {
+    if (worker == nullptr) {
+        return 0u;
+    }
+
+    auto ascii_stricmp = [](const char* lhs, const char* rhs) -> int {
+        if (lhs == nullptr && rhs == nullptr) {
+            return 0;
+        }
+        if (lhs == nullptr) {
+            return -1;
+        }
+        if (rhs == nullptr) {
+            return 1;
+        }
+        for (;;) {
+            unsigned char ca = static_cast<unsigned char>(*lhs);
+            unsigned char cb = static_cast<unsigned char>(*rhs);
+            if (ca >= 'A' && ca <= 'Z') {
+                ca = static_cast<unsigned char>(ca + ('a' - 'A'));
+            }
+            if (cb >= 'A' && cb <= 'Z') {
+                cb = static_cast<unsigned char>(cb + ('a' - 'A'));
+            }
+            if (ca != cb) {
+                return static_cast<int>(ca) - static_cast<int>(cb);
+            }
+            if (ca == 0u) {
+                return 0;
+            }
+            ++lhs;
+            ++rhs;
+        }
+    };
+
+    auto cmp_ext = [&](const char* lhs, const char* rhs) -> int {
+        if (hooks.stricmp_fn != nullptr) {
+            return hooks.stricmp_fn(lhs, rhs, hooks.user_data);
+        }
+        return ascii_stricmp(lhs, rhs);
+    };
+
+    auto delete_arr = [&](void* block) {
+        if (hooks.delete_array != nullptr) {
+            hooks.delete_array(block, hooks.user_data);
+        } else {
+            std::free(block);
+        }
+    };
+
+    if (hooks.wait_for_single_object != nullptr) {
+        (void)hooks.wait_for_single_object(
+            worker->request_event, kWaitInfiniteTimeout, hooks.user_data);
+    }
+    if (worker->stop != 0u) {
+        return 0u;
+    }
+
+    for (;;) {
+        const char* base = nullptr;
+        if (worker->text.capacity < 16u) {
+            base = reinterpret_cast<const char*>(worker->text.buffer);
+        } else if (hooks.resolve_text_cstr != nullptr) {
+            base = hooks.resolve_text_cstr(&worker->text, hooks.user_data);
+        }
+
+        bool found_dot = false;
+        std::uint32_t dot_offset = 0xffffffffu;
+        if (worker->text.length >= 1u && base != nullptr) {
+            std::uint32_t pos = worker->text.length - 1u;
+            for (;;) {
+                if (base[pos] == '.') {
+                    found_dot = true;
+                    dot_offset = pos;
+                    break;
+                }
+                if (pos == 0u) {
+                    break;
+                }
+                --pos;
+            }
+        }
+
+        if (found_dot && dot_offset != 0xffffffffu) {
+            const char* const ext = base + dot_offset;
+            enum class Format { kNone, kFlac, kMp3, kOgg };
+            Format format = Format::kNone;
+
+            // Exact original _stricmp order: ".flac", ".fla", ".mp3", ".ogg".
+            if (cmp_ext(ext, kDecodeExtensionFlac) == 0 ||
+                cmp_ext(ext, kDecodeExtensionFla) == 0) {
+                format = Format::kFlac;
+            } else if (cmp_ext(ext, kDecodeExtensionMp3) == 0) {
+                format = Format::kMp3;
+            } else if (cmp_ext(ext, kDecodeExtensionOgg) == 0) {
+                format = Format::kOgg;
+            }
+
+            if (format != Format::kNone) {
+                void* const input_raw = hooks.buffer_44 != nullptr ? *hooks.buffer_44 : nullptr;
+                const auto* const input_data = static_cast<const std::uint8_t*>(input_raw);
+                const std::uint32_t input_size = worker->unknown_48;
+                float* out_samples =
+                    hooks.buffer_3c != nullptr ? static_cast<float*>(*hooks.buffer_3c) : nullptr;
+                float* const initial_out_samples = out_samples;
+                char* const title_buf = reinterpret_cast<char*>(&worker->unknown_4c[0]);
+                char* const artist_buf = reinterpret_cast<char*>(&worker->unknown_4c[0x100u]);
+
+                bool decoded_ok = false;
+                if (format == Format::kFlac) {
+                    if (hooks.decode_flac != nullptr) {
+                        decoded_ok = hooks.decode_flac(input_data,
+                                                       input_size,
+                                                       &worker->unknown_40,
+                                                       &out_samples,
+                                                       &worker->unknown_40,
+                                                       title_buf,
+                                                       &worker->unknown_40,
+                                                       artist_buf,
+                                                       &worker->unknown_40,
+                                                       hooks.user_data);
+                    }
+                } else if (format == Format::kMp3) {
+                    if (hooks.decode_mp3 != nullptr) {
+                        decoded_ok = hooks.decode_mp3(input_data,
+                                                      input_size,
+                                                      worker->unknown_38,
+                                                      &out_samples,
+                                                      &worker->unknown_40,
+                                                      title_buf,
+                                                      &worker->unknown_40,
+                                                      artist_buf,
+                                                      &worker->unknown_40,
+                                                      hooks.user_data);
+                    } else {
+                        decoded_ok = decode_mp3_buffer(input_data,
+                                                       input_size,
+                                                       worker->unknown_38,
+                                                       &out_samples,
+                                                       &worker->unknown_40,
+                                                       title_buf,
+                                                       artist_buf,
+                                                       hooks.mp3_hooks);
+                    }
+                } else if (format == Format::kOgg) {
+                    if (hooks.decode_ogg != nullptr) {
+                        decoded_ok = hooks.decode_ogg(input_data,
+                                                      input_size,
+                                                      worker->unknown_38,
+                                                      &out_samples,
+                                                      &worker->unknown_40,
+                                                      hooks.user_data);
+                    } else {
+                        decoded_ok = decode_ogg_vorbis_buffer(input_data,
+                                                              input_size,
+                                                              worker->unknown_38,
+                                                              &out_samples,
+                                                              &worker->unknown_40,
+                                                              hooks.ogg_hooks);
+                    }
+                }
+
+                if (out_samples != initial_out_samples) {
+                    if (hooks.buffer_3c != nullptr) {
+                        *hooks.buffer_3c = out_samples;
+                    }
+                    worker->unknown_3c = static_cast<std::uint32_t>(
+                        reinterpret_cast<std::uintptr_t>(out_samples) & 0xffffffffu);
+                }
+
+                void* const in_to_delete =
+                    hooks.buffer_44 != nullptr ? *hooks.buffer_44 : nullptr;
+                delete_arr(in_to_delete);
+                if (hooks.buffer_44 != nullptr) {
+                    *hooks.buffer_44 = nullptr;
+                }
+                worker->unknown_44 = 0u;
+                worker->unknown_48 = 0u;
+
+                if (!decoded_ok) {
+                    void* const out_to_delete =
+                        hooks.buffer_3c != nullptr ? *hooks.buffer_3c : out_samples;
+                    delete_arr(out_to_delete);
+                    if (hooks.buffer_3c != nullptr) {
+                        *hooks.buffer_3c = nullptr;
+                    }
+                    worker->unknown_3c = 0u;
+                    worker->unknown_40 = 0u;
+                }
+            }
+        }
+
+        if (hooks.set_event != nullptr) {
+            (void)hooks.set_event(worker->idle_event, hooks.user_data);
+        }
+        if (hooks.wait_for_single_object == nullptr) {
+            break;
+        }
+        (void)hooks.wait_for_single_object(
+            worker->request_event, kWaitInfiniteTimeout, hooks.user_data);
+        if (worker->stop != 0u) {
+            break;
+        }
+    }
+
+    return 0u;
+}
+
+std::uint32_t page_header_stream_id_le32(const OggPageHeaderView* view) {
+    if (view == nullptr || view->header == nullptr) {
+        return 0u;
+    }
+    const std::uint8_t* const header = view->header;
+    std::uint32_t value = header[17];
+    value = (value << 8u) | header[16];
+    value = (value << 8u) | header[15];
+    return (value << 8u) | header[14];
+}
+
 } // namespace rr::recovered::decode_worker
