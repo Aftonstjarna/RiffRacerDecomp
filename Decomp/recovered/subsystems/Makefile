@@ -59,7 +59,7 @@ $(OUT)/test-trackgen: trackgen/test_trackgen.cpp $(OUT)/libsubsystems.a trackgen
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
 $(OUT)/test-render: render/test_render.cpp $(OUT)/libsubsystems.a render/render.hpp common/types.hpp Makefile | $(OUT)
-	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
 $(OUT)/test-vfs: vfs/test_vfs.cpp $(OUT)/libsubsystems.a vfs/vfs.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@

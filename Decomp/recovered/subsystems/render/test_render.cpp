@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <array>
 #include <utility>
 #include <vector>
 
@@ -6820,6 +6821,585 @@ int main() {
         assert(oenv.lines.size() >= 2u && oenv.lines[1].text == "Model not loaded");
     }
 
-    std::cout << "PASS: subsystems/render all 100 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, sampler-bias, viewport, display-mode, frame-interval, screenshot, error-messaging, startup, capabilities, and vertex-declaration suites\n";
+    // 101. device_release.S: release_graphics_device (VA 0x4a6330..0x4a6551)
+    {
+        struct RelLog {
+            std::vector<std::string> events;
+            GraphicsDeviceReleaseState* state = nullptr;
+            ComResource* late_swap_target = nullptr;
+        };
+        RelLog rlog{};
+
+        static const ComResourceVtable kTrackedComVt{
+            [](ComResource* self) -> std::uint32_t {
+                auto* pair = static_cast<std::pair<RelLog*, const char*>*>(self->user_data);
+                pair->first->events.emplace_back(pair->second);
+                // When +0x438 is released, mutate +0x434 to verify load-before-clear order.
+                if (std::strcmp(pair->second, "rel_438") == 0 &&
+                    pair->first->state != nullptr &&
+                    pair->first->late_swap_target != nullptr) {
+                    assert(pair->first->state->resources.resource_438 == self);
+                    pair->first->state->resources.resource_434 = pair->first->late_swap_target;
+                }
+                return 0u;
+            }
+        };
+
+        auto make_com = [&](std::pair<RelLog*, const char*>& tag) -> ComResource {
+            return ComResource{&kTrackedComVt, &tag};
+        };
+
+        std::pair<RelLog*, const char*> t_q0{&rlog, "rel_q0_0"}, t_q1{&rlog, "rel_q0_2"},
+            t_420{&rlog, "rel_420"}, t_424{&rlog, "rel_424"},
+            t_428{&rlog, "rel_428"}, t_42c{&rlog, "rel_42c"},
+            t_430{&rlog, "rel_430"}, t_434_old{&rlog, "rel_434_old"},
+            t_434_new{&rlog, "rel_434_new"}, t_438{&rlog, "rel_438"},
+            t_43c{&rlog, "rel_43c"}, t_440{&rlog, "rel_440"},
+            t_444{&rlog, "rel_444"}, t_448{&rlog, "rel_448"},
+            t_214{&rlog, "rel_214"}, t_218{&rlog, "rel_218"}, t_21c{&rlog, "rel_21c"},
+            t_078{&rlog, "rel_078_MUST_NOT_RUN"}, t_07c{&rlog, "rel_07c_MUST_NOT_RUN"};
+
+        ComResource c_q0 = make_com(t_q0), c_q1 = make_com(t_q1),
+                    c_420 = make_com(t_420), c_424 = make_com(t_424),
+                    c_428 = make_com(t_428), c_42c = make_com(t_42c),
+                    c_430 = make_com(t_430), c_434_old = make_com(t_434_old),
+                    c_434_new = make_com(t_434_new), c_438 = make_com(t_438),
+                    c_43c = make_com(t_43c), c_440 = make_com(t_440),
+                    c_444 = make_com(t_444), c_448 = make_com(t_448),
+                    c_214 = make_com(t_214), c_218 = make_com(t_218), c_21c = make_com(t_21c),
+                    c_078 = make_com(t_078), c_07c = make_com(t_07c);
+
+        static const GraphicsReleasableVtable kListenerVt{
+            [](GraphicsReleasable* self) {
+                auto* pair = static_cast<std::pair<RelLog*, const char*>*>(self->user_data);
+                pair->first->events.emplace_back(pair->second);
+            }
+        };
+        std::pair<RelLog*, const char*> tl0{&rlog, "listener_0"}, tl1{&rlog, "listener_1"},
+            tmgr{&rlog, "manager_bfcd0c"};
+        GraphicsReleasable l0{&kListenerVt, &tl0}, l1{&kListenerVt, &tl1},
+            mgr{&kListenerVt, &tmgr};
+        GraphicsReleasable* listeners[2] = {&l0, &l1};
+
+        DeviceTextureCache tex_cache{};
+        tex_cache.texture_cache[0] = 0x1111u;
+        int lock_token = 0;
+
+        GraphicsDeviceReleaseState dst{};
+        dst.resources.resource_078 = &c_078;
+        dst.resources.resource_07c = &c_07c; // Non-null => early return!
+        dst.texture_cache = &tex_cache;
+        dst.registered_begin_a78 = listeners;
+        dst.registered_end_a7c = listeners + 2;
+        dst.lock_a84 = &lock_token;
+        dst.manager_bfcd0c = &mgr;
+
+        GraphicsDeviceReleaseHooks dhooks{};
+        dhooks.user_data = &rlog;
+        dhooks.lock_hooks.user_data = &rlog;
+        dhooks.lock_hooks.enter_lock = [](void* lock, void* ud) {
+            assert(lock != nullptr);
+            static_cast<RelLog*>(ud)->events.emplace_back("enter_lock");
+        };
+        dhooks.lock_hooks.leave_lock = [](void* lock, void* ud) {
+            assert(lock != nullptr);
+            static_cast<RelLog*>(ud)->events.emplace_back("leave_lock");
+        };
+
+        // Early return path when device_ex_7c is non-null.
+        release_graphics_device(dst, dhooks);
+        assert(rlog.events.empty());
+        assert(tex_cache.texture_cache[0] == 0x1111u);
+        assert(dst.device_lost_a74 == 0u);
+
+        // Full release path when device_ex_7c is null.
+        dst.resources.resource_07c = nullptr;
+        dst.resources.queries_470[0][0] = &c_q0;
+        dst.resources.queries_470[0][2] = &c_q1;
+        dst.resources.resources_420[0] = &c_420;
+        dst.resources.resources_420[1] = &c_424;
+        dst.resources.resources_420[2] = &c_428;
+        dst.resources.resources_420[3] = &c_42c;
+        dst.resources.resource_430 = &c_430;
+        dst.resources.resource_434 = &c_434_old;
+        dst.resources.resource_438 = &c_438;
+        dst.resources.resource_43c = &c_43c;
+        dst.resources.resource_440 = &c_440;
+        dst.resources.resource_444 = &c_444;
+        dst.resources.resource_448 = &c_448;
+        dst.resources.resource_214 = &c_214;
+        dst.resources.resource_218 = &c_218;
+        dst.resources.resource_21c = &c_21c;
+        for (auto& w : dst.resources.state_220) {
+            w = 0xdeadbeefu;
+        }
+        rlog.state = &dst;
+        rlog.late_swap_target = &c_434_new;
+
+        release_graphics_device(dst, dhooks);
+        assert(tex_cache.texture_cache[0] == 0u);
+        assert(dst.device_lost_a74 == 1u);
+        assert(dst.resources.resource_078 == &c_078); // Core device untouched.
+        assert(dst.resources.resource_430 == nullptr && dst.resources.resource_434 == nullptr);
+        assert(dst.resources.resource_438 == nullptr && dst.resources.resource_444 == nullptr);
+        assert(dst.resources.resource_214 == nullptr && dst.resources.resource_218 == nullptr);
+        assert(dst.resources.resource_21c == nullptr);
+        for (auto w : dst.resources.state_220) {
+            assert(w == 0u);
+        }
+        const std::vector<std::string> expected_events{
+            "enter_lock", "listener_0", "listener_1", "manager_bfcd0c",
+            "rel_q0_2", "rel_q0_0",
+            "rel_428", "rel_420", "rel_42c", "rel_424",
+            "rel_430", "rel_438", "rel_434_new", "rel_440", "rel_43c", "rel_448", "rel_444",
+            "rel_21c", "rel_218", "rel_214",
+            "leave_lock"
+        };
+        assert(rlog.events == expected_events);
+    }
+
+    // 102. record24_reallocate.S: reallocate_record24_vector (VA 0x4b2840..0x4b28d0)
+    {
+        struct AllocLog {
+            int alloc_calls = 0;
+            int free_calls = 0;
+            int fail_calls = 0;
+            bool force_fail = false;
+        };
+        AllocLog alog{};
+        GraphicsVectorHooks vhooks{};
+        vhooks.user_data = &alog;
+        vhooks.allocate = [](std::uint32_t bytes, void* ud) -> void* {
+            auto* l = static_cast<AllocLog*>(ud);
+            ++l->alloc_calls;
+            return l->force_fail ? nullptr : ::operator new(bytes, std::nothrow);
+        };
+        vhooks.deallocate = [](void* ptr, void* ud) {
+            ++static_cast<AllocLog*>(ud)->free_calls;
+            ::operator delete(ptr);
+        };
+        vhooks.on_allocation_failure = [](void* ud) {
+            ++static_cast<AllocLog*>(ud)->fail_calls;
+        };
+
+        Record24Vector vec{};
+        reallocate_record24_vector(vec, 2u, vhooks);
+        assert(alog.alloc_calls == 1 && alog.free_calls == 0 && alog.fail_calls == 0);
+        assert(vec.begin != nullptr && vec.end == vec.begin);
+        assert(static_cast<std::size_t>(vec.capacity_end - vec.begin) == 2u * kRecord24Stride);
+
+        // Populate 2 distinct 24-byte records and grow to 5.
+        for (std::uint8_t i = 0u; i < 48u; ++i) {
+            vec.begin[i] = static_cast<std::uint8_t>(i + 10u);
+        }
+        vec.end = vec.begin + 2u * kRecord24Stride;
+        reallocate_record24_vector(vec, 5u, vhooks);
+        assert(alog.alloc_calls == 2 && alog.free_calls == 1);
+        assert(static_cast<std::size_t>(vec.end - vec.begin) == 2u * kRecord24Stride);
+        assert(static_cast<std::size_t>(vec.capacity_end - vec.begin) == 5u * kRecord24Stride);
+        for (std::uint8_t i = 0u; i < 48u; ++i) {
+            assert(vec.begin[i] == static_cast<std::uint8_t>(i + 10u));
+        }
+
+        // Allocation failure and overflow preserve existing vector.
+        std::uint8_t* const saved_begin = vec.begin;
+        alog.force_fail = true;
+        reallocate_record24_vector(vec, 8u, vhooks);
+        assert(alog.fail_calls == 1 && vec.begin == saved_begin);
+        alog.force_fail = false;
+        reallocate_record24_vector(vec, kRecord24MaxCount + 1u, vhooks);
+        assert(alog.fail_calls == 2 && vec.begin == saved_begin);
+
+        // Shrinking empty vector to capacity 0 frees storage without failing.
+        vec.end = vec.begin;
+        reallocate_record24_vector(vec, 0u, vhooks);
+        assert(alog.free_calls == 2 && alog.fail_calls == 2);
+        assert(vec.begin == nullptr && vec.end == nullptr && vec.capacity_end == nullptr);
+    }
+
+    // 103. record24_ensure_spare.S: ensure_record24_spare (VA 0x4b28d0..0x4b2962)
+    {
+        struct SpareLog {
+            int length_errors = 0;
+            std::vector<std::uint32_t> realloc_caps;
+        };
+        SpareLog slog{};
+        Record24VectorHooks rhooks{};
+        rhooks.user_data = &slog;
+        rhooks.length_error = [](const char* msg, void* ud) {
+            assert(std::strcmp(msg, "vector<T> too long") == 0);
+            ++static_cast<SpareLog*>(ud)->length_errors;
+        };
+
+        Record24Vector vec{};
+        // 0 -> 1
+        ensure_record24_spare(vec, 0u, rhooks);
+        assert(static_cast<std::size_t>(vec.capacity_end - vec.begin) == 1u * kRecord24Stride);
+        // Spare already exists -> no growth.
+        std::uint8_t* const buf1 = vec.begin;
+        ensure_record24_spare(vec, 0u, rhooks);
+        assert(vec.begin == buf1);
+
+        // Fill to 1 -> grows to 2 (1 + 0 < 2 => required 2).
+        vec.end = vec.begin + 1u * kRecord24Stride;
+        ensure_record24_spare(vec, 0u, rhooks);
+        assert(static_cast<std::size_t>(vec.capacity_end - vec.begin) == 2u * kRecord24Stride);
+
+        // Fill to 2 -> grows to 3 (2 + 1 = 3), fill to 3 -> grows to 4 (3 + 1 = 4), fill to 4 -> grows to 6 (4 + 2 = 6).
+        vec.end = vec.begin + 2u * kRecord24Stride;
+        ensure_record24_spare(vec, 0u, rhooks);
+        assert(static_cast<std::size_t>(vec.capacity_end - vec.begin) == 3u * kRecord24Stride);
+        vec.end = vec.begin + 3u * kRecord24Stride;
+        ensure_record24_spare(vec, 0u, rhooks);
+        assert(static_cast<std::size_t>(vec.capacity_end - vec.begin) == 4u * kRecord24Stride);
+        vec.end = vec.begin + 4u * kRecord24Stride;
+        ensure_record24_spare(vec, 0u, rhooks);
+        assert(static_cast<std::size_t>(vec.capacity_end - vec.begin) == 6u * kRecord24Stride);
+        ::operator delete(vec.begin);
+
+        // Max-count overflow triggers length_error without reallocating.
+        Record24Vector fake_max{};
+        fake_max.begin = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(0x1000u));
+        fake_max.end = fake_max.begin + static_cast<std::size_t>(kRecord24MaxCount) * kRecord24Stride;
+        fake_max.capacity_end = fake_max.end;
+        rhooks.reallocate_override = [](Record24Vector&, std::uint32_t cap, void* ud) {
+            static_cast<SpareLog*>(ud)->realloc_caps.push_back(cap);
+        };
+        ensure_record24_spare(fake_max, 0u, rhooks);
+        assert(slog.length_errors == 1 && slog.realloc_caps.empty());
+    }
+
+    // 104. record24_insert_range.S: insert_record24_range (VA 0x5433a0..0x5434ed)
+    {
+        auto make_rec24 = [](std::uint8_t tag) {
+            std::array<std::uint8_t, kRecord24Stride> r{};
+            for (std::size_t i = 0u; i < kRecord24Stride; ++i) {
+                r[i] = static_cast<std::uint8_t>(tag + i);
+            }
+            return r;
+        };
+
+        auto rec_tag = [](const Record24Vector& v, std::size_t idx) -> std::uint8_t {
+            return v.begin[idx * kRecord24Stride];
+        };
+
+        Record24Vector vec{};
+        std::array<std::uint8_t, kRecord24Stride> empty_src[1]{};
+        insert_record24_range(vec, vec.begin, empty_src, empty_src);
+        assert(vec.begin == nullptr && vec.end == nullptr);
+
+        // Reallocation path: insert [10, 20, 30] into empty vector.
+        std::array<std::uint8_t, kRecord24Stride> initial[3] = {
+            make_rec24(10u), make_rec24(20u), make_rec24(30u)
+        };
+        insert_record24_range(vec, vec.begin, initial, initial + 3);
+        assert(static_cast<std::size_t>(vec.end - vec.begin) == 3u * kRecord24Stride);
+        assert(static_cast<std::size_t>(vec.capacity_end - vec.begin) == 3u * kRecord24Stride);
+
+        // Reallocation path inserting [15, 18] between 10 and 20 (required=5 > 3+1=4 => cap 5).
+        std::array<std::uint8_t, kRecord24Stride> mid_ins[2] = {
+            make_rec24(15u), make_rec24(18u)
+        };
+        insert_record24_range(vec, vec.begin + 1u * kRecord24Stride, mid_ins, mid_ins + 2);
+        assert(static_cast<std::size_t>(vec.end - vec.begin) == 5u * kRecord24Stride);
+        assert(static_cast<std::size_t>(vec.capacity_end - vec.begin) == 5u * kRecord24Stride);
+        assert(rec_tag(vec, 0u) == 10u && rec_tag(vec, 1u) == 15u && rec_tag(vec, 2u) == 18u &&
+               rec_tag(vec, 3u) == 20u && rec_tag(vec, 4u) == 30u);
+
+        // Grow capacity to 10 so in-place append + rotate path runs without reallocating.
+        reallocate_record24_vector(vec, 10u);
+        std::uint8_t* const stable_buf = vec.begin;
+
+        // In-place insert [1, 2] at begin (rotates existing 5 right).
+        std::array<std::uint8_t, kRecord24Stride> front_ins[2] = {
+            make_rec24(1u), make_rec24(2u)
+        };
+        insert_record24_range(vec, vec.begin, front_ins, front_ins + 2);
+        assert(vec.begin == stable_buf);
+        assert(static_cast<std::size_t>(vec.end - vec.begin) == 7u * kRecord24Stride);
+        assert(rec_tag(vec, 0u) == 1u && rec_tag(vec, 1u) == 2u && rec_tag(vec, 2u) == 10u &&
+               rec_tag(vec, 3u) == 15u && rec_tag(vec, 4u) == 18u && rec_tag(vec, 5u) == 20u &&
+               rec_tag(vec, 6u) == 30u);
+
+        // In-place insert [40] at end (no rotation).
+        std::array<std::uint8_t, kRecord24Stride> tail_ins[1] = {make_rec24(40u)};
+        insert_record24_range(vec, vec.end, tail_ins, tail_ins + 1);
+        assert(vec.begin == stable_buf);
+        assert(static_cast<std::size_t>(vec.end - vec.begin) == 8u * kRecord24Stride);
+        assert(rec_tag(vec, 7u) == 40u);
+        ::operator delete(vec.begin);
+
+        // Overflow invokes length_error.
+        int ins_len_err = 0;
+        Record24VectorHooks ohooks{};
+        ohooks.user_data = &ins_len_err;
+        ohooks.length_error = [](const char*, void* ud) { ++*static_cast<int*>(ud); };
+        Record24Vector max_vec{};
+        max_vec.begin = reinterpret_cast<std::uint8_t*>(static_cast<std::uintptr_t>(0x2000u));
+        max_vec.end = max_vec.begin + static_cast<std::size_t>(kRecord24MaxCount) * kRecord24Stride;
+        max_vec.capacity_end = max_vec.end;
+        insert_record24_range(max_vec, max_vec.end, tail_ins, tail_ins + 1, ohooks);
+        assert(ins_len_err == 1);
+    }
+
+    // 105. resource_manager_flush.S: flush_texture_resource_manager (VA 0x542f80..0x5431ba)
+    {
+        struct FlushLog {
+            std::vector<std::string> events;
+            std::vector<std::uint32_t> ex_mips;
+            std::vector<std::uint32_t> ex_pools;
+            ComResource* cube_out = nullptr;
+            ComResource* tex2d_out = nullptr;
+        };
+        FlushLog flog{};
+
+        static const ComResourceVtable kFlushComVt{
+            [](ComResource* self) -> std::uint32_t {
+                auto* pair = static_cast<std::pair<FlushLog*, const char*>*>(self->user_data);
+                pair->first->events.emplace_back(pair->second);
+                return 0u;
+            }
+        };
+        std::pair<FlushLog*, const char*> tc_obs_dedup{&flog, "rel_obsolete_dedup"},
+            tc_obs_skip{&flog, "rel_obsolete_MUST_SKIP"},
+            tc_queued{&flog, "rel_queued_com"},
+            tc_cube{&flog, "cube_tex"}, tc_2d{&flog, "tex_2d"};
+        ComResource c_obs_dedup{&kFlushComVt, &tc_obs_dedup},
+                    c_obs_skip{&kFlushComVt, &tc_obs_skip},
+                    c_queued{&kFlushComVt, &tc_queued},
+                    c_cube{&kFlushComVt, &tc_cube},
+                    c_2d{&kFlushComVt, &tc_2d};
+        flog.cube_out = &c_cube;
+        flog.tex2d_out = &c_2d;
+
+        auto write_le32 = [](std::uint8_t* p, std::uint32_t v) {
+            p[0] = static_cast<std::uint8_t>(v & 0xffu);
+            p[1] = static_cast<std::uint8_t>((v >> 8u) & 0xffu);
+            p[2] = static_cast<std::uint8_t>((v >> 16u) & 0xffu);
+            p[3] = static_cast<std::uint8_t>((v >> 24u) & 0xffu);
+        };
+
+        // Construct DDS cubemap header, DDS 2D header (mips=5), DDS 2D header (mips=0->1), PNG header.
+        std::uint8_t dds_cube[0x80]{};
+        write_le32(dds_cube, kDdsMagic);
+        write_le32(dds_cube + 0x1cu, 4u);
+        write_le32(dds_cube + 0x70u, kDdsCaps2CubeMap);
+
+        std::uint8_t dds_2d[0x80]{};
+        write_le32(dds_2d, kDdsMagic);
+        write_le32(dds_2d + 0x1cu, 5u);
+
+        std::uint8_t png_buf[16]{};
+        write_le32(png_buf, kPngSignatureLo);
+        write_le32(png_buf + 4u, kPngSignatureHi);
+
+        TextureSlotTarget tgt_cube{}, tgt_2d{}, tgt_png{}, tgt_delay{}, tgt_skip{};
+        int outer_tok = 0, inner_tok = 0;
+        GraphicsDevice dummy_dev{}, dummy_dev_ex{};
+
+        TextureResourceManagerState tmgr{};
+        tmgr.device_00 = &dummy_dev;
+        tmgr.outer_lock_20 = &outer_tok;
+        tmgr.inner_lock_08 = &inner_tok;
+
+        // Retained entry matching tgt_2d has its payload/delay cleared by dedup,
+        // leaving obsolete_com to be released on this flush!
+        tmgr.retained_records_68.push_back(
+            TextureFlushRecord{&tgt_2d, &c_obs_dedup, dds_2d, sizeof(dds_2d), 3u, 0u});
+
+        // Incoming entries: DDS cube, DDS 2D (replaces tgt_2d), PNG, delayed entry,
+        // and payload+obsolete_com entry (must skip BOTH upload and COM release).
+        tmgr.incoming_records_38.push_back(
+            TextureFlushRecord{&tgt_cube, nullptr, dds_cube, sizeof(dds_cube), 0u, 0u});
+        tmgr.incoming_records_38.push_back(
+            TextureFlushRecord{&tgt_2d, nullptr, dds_2d, sizeof(dds_2d), 0u, 0u});
+        tmgr.incoming_records_38.push_back(
+            TextureFlushRecord{&tgt_png, nullptr, png_buf, sizeof(png_buf), 0u, 0u});
+        tmgr.incoming_records_38.push_back(
+            TextureFlushRecord{&tgt_delay, nullptr, png_buf, sizeof(png_buf), 2u, 0u});
+        tmgr.incoming_records_38.push_back(
+            TextureFlushRecord{&tgt_skip, &c_obs_skip, png_buf, sizeof(png_buf), 0u, 0u});
+        tmgr.incoming_releases_44.push_back(&c_queued);
+
+        TextureResourceFlushHooks fhooks{};
+        fhooks.user_data = &flog;
+        fhooks.lock_hooks.user_data = &flog;
+        fhooks.lock_hooks.enter_lock = [](void* lock, void* ud) {
+            auto* l = static_cast<FlushLog*>(ud);
+            l->events.emplace_back(lock != nullptr ? "enter" : "enter_null");
+        };
+        fhooks.lock_hooks.leave_lock = [](void* lock, void* ud) {
+            auto* l = static_cast<FlushLog*>(ud);
+            l->events.emplace_back(lock != nullptr ? "leave" : "leave_null");
+        };
+        fhooks.create_cube_texture_from_memory =
+            [](GraphicsDevice*, const void*, std::uint32_t sz, ComResource** out, void* ud) -> std::int32_t {
+            assert(sz == sizeof(dds_cube));
+            auto* l = static_cast<FlushLog*>(ud);
+            l->events.emplace_back("create_cube");
+            *out = l->cube_out;
+            return 0;
+        };
+        fhooks.create_texture_from_memory_ex =
+            [](GraphicsDevice*, const void*, std::uint32_t, std::uint32_t w, std::uint32_t h,
+               std::uint32_t mips, std::uint32_t usage, std::uint32_t fmt, std::uint32_t pool,
+               std::uint32_t flt, std::uint32_t mflt, std::uint32_t ckey, void* sinfo, void* pal,
+               ComResource** out, void* ud) -> std::int32_t {
+            assert(w == kD3dxDefaultNonPow2 && h == kD3dxDefaultNonPow2);
+            assert(usage == 0u && fmt == 0u && flt == kD3dxDefault && mflt == kD3dxDefault);
+            assert(ckey == 0u && sinfo == nullptr && pal == nullptr);
+            auto* l = static_cast<FlushLog*>(ud);
+            l->events.emplace_back("create_tex_ex");
+            l->ex_mips.push_back(mips);
+            l->ex_pools.push_back(pool);
+            *out = l->tex2d_out;
+            return 0;
+        };
+
+        flush_texture_resource_manager(tmgr, fhooks);
+        assert(tgt_cube.texture_08 == &c_cube);
+        assert(tgt_2d.texture_08 == &c_2d);
+        assert(tgt_png.texture_08 == &c_2d);
+        assert(tgt_delay.texture_08 == nullptr);
+        assert(tgt_skip.texture_08 == nullptr);
+        assert(tmgr.active_records_50.empty() && tmgr.active_releases_5c.empty());
+        assert(tmgr.incoming_records_38.empty() && tmgr.incoming_releases_44.empty());
+        assert(tmgr.retained_records_68.size() == 1u);
+        assert(tmgr.retained_records_68[0].target == &tgt_delay);
+        assert(tmgr.retained_records_68[0].delay_frames == 1u);
+        assert((flog.ex_mips == std::vector<std::uint32_t>{5u, 1u}));
+        assert((flog.ex_pools == std::vector<std::uint32_t>{kD3dPoolManaged, kD3dPoolManaged}));
+        const std::vector<std::string> expected_flush{
+            "enter", "enter", "leave",
+            "create_cube", "create_tex_ex", "create_tex_ex",
+            "rel_obsolete_dedup", "rel_queued_com",
+            "leave"
+        };
+        assert(flog.events == expected_flush);
+
+        // Second flush with graphics_device_ex_7c non-null selects D3DPOOL_DEFAULT (0),
+        // and shutting_down_74 = 1 suppresses uploads while still clearing active queues.
+        tmgr.graphics_device_ex_7c = &dummy_dev_ex;
+        write_le32(dds_2d + 0x1cu, 0u); // mip count 0 -> clamped to 1
+        tmgr.incoming_records_38.push_back(
+            TextureFlushRecord{&tgt_2d, nullptr, dds_2d, sizeof(dds_2d), 0u, 0u});
+        flog.ex_mips.clear();
+        flog.ex_pools.clear();
+        flush_texture_resource_manager(tmgr, fhooks);
+        assert((flog.ex_mips == std::vector<std::uint32_t>{1u}));
+        assert((flog.ex_pools == std::vector<std::uint32_t>{kD3dPoolDefault}));
+
+        tmgr.shutting_down_74 = 1u;
+        flog.ex_mips.clear();
+        tmgr.incoming_records_38.push_back(
+            TextureFlushRecord{&tgt_png, nullptr, png_buf, sizeof(png_buf), 0u, 0u});
+        flush_texture_resource_manager(tmgr, fhooks);
+        assert(flog.ex_mips.empty());
+    }
+
+    // 106. eadb_setup.S: setup_eadb_model (VA 0x5249a0)
+    {
+        auto write_le32 = [](std::uint8_t* p, std::uint32_t v) {
+            p[0] = static_cast<std::uint8_t>(v & 0xffu);
+            p[1] = static_cast<std::uint8_t>((v >> 8u) & 0xffu);
+            p[2] = static_cast<std::uint8_t>((v >> 16u) & 0xffu);
+            p[3] = static_cast<std::uint8_t>((v >> 24u) & 0xffu);
+        };
+        auto write_le_f32 = [&](std::uint8_t* p, float f) {
+            std::uint32_t bits = 0u;
+            std::memcpy(&bits, &f, sizeof(bits));
+            write_le32(p, bits);
+        };
+
+        std::uint8_t raw[0x200]{};
+        EadbModelState model{};
+        model.raw_data_3c = raw;
+
+        // Invalid magic clears header_44 and returns false.
+        write_le32(raw + 0x00u, 0x12345678u);
+        write_le32(raw + 0x04u, kEadbVersion);
+        assert(!setup_eadb_model(model));
+        assert(model.header_44 == nullptr);
+
+        // Invalid version clears header_44 and returns false.
+        write_le32(raw + 0x00u, kEadbMagic);
+        write_le32(raw + 0x04u, 0x25u);
+        assert(!setup_eadb_model(model));
+        assert(model.header_44 == nullptr);
+
+        // Valid magic/version but zero count_0c / count_18 / count_14 returns false
+        // while preserving header_44 == raw_data_3c.
+        write_le32(raw + 0x04u, kEadbVersion);
+        write_le32(raw + 0x0cu, 0u);
+        write_le32(raw + 0x14u, 17u);
+        write_le32(raw + 0x18u, 2u);
+        assert(!setup_eadb_model(model));
+        assert(model.header_44 == raw);
+
+        write_le32(raw + 0x0cu, 3u);
+        write_le32(raw + 0x18u, 0u);
+        assert(!setup_eadb_model(model));
+        assert(model.header_44 == raw);
+
+        write_le32(raw + 0x18u, 2u);
+        write_le32(raw + 0x14u, 0u);
+        assert(!setup_eadb_model(model));
+        assert(model.header_44 == raw);
+
+        // Full valid setup with optional_count_10 != 0.
+        write_le32(raw + 0x10u, 1u);
+        write_le32(raw + 0x14u, 17u); // bitset_bytes = (17 >> 3) + 1 = 3
+        write_le32(raw + 0x44u, 0x80u);
+        write_le32(raw + 0x48u, 0x90u);
+        write_le32(raw + 0x4cu, 0xa0u);
+        write_le32(raw + 0x54u, 0xb0u);
+        write_le32(raw + 0x58u, 0xc0u);
+        write_le32(raw + 0x5cu, 0xd0u);
+        write_le32(raw + 0x60u, 0xe0u);
+        write_le_f32(raw + 0x64u, 6.0f);  // half = 3
+        write_le_f32(raw + 0x68u, 8.0f);  // half = 4
+        write_le_f32(raw + 0x6cu, 24.0f); // half = 12 => radius = sqrt(9+16+144) = 13.0f
+        write_le32(raw + 0x7cu, 0xcafebabeu);
+
+        std::uint8_t bitset_backing[8]{};
+        std::size_t requested_bytes = 0u;
+        EadbSetupHooks ehooks{};
+        ehooks.user_data = &bitset_backing;
+        struct EadbCtx {
+            std::uint8_t* buf = nullptr;
+            std::size_t bytes = 0u;
+        };
+        EadbCtx ectx{bitset_backing, 0u};
+        ehooks.user_data = &ectx;
+        ehooks.allocate_bytes = [](std::size_t bytes, void* ud) -> void* {
+            auto* c = static_cast<EadbCtx*>(ud);
+            c->bytes = bytes;
+            return c->buf;
+        };
+
+        assert(setup_eadb_model(model, ehooks));
+        requested_bytes = ectx.bytes;
+        assert(requested_bytes == 3u);
+        assert(model.header_44 == raw);
+        assert(model.section_48 == raw + 0x80u);
+        assert(model.optional_section_4c == raw + 0x90u);
+        assert(model.section_50 == raw + 0xb0u);
+        assert(model.section_54 == raw + 0xa0u);
+        assert(model.section_58 == raw + 0xc0u);
+        assert(model.section_5c == raw + 0xd0u);
+        assert(model.section_60 == raw + 0xe0u);
+        assert(model.visibility_bits_64 == bitset_backing);
+        assert(bitset_backing[0] == 0xffu && bitset_backing[1] == 0xffu &&
+               bitset_backing[2] == 0xffu && bitset_backing[3] == 0x00u);
+        assert(model.field_68 == 0xcafebabeu);
+        assert(model.bounding_radius_6c == 13.0f);
+
+        // When optional_count_10 == 0, optional_section_4c must be cleared to nullptr.
+        write_le32(raw + 0x10u, 0u);
+        assert(setup_eadb_model(model, ehooks));
+        assert(model.optional_section_4c == nullptr);
+    }
+
+    std::cout << "PASS: subsystems/render all 106 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, sampler-bias, viewport, display-mode, frame-interval, screenshot, error-messaging, startup, capabilities, vertex-declaration, device-release, texture-flush, and EADB suites\n";
     return 0;
 }

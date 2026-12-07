@@ -74,21 +74,28 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    construct, copy-retain, range copy-retain, and partial default-construct
    (`source-420`, `source-452`, `source-917`, `source-1311`; completes
    `record48-*`), `Record24` growth-capacity, storage allocate, range copy,
-   GCD-cycle rotate, and alias-aware append (`source-374`, `source-375`,
-   `source-424`, `source-445`, `source-1888`; completes `record24-*`),
-   `Record28` range erase (`source-376`; completes `record28-*`), `Record44`
-   field range copy (`source-392`; completes `record44-*`), graphics
-   slot16/record68 copy-construct, range copy, and vector allocate
-   (`source-567`, `source-568`, `source-2160`, `source-2161`, `source-2163`;
-   completes `record68-*`), `wsGraphics` startup, manager lock initialization,
-   capabilities probe, 33-entry vertex declarations, device creation with
-   1280x720 fallback retry, and shader pair creation
+   GCD-cycle rotate, alias-aware append, vector reallocate, ensure-spare, and
+   range-insert (`source-374`, `source-375`, `source-424`, `source-445`,
+   `source-1888`, `reallocate_record24_vector`, `ensure_record24_spare`,
+   `insert_record24_range`; `record24_reallocate.S`, `record24_ensure_spare.S`,
+   `record24_insert_range.S`; completes `record24-*` and all
+   `Decomp/native/record24_*.S` routines), `Record28` range erase (`source-376`;
+   completes `record28-*`), `Record44` field range copy (`source-392`; completes
+   `record44-*`), graphics slot16/record68 copy-construct, range copy, and
+   vector allocate (`source-567`, `source-568`, `source-2160`, `source-2161`,
+   `source-2163`; completes `record68-*`), `wsGraphics` startup, manager lock
+   initialization, capabilities probe, 33-entry vertex declarations, device
+   creation with 1280x720 fallback retry, device-lost release, shader pair
+   creation, async texture resource flush, and EADB 3D model asset setup
    (`initialize_graphics_manager_lock`, `create_shader_pair`,
    `probe_graphics_capabilities`, `create_vertex_declarations`,
-   `create_graphics_device`, `startup_graphics`; `graphics_lock_initialize.S`,
-   `shader_pair_create.S`, `graphics_capabilities.S`, `vertex_declarations.S`,
-   `device_create.S`, `graphics_startup.S`; completes all
-   `Decomp/native/{graphics,device,vertex}_*.S` routines), and model-viewer
+   `create_graphics_device`, `release_graphics_device`, `startup_graphics`,
+   `flush_texture_resource_manager`, `setup_eadb_model`;
+   `graphics_lock_initialize.S`, `shader_pair_create.S`,
+   `graphics_capabilities.S`, `vertex_declarations.S`, `device_create.S`,
+   `device_release.S`, `graphics_startup.S`, `resource_manager_flush.S`,
+   `eadb_setup.S`; completes all
+   `Decomp/native/{graphics,device,vertex,eadb}_*.S` routines), and model-viewer
    transform & overlay/bone/controller update (`update_model_viewer_transform`,
    `update_model_viewer_overlay`; `source-2043`, `model_viewer_overlay_text.S`;
    completes all `Decomp/native/model_*.S` routines).

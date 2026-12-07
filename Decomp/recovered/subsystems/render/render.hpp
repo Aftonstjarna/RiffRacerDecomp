@@ -2828,4 +2828,178 @@ void update_model_viewer_overlay(ModelViewerOverlayState& state,
                                  float tick_scale,
                                  const ModelViewerOverlayHooks& hooks = {});
 
+// ---------------------------------------------------------------------------
+// Consolidated Device Release, Record24 Vector Growth/Insertion, Texture
+// Resource Flush, and EADB Model Asset Setup (6)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::uint32_t kDdsMagic = 0x20534444u;        // "DDS "
+inline constexpr std::uint32_t kPngSignatureLo = 0x474e5089u;  // \x89PNG
+inline constexpr std::uint32_t kPngSignatureHi = 0x0a1a0a0du;  // \r\n\x1a\n
+inline constexpr std::uint32_t kDdsCaps2CubeMap = 0x200u;      // DDSCAPS2_CUBEMAP
+inline constexpr std::uint32_t kEadbMagic = 0x42444145u;       // "EADB"
+inline constexpr std::uint32_t kEadbVersion = 0x26u;
+inline constexpr float kEadbHalfExtentScale = 0.5f;            // 0xa06508
+
+struct GraphicsReleasable;
+
+struct GraphicsReleasableVtable {
+    void (*on_device_lost)(GraphicsReleasable* self) = nullptr; // +0x04
+};
+
+struct GraphicsReleasable {
+    const GraphicsReleasableVtable* vtable = nullptr;
+    void* user_data = nullptr;
+};
+
+struct GraphicsDeviceReleaseState {
+    DeviceResources resources{};                             // +0x7c, +0x214..+0x22c, +0x420..+0x484
+    DeviceTextureCache* texture_cache = nullptr;             // cleared via 0x4add20
+    std::uint8_t device_lost_a74 = 0;                        // +0xa74 (set to 1 on completion)
+    GraphicsReleasable** registered_begin_a78 = nullptr;     // +0xa78
+    GraphicsReleasable** registered_end_a7c = nullptr;       // +0xa7c
+    void* lock_a84 = nullptr;                                // +0xa84 (CRITICAL_SECTION)
+    GraphicsReleasable* manager_bfcd0c = nullptr;            // [0xbfcd0c]
+};
+
+struct GraphicsDeviceReleaseHooks {
+    GraphicsCriticalSectionHooks lock_hooks{};
+    void (*clear_texture_cache)(GraphicsDeviceReleaseState& state, void* user_data) = nullptr;
+    void (*release_queries)(DeviceResources& device, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct Record24VectorHooks {
+    GraphicsVectorHooks storage_hooks{};
+    void (*length_error)(const char* message, void* user_data) = nullptr;
+    void (*reallocate_override)(Record24Vector& vec,
+                                std::uint32_t new_capacity,
+                                void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+struct TextureSlotTarget {
+    std::uint32_t header_00 = 0;
+    std::uint32_t header_04 = 0;
+    ComResource* texture_08 = nullptr; // +0x08
+};
+
+// Portable 64-bit representation of the 24-byte texture flush queue record
+// processed by Decomp/native/resource_manager_flush.S (VA 0x542f80).
+struct TextureFlushRecord {
+    TextureSlotTarget* target = nullptr;    // +0x00
+    ComResource* obsolete_com = nullptr;    // +0x04
+    const std::uint8_t* payload = nullptr;  // +0x08
+    std::uint32_t payload_size = 0;         // +0x0c
+    std::uint32_t delay_frames = 0;         // +0x10
+    std::uint32_t field_14 = 0;             // +0x14
+};
+
+struct TextureResourceManagerState {
+    GraphicsDevice* device_00 = nullptr;                // +0x00
+    void* inner_lock_08 = nullptr;                      // +0x08 (producer CRITICAL_SECTION)
+    void* outer_lock_20 = nullptr;                      // +0x20 (queue CRITICAL_SECTION)
+    std::vector<TextureFlushRecord> incoming_records_38; // +0x38..+0x43
+    std::vector<ComResource*> incoming_releases_44;      // +0x44..+0x4f
+    std::vector<TextureFlushRecord> active_records_50;   // +0x50..+0x5b
+    std::vector<ComResource*> active_releases_5c;        // +0x5c..+0x67
+    std::vector<TextureFlushRecord> retained_records_68; // +0x68..+0x73
+    std::uint8_t shutting_down_74 = 0;                  // +0x74 (wsGraphics +0x414)
+    GraphicsDevice* graphics_device_ex_7c = nullptr;    // [0xbfcc44]+0x7c (null => MANAGED pool)
+};
+
+struct TextureResourceFlushHooks {
+    GraphicsCriticalSectionHooks lock_hooks{};
+    std::int32_t (*create_cube_texture_from_memory)(GraphicsDevice* device,
+                                                    const void* src_data,
+                                                    std::uint32_t src_data_size,
+                                                    ComResource** out_cube_texture,
+                                                    void* user_data) = nullptr;
+    std::int32_t (*create_texture_from_memory_ex)(GraphicsDevice* device,
+                                                  const void* src_data,
+                                                  std::uint32_t src_data_size,
+                                                  std::uint32_t width,
+                                                  std::uint32_t height,
+                                                  std::uint32_t mip_levels,
+                                                  std::uint32_t usage,
+                                                  std::uint32_t format,
+                                                  std::uint32_t pool,
+                                                  std::uint32_t filter,
+                                                  std::uint32_t mip_filter,
+                                                  std::uint32_t color_key,
+                                                  void* src_info,
+                                                  void* palette,
+                                                  ComResource** out_texture,
+                                                  void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// Subset of the EADB model resource object populated by Decomp/native/eadb_setup.S
+// (VA 0x5249a0). Raw binary header offsets follow the original 32-bit file format.
+struct EadbModelState {
+    const std::uint8_t* raw_data_3c = nullptr;          // +0x3c
+    const std::uint8_t* header_44 = nullptr;            // +0x44
+    const std::uint8_t* section_48 = nullptr;           // +0x48 (base + header[+0x44])
+    const std::uint8_t* optional_section_4c = nullptr;  // +0x4c (base + header[+0x48] if [0x10]!=0)
+    const std::uint8_t* section_50 = nullptr;           // +0x50 (base + header[+0x54])
+    const std::uint8_t* section_54 = nullptr;           // +0x54 (base + header[+0x4c])
+    const std::uint8_t* section_58 = nullptr;           // +0x58 (base + header[+0x58])
+    const std::uint8_t* section_5c = nullptr;           // +0x5c (base + header[+0x5c])
+    const std::uint8_t* section_60 = nullptr;           // +0x60 (base + header[+0x60])
+    std::uint8_t* visibility_bits_64 = nullptr;         // +0x64 (alloc ((count_14>>3)+1), 0xff)
+    std::uint32_t field_68 = 0;                         // +0x68 (header[+0x7c])
+    float bounding_radius_6c = 0.0f;                    // +0x6c (sqrt(||half_extents||^2))
+};
+
+struct EadbSetupHooks {
+    void* (*allocate_bytes)(std::size_t bytes, void* user_data) = nullptr;
+    void* (*memset_bytes)(void* dst, int value, std::size_t bytes, void* user_data) = nullptr;
+    float (*sqrt_float)(float value, void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// Decomp/native/device_release.S (VA 0x4a6330..0x4a6551): skips when device_ex_7c is
+// non-null; otherwise clears texture cache (0x4add20), locks +0xa84, notifies registered
+// listeners (+0xa78..+0xa7c) and manager ([0xbfcd0c]) via vtable +0x04, releases queries
+// (0x4a4d20), colour/depth/effect/aux/scratch COM pointers in exact load-before-clear order,
+// zeroes +0x220..+0x22c, sets device_lost_a74 = 1, and unlocks +0xa84.
+void release_graphics_device(GraphicsDeviceReleaseState& state,
+                             const GraphicsDeviceReleaseHooks& hooks = {});
+
+// Decomp/native/record24_reallocate.S (VA 0x4b2840..0x4b28d0): allocates storage for
+// new_capacity 24-byte records, copies [begin, end) via copy_record24_range (0x4b3e40),
+// deletes old non-null storage, and updates begin/end/capacity_end.
+void reallocate_record24_vector(Record24Vector& vec,
+                                std::uint32_t new_capacity,
+                                const GraphicsVectorHooks& hooks = {});
+
+// Decomp/native/record24_ensure_spare.S (VA 0x4b28d0..0x4b2962): ensures at least one
+// spare 24-byte record slot, invoking length_error("vector<T> too long") on overflow and
+// growing capacity by 1.5x (clamped to required) via reallocate_record24_vector (0x4b2840).
+void ensure_record24_spare(Record24Vector& vec,
+                           std::uint32_t unused_arg = 0u,
+                           const Record24VectorHooks& hooks = {});
+
+// Decomp/native/record24_insert_range.S (VA 0x5433a0..0x5434ed): inserts [first, last)
+// of 24-byte records at pos into vec via reallocation (0x543310/0x543360/0x4b3e40) or
+// in-place append + GCD-cycle rotation (0x4b3e40/0x5434f0).
+void insert_record24_range(Record24Vector& vec,
+                           std::uint8_t* pos,
+                           const void* first,
+                           const void* last,
+                           const Record24VectorHooks& hooks = {});
+
+// Decomp/native/resource_manager_flush.S (VA 0x542f80..0x5431ba): swaps pending texture
+// upload & COM-release queues under outer/inner locks, deduplicates retained payloads,
+// merges retained entries, requeues delayed entries, uploads DDS/PNG/other textures via
+// D3DXCreateCubeTextureFromFileInMemory or D3DXCreateTextureFromFileInMemoryEx, releases
+// obsolete & queued COM handles, clears active queues, and releases outer lock.
+void flush_texture_resource_manager(TextureResourceManagerState& state,
+                                    const TextureResourceFlushHooks& hooks = {});
+
+// Decomp/native/eadb_setup.S (VA 0x5249a0): validates EADB magic ("EADB") and version
+// (0x26) plus non-zero header counts, resolves 7 section pointers, allocates and 0xff-fills
+// the visibility bitset, copies field +0x7c, and computes half-extent bounding sphere radius.
+bool setup_eadb_model(EadbModelState& model, const EadbSetupHooks& hooks = {});
+
 } // namespace rr::recovered::render

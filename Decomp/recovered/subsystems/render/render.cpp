@@ -5098,4 +5098,421 @@ void update_model_viewer_overlay(ModelViewerOverlayState& state,
     }
 }
 
+namespace {
+
+inline std::uint32_t read_le32_bytes(const std::uint8_t* ptr) {
+    return static_cast<std::uint32_t>(ptr[0]) |
+           (static_cast<std::uint32_t>(ptr[1]) << 8u) |
+           (static_cast<std::uint32_t>(ptr[2]) << 16u) |
+           (static_cast<std::uint32_t>(ptr[3]) << 24u);
+}
+
+inline float read_le_f32_bytes(const std::uint8_t* ptr) {
+    const std::uint32_t bits = read_le32_bytes(ptr);
+    float out = 0.0f;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+inline std::uint32_t record24_span_count_u32(const std::uint8_t* first,
+                                             const std::uint8_t* last) {
+    if (first == nullptr || last == nullptr || last <= first) {
+        return 0u;
+    }
+    const std::size_t bytes = static_cast<std::size_t>(last - first);
+    return static_cast<std::uint32_t>(bytes / kRecord24Stride);
+}
+
+} // namespace
+
+void release_graphics_device(GraphicsDeviceReleaseState& state,
+                             const GraphicsDeviceReleaseHooks& hooks) {
+    if (state.resources.resource_07c != nullptr) {
+        return;
+    }
+
+    if (hooks.clear_texture_cache != nullptr) {
+        hooks.clear_texture_cache(state, hooks.user_data);
+    } else if (state.texture_cache != nullptr) {
+        clear_device_texture_cache(*state.texture_cache, 0u);
+    }
+
+    if (hooks.lock_hooks.enter_lock != nullptr) {
+        hooks.lock_hooks.enter_lock(state.lock_a84, hooks.lock_hooks.user_data);
+    }
+
+    for (std::size_t idx = 0u;; ++idx) {
+        if (state.registered_begin_a78 == nullptr ||
+            state.registered_end_a7c == nullptr ||
+            state.registered_end_a7c <= state.registered_begin_a78) {
+            break;
+        }
+        const std::size_t count =
+            static_cast<std::size_t>(state.registered_end_a7c - state.registered_begin_a78);
+        if (idx >= count) {
+            break;
+        }
+        GraphicsReleasable* const entry = state.registered_begin_a78[idx];
+        if (entry != nullptr && entry->vtable != nullptr &&
+            entry->vtable->on_device_lost != nullptr) {
+            entry->vtable->on_device_lost(entry);
+        }
+    }
+
+    if (state.manager_bfcd0c != nullptr && state.manager_bfcd0c->vtable != nullptr &&
+        state.manager_bfcd0c->vtable->on_device_lost != nullptr) {
+        state.manager_bfcd0c->vtable->on_device_lost(state.manager_bfcd0c);
+    }
+
+    if (hooks.release_queries != nullptr) {
+        hooks.release_queries(state.resources, hooks.user_data);
+    } else {
+        release_device_queries(state.resources);
+    }
+
+    // Two interleaved colour target pairs: +0x428,+0x420 then +0x42c,+0x424.
+    for (std::size_t i = 0u; i != 2u; ++i) {
+        ComResource* current = state.resources.resources_420[i + 2u];
+        release_com(current);
+        current = advance_com(state.resources.resources_420[i + 2u],
+                              state.resources.resources_420[i]);
+        release_com(current);
+        state.resources.resources_420[i] = nullptr;
+    }
+
+    ComResource** const target_chain[] = {
+        &state.resources.resource_430,
+        &state.resources.resource_438,
+        &state.resources.resource_434,
+        &state.resources.resource_440,
+        &state.resources.resource_43c,
+        &state.resources.resource_448,
+        &state.resources.resource_444,
+    };
+    ComResource* current = *target_chain[0];
+    release_com(current);
+    for (std::size_t i = 0u; i + 1u < sizeof(target_chain) / sizeof(target_chain[0]); ++i) {
+        current = advance_com(*target_chain[i], *target_chain[i + 1u]);
+        release_com(current);
+    }
+    *target_chain[sizeof(target_chain) / sizeof(target_chain[0]) - 1u] = nullptr;
+
+    // Separate scratch buffer release chain: +0x21c, +0x218, +0x214.
+    current = state.resources.resource_21c;
+    release_com(current);
+    current = advance_com(state.resources.resource_21c, state.resources.resource_218);
+    release_com(current);
+    current = advance_com(state.resources.resource_218, state.resources.resource_214);
+    release_com(current);
+    state.resources.resource_214 = nullptr;
+
+    for (auto& word : state.resources.state_220) {
+        word = 0u;
+    }
+    state.device_lost_a74 = 1u;
+
+    if (hooks.lock_hooks.leave_lock != nullptr) {
+        hooks.lock_hooks.leave_lock(state.lock_a84, hooks.lock_hooks.user_data);
+    }
+}
+
+void reallocate_record24_vector(Record24Vector& vec,
+                                std::uint32_t new_capacity,
+                                const GraphicsVectorHooks& hooks) {
+    std::uint8_t* const storage =
+        static_cast<std::uint8_t*>(allocate_record24_storage(new_capacity, hooks));
+    if (new_capacity != 0u && storage == nullptr) {
+        return;
+    }
+
+    copy_record24_range(vec.begin, vec.end, storage);
+
+    const std::uint32_t used_count = record24_span_count_u32(vec.begin, vec.end);
+    if (vec.begin != nullptr) {
+        deallocate_graphics_vector_storage(vec.begin, hooks);
+    }
+
+    const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(storage);
+    vec.begin = storage;
+    vec.capacity_end = reinterpret_cast<std::uint8_t*>(
+        base + static_cast<std::size_t>(new_capacity) * kRecord24Stride);
+    vec.end = reinterpret_cast<std::uint8_t*>(
+        base + static_cast<std::size_t>(used_count) * kRecord24Stride);
+}
+
+void ensure_record24_spare(Record24Vector& vec,
+                           std::uint32_t unused_arg,
+                           const Record24VectorHooks& hooks) {
+    (void)unused_arg;
+    const std::uint32_t spare = record24_span_count_u32(vec.end, vec.capacity_end);
+    if (spare >= 1u) {
+        return;
+    }
+
+    const std::uint32_t size = record24_span_count_u32(vec.begin, vec.end);
+    if (kRecord24MaxCount - size < 1u) {
+        if (hooks.length_error != nullptr) {
+            hooks.length_error("vector<T> too long", hooks.user_data);
+        }
+        return;
+    }
+
+    const std::uint32_t required = size + 1u;
+    const std::uint32_t capacity = record24_span_count_u32(vec.begin, vec.capacity_end);
+    const std::uint32_t half = capacity >> 1u;
+    std::uint32_t new_capacity =
+        (kRecord24MaxCount - half >= capacity) ? (capacity + half) : 0u;
+    if (new_capacity < required) {
+        new_capacity = required;
+    }
+
+    if (hooks.reallocate_override != nullptr) {
+        hooks.reallocate_override(vec, new_capacity, hooks.user_data);
+    } else {
+        reallocate_record24_vector(vec, new_capacity, hooks.storage_hooks);
+    }
+}
+
+void insert_record24_range(Record24Vector& vec,
+                           std::uint8_t* pos,
+                           const void* first,
+                           const void* last,
+                           const Record24VectorHooks& hooks) {
+    const auto* const first_bytes = static_cast<const std::uint8_t*>(first);
+    const auto* const last_bytes = static_cast<const std::uint8_t*>(last);
+    const std::uint32_t count = record24_span_count_u32(first_bytes, last_bytes);
+    if (count == 0u) {
+        return;
+    }
+
+    const std::uint32_t spare = record24_span_count_u32(vec.end, vec.capacity_end);
+    if (spare < count) {
+        const std::uint32_t old_size = record24_span_count_u32(vec.begin, vec.end);
+        if (kRecord24MaxCount - old_size < count) {
+            if (hooks.length_error != nullptr) {
+                hooks.length_error("vector<T> too long", hooks.user_data);
+            }
+            return;
+        }
+
+        const std::uint32_t required = old_size + count;
+        const std::uint32_t capacity = record24_span_count_u32(vec.begin, vec.capacity_end);
+        const std::uint32_t half = capacity >> 1u;
+        std::uint32_t new_capacity =
+            (kRecord24MaxCount - half >= capacity) ? (capacity + half) : 0u;
+        if (new_capacity < required) {
+            new_capacity = required;
+        }
+
+        std::uint8_t* const storage = static_cast<std::uint8_t*>(
+            allocate_record24_storage(new_capacity, hooks.storage_hooks));
+        if (new_capacity != 0u && storage == nullptr) {
+            return;
+        }
+
+        std::uint8_t* const after_prefix = copy_record24_range(vec.begin, pos, storage);
+        std::uint8_t* const after_inserted = copy_record24_range(first_bytes, last_bytes, after_prefix);
+        copy_record24_range(pos, vec.end, after_inserted);
+
+        const std::uint32_t new_size = count + record24_span_count_u32(vec.begin, vec.end);
+        if (vec.begin != nullptr) {
+            deallocate_graphics_vector_storage(vec.begin, hooks.storage_hooks);
+        }
+
+        const std::uintptr_t base = reinterpret_cast<std::uintptr_t>(storage);
+        vec.begin = storage;
+        vec.capacity_end = reinterpret_cast<std::uint8_t*>(
+            base + static_cast<std::size_t>(new_capacity) * kRecord24Stride);
+        vec.end = reinterpret_cast<std::uint8_t*>(
+            base + static_cast<std::size_t>(new_size) * kRecord24Stride);
+        return;
+    }
+
+    copy_record24_range(first_bytes, last_bytes, vec.end);
+    std::uint8_t* const old_end = vec.end;
+    const std::size_t added_bytes = static_cast<std::size_t>(count) * kRecord24Stride;
+    std::uint8_t* const new_end = old_end + added_bytes;
+    if (pos != old_end && old_end != new_end) {
+        rotate_record24_range(pos, old_end, new_end);
+    }
+    vec.end = new_end;
+}
+
+void flush_texture_resource_manager(TextureResourceManagerState& state,
+                                    const TextureResourceFlushHooks& hooks) {
+    if (hooks.lock_hooks.enter_lock != nullptr) {
+        hooks.lock_hooks.enter_lock(state.outer_lock_20, hooks.lock_hooks.user_data);
+        hooks.lock_hooks.enter_lock(state.inner_lock_08, hooks.lock_hooks.user_data);
+    }
+
+    state.active_records_50.swap(state.incoming_records_38);
+    state.active_releases_5c.swap(state.incoming_releases_44);
+
+    if (hooks.lock_hooks.leave_lock != nullptr) {
+        hooks.lock_hooks.leave_lock(state.inner_lock_08, hooks.lock_hooks.user_data);
+    }
+
+    // Clear duplicate payload ownership and delay count on retained entries matching active targets.
+    for (const auto& active : state.active_records_50) {
+        for (auto& retained : state.retained_records_68) {
+            if (retained.target == active.target) {
+                retained.payload = nullptr;
+                retained.delay_frames = 0u;
+            }
+        }
+    }
+
+    state.active_records_50.insert(state.active_records_50.end(),
+                                   state.retained_records_68.begin(),
+                                   state.retained_records_68.end());
+    state.retained_records_68.clear();
+
+    for (auto& rec : state.active_records_50) {
+        if (rec.delay_frames != 0u) {
+            --rec.delay_frames;
+            state.retained_records_68.push_back(rec);
+            continue;
+        }
+
+        if (rec.payload != nullptr) {
+            if (rec.obsolete_com == nullptr && state.shutting_down_74 == 0u) {
+                std::uint32_t image_type = 2u;
+                if (rec.payload_size >= 4u) {
+                    const std::uint32_t magic0 = read_le32_bytes(rec.payload);
+                    if (magic0 == kDdsMagic) {
+                        image_type = 4u;
+                    } else if (rec.payload_size >= 8u &&
+                               magic0 == kPngSignatureLo &&
+                               read_le32_bytes(rec.payload + 4u) == kPngSignatureHi) {
+                        image_type = 3u;
+                    }
+                }
+
+                std::uint32_t mip_levels = 1u;
+                bool uploaded_cube = false;
+                if (image_type == 4u) {
+                    const std::uint32_t dds_mips =
+                        (rec.payload_size >= 0x20u) ? read_le32_bytes(rec.payload + 0x1cu) : 0u;
+                    mip_levels = (dds_mips != 0u) ? dds_mips : 1u;
+                    const std::uint32_t dds_caps2 =
+                        (rec.payload_size >= 0x74u) ? read_le32_bytes(rec.payload + 0x70u) : 0u;
+                    if ((dds_caps2 & kDdsCaps2CubeMap) != 0u) {
+                        ComResource* cube_texture = nullptr;
+                        if (hooks.create_cube_texture_from_memory != nullptr) {
+                            hooks.create_cube_texture_from_memory(state.device_00,
+                                                                  rec.payload,
+                                                                  rec.payload_size,
+                                                                  &cube_texture,
+                                                                  hooks.user_data);
+                        }
+                        if (rec.target != nullptr) {
+                            rec.target->texture_08 = cube_texture;
+                        }
+                        uploaded_cube = true;
+                    }
+                }
+
+                if (!uploaded_cube) {
+                    const std::uint32_t pool =
+                        (state.graphics_device_ex_7c == nullptr) ? kD3dPoolManaged : kD3dPoolDefault;
+                    if (hooks.create_texture_from_memory_ex != nullptr) {
+                        hooks.create_texture_from_memory_ex(
+                            state.device_00,
+                            rec.payload,
+                            rec.payload_size,
+                            kD3dxDefaultNonPow2,
+                            kD3dxDefaultNonPow2,
+                            mip_levels,
+                            0u,
+                            0u,
+                            pool,
+                            kD3dxDefault,
+                            kD3dxDefault,
+                            0u,
+                            nullptr,
+                            nullptr,
+                            (rec.target != nullptr) ? &rec.target->texture_08 : nullptr,
+                            hooks.user_data);
+                    }
+                }
+            }
+            // Original .L543151 skips COM release whenever payload != nullptr.
+            continue;
+        }
+
+        if (rec.obsolete_com != nullptr) {
+            release_com(rec.obsolete_com);
+            rec.obsolete_com = nullptr;
+        }
+    }
+
+    for (ComResource* resource : state.active_releases_5c) {
+        release_com(resource);
+    }
+
+    state.active_records_50.clear();
+    state.active_releases_5c.clear();
+
+    if (hooks.lock_hooks.leave_lock != nullptr) {
+        hooks.lock_hooks.leave_lock(state.outer_lock_20, hooks.lock_hooks.user_data);
+    }
+}
+
+bool setup_eadb_model(EadbModelState& model, const EadbSetupHooks& hooks) {
+    const std::uint8_t* const base = model.raw_data_3c;
+    model.header_44 = base;
+
+    if (base == nullptr || read_le32_bytes(base) != kEadbMagic ||
+        read_le32_bytes(base + 0x04u) != kEadbVersion) {
+        model.header_44 = nullptr;
+        return false;
+    }
+
+    const std::uint32_t count_0c = read_le32_bytes(base + 0x0cu);
+    const std::uint32_t count_18 = read_le32_bytes(base + 0x18u);
+    const std::uint32_t count_14 = read_le32_bytes(base + 0x14u);
+    if (count_0c == 0u || count_18 == 0u || count_14 == 0u) {
+        // Original jumps to fail without clearing header_44.
+        return false;
+    }
+
+    model.section_48 = base + read_le32_bytes(base + 0x44u);
+    model.optional_section_4c =
+        (read_le32_bytes(base + 0x10u) != 0u) ? (base + read_le32_bytes(base + 0x48u)) : nullptr;
+    model.section_50 = base + read_le32_bytes(base + 0x54u);
+    model.section_54 = base + read_le32_bytes(base + 0x4cu);
+    model.section_58 = base + read_le32_bytes(base + 0x58u);
+    model.section_5c = base + read_le32_bytes(base + 0x5cu);
+    model.section_60 = base + read_le32_bytes(base + 0x60u);
+
+    const std::size_t bitset_bytes = static_cast<std::size_t>((count_14 >> 3u) + 1u);
+    void* const bits = (hooks.allocate_bytes != nullptr)
+                           ? hooks.allocate_bytes(bitset_bytes, hooks.user_data)
+                           : ::operator new(bitset_bytes, std::nothrow);
+    model.visibility_bits_64 = static_cast<std::uint8_t*>(bits);
+    if (hooks.memset_bytes != nullptr) {
+        hooks.memset_bytes(bits, 0xff, bitset_bytes, hooks.user_data);
+    } else if (bits != nullptr) {
+        std::memset(bits, 0xff, bitset_bytes);
+    }
+
+    const std::uint8_t* const hdr = model.header_44;
+    model.field_68 = read_le32_bytes(hdr + 0x7cu);
+
+    const float extent_x = read_le_f32_bytes(hdr + 0x64u);
+    const float extent_y = read_le_f32_bytes(hdr + 0x68u);
+    const float extent_z = read_le_f32_bytes(hdr + 0x6cu);
+    const float half_y = extent_y * kEadbHalfExtentScale;
+    const float half_x = extent_x * kEadbHalfExtentScale;
+    const float sum_xy = (half_y * half_y) + (half_x * half_x);
+    const float half_z = extent_z * kEadbHalfExtentScale;
+    const float sum_xyz = sum_xy + (half_z * half_z);
+
+    model.bounding_radius_6c =
+        (hooks.sqrt_float != nullptr)
+            ? hooks.sqrt_float(sum_xyz, hooks.user_data)
+            : static_cast<float>(std::sqrt(static_cast<double>(sum_xyz)));
+    return true;
+}
+
 } // namespace rr::recovered::render
