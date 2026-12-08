@@ -2591,4 +2591,17 @@ std::uint32_t page_header_stream_id_le32(const OggPageHeaderView* view) {
     return (value << 8u) | header[14];
 }
 
+// Original loop VA 0x4f91f0..0x4f9212 inside FLAC wrapper VA 0x4f9080,
+// Decomp/recovered/flac-pcm/.
+std::uint32_t flac_channel_zero(const std::int16_t* input,
+                                std::uint32_t byte_count,
+                                float* output) {
+    const std::uint32_t words = byte_count >> 1u;
+    std::uint32_t produced = 0u;
+    for (std::uint32_t i = 0u; i < words; i += 2u) {
+        output[produced++] = static_cast<float>(input[i]) * kFlacPcmScale;
+    }
+    return produced;
+}
+
 } // namespace rr::recovered::decode_worker

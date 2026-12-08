@@ -1,6 +1,7 @@
 #include "core.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <new>
 
@@ -1588,6 +1589,69 @@ void* shared_return_ecx(void* self) {
 
 const void* shared_return_ecx(const void* self) {
     return self;
+}
+
+// Original VA 0x452CA0, RVA 0x52CA0, source-1889, Decomp/native/narrow_format_variadic.S.
+int narrow_format_vlist(char* destination,
+                        std::size_t size,
+                        const char* format,
+                        std::va_list arguments,
+                        const NarrowFormatHooks& hooks) {
+    int result = -1;
+    if (size != 0u) {
+        std::va_list write_args;
+        va_copy(write_args, arguments);
+        if (hooks.vsnprintf_s != nullptr) {
+            result = hooks.vsnprintf_s(destination,
+                                       size,
+                                       static_cast<std::size_t>(-1),
+                                       format,
+                                       write_args,
+                                       hooks.user_data);
+        } else if (destination != nullptr) {
+            const int written = std::vsnprintf(destination, size, format, write_args);
+            if (written >= 0 && static_cast<std::size_t>(written) < size) {
+                result = written;
+            } else {
+                result = -1;
+            }
+        }
+        va_end(write_args);
+    }
+    if (result == -1) {
+        std::va_list length_args;
+        va_copy(length_args, arguments);
+        if (hooks.vscprintf != nullptr) {
+            result = hooks.vscprintf(format, length_args, hooks.user_data);
+        } else {
+            result = std::vsnprintf(nullptr, 0u, format, length_args);
+        }
+        va_end(length_args);
+    }
+    return result;
+}
+
+int narrow_format_variadic_with_hooks(const NarrowFormatHooks& hooks,
+                                      char* destination,
+                                      std::size_t size,
+                                      const char* format,
+                                      ...) {
+    std::va_list arguments;
+    va_start(arguments, format);
+    const int result = narrow_format_vlist(destination, size, format, arguments, hooks);
+    va_end(arguments);
+    return result;
+}
+
+int narrow_format_variadic(char* destination,
+                           std::size_t size,
+                           const char* format,
+                           ...) {
+    std::va_list arguments;
+    va_start(arguments, format);
+    const int result = narrow_format_vlist(destination, size, format, arguments, {});
+    va_end(arguments);
+    return result;
 }
 
 } // namespace rr::recovered::core

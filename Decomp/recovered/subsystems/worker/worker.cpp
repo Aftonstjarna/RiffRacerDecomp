@@ -2553,21 +2553,32 @@ namespace {
 
 constexpr std::uint32_t kWorkerThreadEntryAddress = 0x0048dc50u;
 
-void destroy_queued_record40_text(WorkerQueuedRecord40& entry,
-                                  const WorkerQueueProcessHooks& hooks) {
-    if (entry.text.capacity >= 16u) {
-        void* heap_ptr = nullptr;
-        std::memcpy(&heap_ptr, entry.text.buffer, sizeof(heap_ptr));
-        if (hooks.deallocate_text != nullptr) {
-            hooks.deallocate_text(heap_ptr, hooks.user_data);
-        } else {
-            ::operator delete(heap_ptr);
-        }
+} // namespace
+
+// Original VA 0x507f60..0x507fa2, RVA 0x107f60, Decomp/native/narrow_record40_range_destroy.S.
+void destroy_worker_queue_record40_range(WorkerQueuedRecord40* first,
+                                         WorkerQueuedRecord40* last,
+                                         const WorkerRecord40DestroyHooks& hooks) {
+    if (first == last) {
+        return;
     }
-    entry.text.capacity = 15u;
-    entry.text.length = 0u;
-    entry.text.buffer[0] = 0u;
+    for (WorkerQueuedRecord40* it = first; it != last; ++it) {
+        if (it->text.capacity >= 16u) {
+            void* heap_ptr = nullptr;
+            std::memcpy(&heap_ptr, it->text.buffer, sizeof(heap_ptr));
+            if (hooks.deallocate_text != nullptr) {
+                hooks.deallocate_text(heap_ptr, hooks.user_data);
+            } else {
+                ::operator delete(heap_ptr);
+            }
+        }
+        it->text.capacity = 15u;
+        it->text.length = 0u;
+        it->text.buffer[0] = 0u;
+    }
 }
+
+namespace {
 
 bool default_reallocate_request_u32_vector(RequestU32Vector& vec, std::uint32_t capacity) {
     std::uint32_t* new_storage = nullptr;
@@ -2736,10 +2747,9 @@ void process_worker_queue(std::uint32_t bucket_index,
         bucket.counter_08 = 0u;
         if (hooks.destroy_entry_range != nullptr) {
             hooks.destroy_entry_range(bucket.begin, bucket.end, hooks.user_data);
-        } else if (bucket.begin != nullptr && bucket.end != nullptr) {
-            for (WorkerQueuedRecord40* it = bucket.begin; it != bucket.end; ++it) {
-                destroy_queued_record40_text(*it, hooks);
-            }
+        } else {
+            destroy_worker_queue_record40_range(
+                bucket.begin, bucket.end, {hooks.deallocate_text, hooks.user_data});
         }
         bucket.end = bucket.begin;
     }
@@ -2765,11 +2775,8 @@ void process_worker_queue(std::uint32_t bucket_index,
 
     bucket.counter_04 = 0u;
     bucket.counter_08 = 0u;
-    if (bucket.begin != nullptr && bucket.end != nullptr) {
-        for (WorkerQueuedRecord40* it = bucket.begin; it != bucket.end; ++it) {
-            destroy_queued_record40_text(*it, hooks);
-        }
-    }
+    destroy_worker_queue_record40_range(
+        bucket.begin, bucket.end, {hooks.deallocate_text, hooks.user_data});
     bucket.end = bucket.begin;
 }
 

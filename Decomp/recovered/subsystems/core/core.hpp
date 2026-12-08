@@ -67,15 +67,18 @@
 //   - shared-noop-pop4                (VA 0x4141C0, RVA 0x141C0, shared_noop_pop4.S)
 //   - shared-zero-return              (VA 0x4142F0, RVA 0x142F0, shared_zero_return.S)
 //   - shared-return-ecx               (VA 0x4167E0, RVA 0x167E0, shared_return_ecx.S)
+//   - narrow-format-variadic          (VA 0x452CA0, RVA 0x52CA0, source-1889, narrow_format_variadic.S)
 //
 // Completes the byte-*, utf16-*, record6-*, record16-*, four-*, record32-*,
 // record36-*, record40-*, record52-*, block64-*, record88-*, record513-*,
 // record520-*, u32-*, fast-*, fixed-*, allocator-*, three-*, record-*,
-// random-*, float-*, object-*, pointer-*, and stream-* batch clusters, plus all
+// random-*, float-*, object-*, pointer-*, and stream-* batch clusters, plus
+// narrow-format-variadic (source-1889) and all
 // Decomp/native/{arena,pool,pool32,u16,u32,nested,handle,object,abs,float,sqrt,random,shared}_*.S
 // routines.
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 
@@ -1224,5 +1227,49 @@ std::uint32_t shared_zero_return();
 /// VA 0x4167E0, RVA 0x167E0, `Decomp/native/shared_return_ecx.S`).
 void* shared_return_ecx(void* self);
 const void* shared_return_ecx(const void* self);
+
+/// Explicit CRT formatting hooks for `narrow_format_vlist` /
+/// `narrow_format_variadic_with_hooks` (VA 0x452CA0, source-1889,
+/// `Decomp/native/narrow_format_variadic.S`). When null, standard
+/// `std::vsnprintf` reproduces `_vsnprintf_s(..., SIZE_MAX, ...)` truncation
+/// (`-1`) and `_vscprintf` untruncated length measurement.
+struct NarrowFormatHooks {
+    int (*vsnprintf_s)(char* destination,
+                       std::size_t size,
+                       std::size_t count,
+                       const char* format,
+                       std::va_list arguments,
+                       void* user_data) = nullptr; // IAT 0x92d3bc
+    int (*vscprintf)(const char* format,
+                     std::va_list arguments,
+                     void* user_data) = nullptr; // IAT 0x92d3a8
+    void* user_data = nullptr;
+};
+
+/// Formats into `destination[0..size)` via `_vsnprintf_s(destination, size,
+/// static_cast<std::size_t>(-1), format, args)` when `size != 0`, and falls
+/// back to `_vscprintf(format, args)` from the start of the argument list when
+/// `size == 0` or `_vsnprintf_s` returns exactly `-1` (original VA 0x452CA0,
+/// RVA 0x52CA0, source-1889, `Decomp/native/narrow_format_variadic.S`).
+int narrow_format_vlist(char* destination,
+                        std::size_t size,
+                        const char* format,
+                        std::va_list arguments,
+                        const NarrowFormatHooks& hooks = {});
+
+/// Variadic entry point for `narrow_format_vlist` with explicit hooks
+/// (VA 0x452CA0, source-1889).
+int narrow_format_variadic_with_hooks(const NarrowFormatHooks& hooks,
+                                      char* destination,
+                                      std::size_t size,
+                                      const char* format,
+                                      ...);
+
+/// Default cdecl-compatible variadic entry point matching Game.exe VA 0x452CA0
+/// (source-1889, `Decomp/native/narrow_format_variadic.S`).
+int narrow_format_variadic(char* destination,
+                           std::size_t size,
+                           const char* format,
+                           ...);
 
 } // namespace rr::recovered::core

@@ -3,6 +3,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -2660,6 +2661,139 @@ void test_shared_leaf_helpers() {
     assert(shared_return_ecx(sentinel) == sentinel);
 }
 
+void test_narrow_format_variadic() {
+    struct FormatTrace {
+        int calls = 0;
+        int order[2]{};
+        char* destination = nullptr;
+        std::size_t size = 0u;
+        std::size_t count = 0u;
+        const char* format[2]{};
+        std::uint32_t args[2][3]{};
+        int write_result = 0;
+        int length_result = 0;
+        bool writes = false;
+    };
+
+    auto hook_vsnprintf_s = [](char* dest,
+                               std::size_t size,
+                               std::size_t count,
+                               const char* format,
+                               std::va_list args,
+                               void* ud) -> int {
+        auto* t = static_cast<FormatTrace*>(ud);
+        const int idx = t->calls++;
+        t->order[idx] = 1;
+        t->destination = dest;
+        t->size = size;
+        t->count = count;
+        t->format[idx] = format;
+        std::va_list cursor;
+        va_copy(cursor, args);
+        for (int i = 0; i < 3; ++i) {
+            t->args[idx][i] = va_arg(cursor, std::uint32_t);
+        }
+        va_end(cursor);
+        if (t->writes && dest != nullptr && size != 0u) {
+            dest[0] = 'X';
+            if (size > 1u) {
+                dest[1] = '\0';
+            }
+        }
+        return t->write_result;
+    };
+    auto hook_vscprintf = [](const char* format, std::va_list args, void* ud) -> int {
+        auto* t = static_cast<FormatTrace*>(ud);
+        const int idx = t->calls++;
+        t->order[idx] = 2;
+        t->format[idx] = format;
+        std::va_list cursor;
+        va_copy(cursor, args);
+        for (int i = 0; i < 3; ++i) {
+            t->args[idx][i] = va_arg(cursor, std::uint32_t);
+        }
+        va_end(cursor);
+        return t->length_result;
+    };
+
+    static const char kFormat[] = "controlled %u %u %u";
+    const std::size_t sizes[] = {0u, 1u, 2u, 8u, 0xffffffffu};
+    const int write_results[] = {-1, -2, 0, 1, 127};
+    const int length_results[] = {-1, -2, 0, 35};
+
+    for (std::size_t sz : sizes) {
+        for (int wr : write_results) {
+            for (int lr : length_results) {
+                for (int mode = 0; mode < 3; ++mode) {
+                    char buf[12]{};
+                    for (int i = 0; i < 12; ++i) {
+                        buf[i] = static_cast<char>(0x40 + i);
+                    }
+                    char* const dest = (mode == 0) ? nullptr : (buf + 2);
+
+                    FormatTrace trace{};
+                    trace.write_result = wr;
+                    trace.length_result = lr;
+                    trace.writes = (mode == 2);
+
+                    NarrowFormatHooks hooks{};
+                    hooks.vsnprintf_s = hook_vsnprintf_s;
+                    hooks.vscprintf = hook_vscprintf;
+                    hooks.user_data = &trace;
+
+                    const int actual = narrow_format_variadic_with_hooks(
+                        hooks, dest, sz, kFormat, 0x11223344u, 0x89abcdefu, 0u);
+
+                    const int expected_calls = (sz == 0u) ? 1 : ((wr == -1) ? 2 : 1);
+                    const int expected_ret = (sz != 0u && wr != -1) ? wr : lr;
+                    assert(actual == expected_ret);
+                    assert(trace.calls == expected_calls);
+                    assert(trace.order[0] == (sz != 0u ? 1 : 2));
+                    if (expected_calls == 2) {
+                        assert(trace.order[1] == 2);
+                    }
+                    for (int i = 0; i < expected_calls; ++i) {
+                        assert(trace.format[i] == kFormat);
+                        assert(trace.args[i][0] == 0x11223344u);
+                        assert(trace.args[i][1] == 0x89abcdefu);
+                        assert(trace.args[i][2] == 0u);
+                    }
+                    if (sz != 0u) {
+                        assert(trace.destination == dest);
+                        assert(trace.size == sz);
+                        assert(trace.count == static_cast<std::size_t>(-1));
+                    }
+                    // Leading/trailing guards untouched.
+                    assert(buf[0] == static_cast<char>(0x40));
+                    assert(buf[1] == static_cast<char>(0x41));
+                    assert(buf[10] == static_cast<char>(0x4a));
+                    assert(buf[11] == static_cast<char>(0x4b));
+                    if (mode == 2 && sz >= 2u) {
+                        assert(buf[2] == 'X' && buf[3] == '\0');
+                    } else if (mode == 2 && sz == 1u) {
+                        assert(buf[2] == 'X' && buf[3] == static_cast<char>(0x43));
+                    } else {
+                        assert(buf[2] == static_cast<char>(0x42));
+                    }
+                }
+            }
+        }
+    }
+
+    // Default CRT formatting path (size == 0 measure, full fit, truncation fallback, null dest).
+    assert(narrow_format_variadic(nullptr, 0u, "riff %u %s", 42u, "racer") == 13);
+    assert(narrow_format_variadic(nullptr, 16u, "riff %u %s", 42u, "racer") == 13);
+    char out[16]{};
+    std::memset(out, 0x55, sizeof(out));
+    assert(narrow_format_variadic(out, sizeof(out), "riff %u %s", 42u, "racer") == 13);
+    assert(std::strcmp(out, "riff 42 racer") == 0);
+    assert(out[14] == 0x55 && out[15] == 0x55);
+
+    char small[5]{};
+    assert(narrow_format_variadic(small, sizeof(small), "riff %u %s", 42u, "racer") == 13);
+    assert(std::strcmp(small, "riff") == 0);
+}
+
 } // namespace
 
 int main() {
@@ -2708,6 +2842,7 @@ int main() {
     test_float_math_bridges();
     test_random_unit_float_and_random_range_float();
     test_shared_leaf_helpers();
-    std::printf("test-core: all 64 consolidated core routines passed\n");
+    test_narrow_format_variadic();
+    std::printf("test-core: all 65 consolidated core routines passed\n");
     return 0;
 }

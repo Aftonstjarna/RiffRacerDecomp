@@ -195,8 +195,10 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    (`construct_decode_worker`, `cleanup_decode_worker`,
    `scalar_deleting_destructor`, `decode_request_prepare`,
    `decode_worker_dispatch`), in-memory MP3 + ID3 and Ogg Vorbis + ping-pong
-   resample decode pipelines plus Ogg page header stream ID accessor
-   (`decode_mp3_buffer`, `decode_ogg_vorbis_buffer`,
+   resample decode pipelines, FLAC wrapper channel-0 PCM conversion slice
+   (`flac_channel_zero`, VA `0x4f91f0..0x4f9212`, `Decomp/recovered/flac-pcm/`),
+   plus Ogg page header stream ID accessor (`decode_mp3_buffer`,
+   `decode_ogg_vorbis_buffer`, `flac_channel_zero`,
    `page_header_stream_id_le32`), unified `0x6FC8`-byte `AudioDecoder`
    lifecycle (`create_audio_decoder`, `reset_format_state`,
    `get_name_buffers`, `update_name_state`, `clear_decoder_metadata`,
@@ -314,7 +316,7 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `Decomp/native/controller_indexed_float_get.S`, `controller_state_update.S`,
    and `input_pointer_update.S`; completes all
    `Decomp/native/{controller,input,font,unicode}_*.S` routines).
-10. **`worker/`** (`integrated`): consolidates 96 first-party worker thread
+10. **`worker/`** (`integrated`): consolidates 97 first-party worker thread
     lifecycle, secondary thread setup, wide service error action, application/
     embedded/state construction, singleton setup, main application-worker loop
     and stop orchestration, top-level PE & WinMain application entrypoints
@@ -342,7 +344,8 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `set_worker_resource_handle`, `update_worker_resource_states`,
     `update_worker_resource_parameter`, `worker_request`, `worker_frame_step`,
     `worker_frame_update`, `worker_frame_reset_buffers`,
-    `process_worker_queue`, `clear_record_range`, `reset_worker_slot`,
+    `destroy_worker_queue_record40_range`, `process_worker_queue`,
+    `clear_record_range`, `reset_worker_slot`,
     `clear_reference_range`, `reset_worker_record`, `dispatch_queue_record`,
     `collect_slot`, `flush_slot`, `prepare_cleanup`, `stop_cleanup`,
     `construct_worker_view`, `construct_worker_view_resource`,
@@ -393,12 +396,15 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `application_entry.S`, `worker_record12_copy_construct_range.S`,
     `worker_view_pointer_sort.S`, `worker_view_resource_construct.S`,
     `worker_resource_initialize.S`, `worker_initialize_resources.S`,
-    `worker_frame_update.S`, and `application_worker.S`; completes all
+    `worker_frame_update.S`, `application_worker.S`, and
+    `narrow_record40_range_destroy.S`; completes all
     `Decomp/native/worker_*.S`, `application_worker*.S`, `record12_*.S`,
-    `record68_*.S`, `request_*.S`, and `exe_*.S` routines, `nested-*`, and all
+    `record68_*.S`, `request_*.S`, and `exe_*.S` routines,
+    `narrow_record40_range_destroy.S`, `nested-*`, and all
     5 worker record vector reallocators).
-11. **`core/`** (`integrated`): consolidates 64 first-party byte/UTF-16 buffer
-    and big-endian stream utilities, fixed-stride opaque record
+11. **`core/`** (`integrated`): consolidates 65 first-party byte/UTF-16 buffer,
+    variadic formatting (`narrow_format_variadic` / `narrow_format_vlist`), and
+    big-endian stream utilities, fixed-stride opaque record
     copy/assign/init/compare/reallocate/growth routines, 16-bit and 32-bit
     vector storage/growth/append/resize/copy-assign/cleanup lifecycle and
     `vectorfast<T>` length-guard helpers, fixed-stride pool allocation, global
@@ -410,7 +416,9 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `cos`/`sin`/`pow`/`sqrt` bridges, shared no-op/zero/identity leaf thunks,
     and nested-descriptor/handle/pointer-range/object predicates
     (`byte_range_compare`, `byte_range_transform_callback`,
-    `byte_widen_terminated`, `utf16_terminated_length`, `record40_copy_assign`,
+    `byte_widen_terminated`, `utf16_terminated_length`, `narrow_format_variadic`
+    (`narrow_format_vlist` / `narrow_format_variadic_with_hooks`),
+    `record40_copy_assign`,
     `record40_range_copy`, `record40_vector_reallocate`,
     `copy_record520_range`, `construct_record520_range`,
     `copy_record513_range`, `copy_record36_range`, `record32_index_reference`,
@@ -437,10 +445,12 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
     `u32_range_memmove_end`, `u32_vector_copy_assign`,
     `u32_vector_cleanup_element`, and `u32_vector_range_cleanup`;
     `source-419`..`source-2225` (including `source-713`, `source-764`,
-    `source-1056`, `source-1873`, `source-1874`, and `source-1876`) plus
+    `source-1056`, `source-1873`, `source-1874`, `source-1876`, and
+    `source-1889`) plus
     `abs_float.S`, `arena_build_initial_block.S`, `arena_initialize_once.S`,
     `float_cos_precise_bridge.S`, `float_pow_precise_bridge.S`,
     `float_sin_precise_bridge.S`, `handle_record_flag10_present.S`,
+    `narrow_format_variadic.S`,
     `nested_primary_record_count.S`, `nested_record_count.S`,
     `nested_resource44_count.S`, `object_field78_present.S`,
     `pool32_table_initialize.S`, `pool32_chain_set_bitmap.S`,

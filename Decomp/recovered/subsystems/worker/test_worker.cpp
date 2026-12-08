@@ -6940,6 +6940,98 @@ void test_run_application_entry() {
     }
 }
 
+void test_destroy_worker_queue_record40_range() {
+    struct FreeLog {
+        std::vector<void*> freed;
+    } log{};
+    WorkerRecord40DestroyHooks hooks{};
+    hooks.deallocate_text = [](void* ptr, void* ud) {
+        static_cast<FreeLog*>(ud)->freed.push_back(ptr);
+    };
+    hooks.user_data = &log;
+
+    // 1. Empty ranges (null and non-null equal pointers) perform no work.
+    destroy_worker_queue_record40_range(nullptr, nullptr, hooks);
+    assert(log.freed.empty());
+
+    WorkerQueuedRecord40 recs[6]{};
+    auto fill_record = [](WorkerQueuedRecord40& r,
+                          std::uint32_t cap,
+                          std::uint32_t len,
+                          std::uint8_t fill_byte,
+                          void* heap_ptr,
+                          std::uint32_t tag) {
+        std::memset(r.text.buffer, fill_byte, sizeof(r.text.buffer));
+        if (heap_ptr != nullptr) {
+            std::memcpy(r.text.buffer, &heap_ptr, sizeof(heap_ptr));
+        }
+        r.text.length = len;
+        r.text.capacity = cap;
+        r.field_18 = tag + 1u;
+        r.second_1c = tag + 2u;
+        r.first_20 = tag + 3u;
+        r.field_24 = tag + 4u;
+    };
+
+    auto* ptr_a = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x10001000u));
+    auto* ptr_b = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x20002000u));
+    auto* ptr_c = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x30003000u));
+    auto* guard_ptr = reinterpret_cast<void*>(static_cast<std::uintptr_t>(0x40004000u));
+
+    // recs[0] and recs[5] are guards outside [first, last).
+    fill_record(recs[0], 32u, 18u, 0xA0u, guard_ptr, 0x100u);
+    fill_record(recs[1], 15u, 5u, 0xA1u, nullptr, 0x200u);          // inline (capacity < 16)
+    fill_record(recs[2], 16u, 16u, 0xA2u, ptr_a, 0x300u);           // heap boundary (capacity == 16)
+    fill_record(recs[3], 0u, 3u, 0xA3u, nullptr, 0x400u);           // inline (capacity == 0)
+    fill_record(recs[4], 0xffffffffu, 25u, 0xA4u, ptr_b, 0x500u);   // unsigned >= 16 (high bit set)
+    fill_record(recs[5], 64u, 20u, 0xA5u, ptr_c, 0x600u);
+
+    const WorkerQueuedRecord40 guard0_before = recs[0];
+    const WorkerQueuedRecord40 guard5_before = recs[5];
+
+    destroy_worker_queue_record40_range(&recs[1], &recs[1], hooks);
+    assert(log.freed.empty());
+    assert(recs[1].text.length == 5u && recs[1].text.buffer[0] == 0xA1u);
+
+    destroy_worker_queue_record40_range(&recs[1], &recs[5], hooks);
+    assert(log.freed.size() == 2u);
+    assert(log.freed[0] == ptr_a);
+    assert(log.freed[1] == ptr_b);
+
+    // Guards completely untouched.
+    assert(std::memcmp(&recs[0], &guard0_before, sizeof(WorkerQueuedRecord40)) == 0);
+    assert(std::memcmp(&recs[5], &guard5_before, sizeof(WorkerQueuedRecord40)) == 0);
+
+    // Visited records have capacity=15, length=0, buffer[0]=0; buffer[1..15] and +0x18..+0x27 preserved.
+    for (int i = 1; i <= 4; ++i) {
+        assert(recs[i].text.capacity == 15u);
+        assert(recs[i].text.length == 0u);
+        assert(recs[i].text.buffer[0] == 0u);
+        const std::uint32_t expected_tag = static_cast<std::uint32_t>((i + 1) * 0x100u);
+        assert(recs[i].field_18 == expected_tag + 1u);
+        assert(recs[i].second_1c == expected_tag + 2u);
+        assert(recs[i].first_20 == expected_tag + 3u);
+        assert(recs[i].field_24 == expected_tag + 4u);
+    }
+    for (std::size_t b = 1u; b < sizeof(recs[1].text.buffer); ++b) {
+        assert(recs[1].text.buffer[b] == 0xA1u);
+        assert(recs[3].text.buffer[b] == 0xA3u);
+    }
+    for (std::size_t b = sizeof(void*); b < sizeof(recs[2].text.buffer); ++b) {
+        assert(recs[2].text.buffer[b] == 0xA2u);
+        assert(recs[4].text.buffer[b] == 0xA4u);
+    }
+
+    // 2. Default ::operator delete path frees real heap allocation cleanly.
+    WorkerQueuedRecord40 live{};
+    void* real_buf = ::operator new(32u);
+    std::memcpy(live.text.buffer, &real_buf, sizeof(real_buf));
+    live.text.capacity = 31u;
+    live.text.length = 17u;
+    destroy_worker_queue_record40_range(&live, &live + 1);
+    assert(live.text.capacity == 15u && live.text.length == 0u && live.text.buffer[0] == 0u);
+}
+
 } // namespace
 
 int main() {
@@ -7001,6 +7093,7 @@ int main() {
     test_handle_display_request_case3();
     test_exe_entry();
     test_run_application_entry();
-    std::printf("test-worker: all 96 consolidated worker routines passed\n");
+    test_destroy_worker_queue_record40_range();
+    std::printf("test-worker: all 97 consolidated worker routines passed\n");
     return 0;
 }

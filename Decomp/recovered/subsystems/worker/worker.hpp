@@ -97,6 +97,7 @@
 //   - worker-frame-update                   (VA 0x4987C0, RVA 0x987C0, worker_frame_update.S)
 //   - worker-frame-reset-buffers            (VA 0x498C20, RVA 0x98C20, worker_frame_update.S)
 //   - application-worker                    (VA 0x5282E0, RVA 0x1272E0, application_worker.S)
+//   - narrow-record40-range-destroy         (VA 0x507F60, RVA 0x107F60, narrow_record40_range_destroy.S)
 //
 // Tier-3 classification: high_level_unmatched (0 compiler-built matching-byte credit).
 #include "../common/types.hpp"
@@ -1975,6 +1976,13 @@ struct WorkerQueueBucket {
     WorkerQueuedRecord40* capacity_end = nullptr; // original +0x14
 };
 
+/// Explicit deallocation hook for destroy_worker_queue_record40_range
+/// (VA 0x507f60, Decomp/native/narrow_record40_range_destroy.S).
+struct WorkerRecord40DestroyHooks {
+    void (*deallocate_text)(void* ptr, void* user_data) = nullptr; // operator delete IAT 0x92d4b0
+    void* user_data = nullptr;
+};
+
 /// Explicit hooks for process_worker_queue (VA 0x528930, Decomp/native/worker_queue.S).
 struct WorkerQueueProcessHooks {
     WorkerQueueContext* context = nullptr;               // original global 0xbfcc40
@@ -1984,7 +1992,7 @@ struct WorkerQueueProcessHooks {
     WorkerQueueBucket* (*allocate_buckets)(void* user_data) = nullptr;                     // 3 buckets (0x48 bytes)
     void (*destroy_entry_range)(WorkerQueuedRecord40* first,
                                 WorkerQueuedRecord40* last,
-                                void* user_data) = nullptr; // VA 0x507f60
+                                void* user_data) = nullptr; // VA 0x507f60; defaults to destroy_worker_queue_record40_range
     void (*deallocate_text)(void* ptr, void* user_data) = nullptr; // operator delete 0x92d4b0
     void (*dispatch_override)(WorkerQueueContext* ctx,
                               std::uint32_t first,
@@ -2346,6 +2354,18 @@ struct RequestDispatchHooks {
 /// and returns `frame_result_24`.
 std::uint32_t worker_frame_step(WorkerQueueContext& ctx,
                                 const WorkerFrameStepHooks& hooks = {});
+
+/// Destroys the embedded narrow-string storage (+0x00..+0x17) in each 40-byte
+/// queued worker record in `[first, last)` (original VA 0x507f60..0x507fa2,
+/// RVA 0x107f60, Decomp/native/narrow_record40_range_destroy.S): returns
+/// immediately when `first == last` without touching memory or invoking hooks;
+/// otherwise frees the heap pointer at `+0x00` whenever unsigned `capacity >= 16`
+/// via `hooks.deallocate_text` (or `::operator delete`), then resets
+/// `capacity = 15`, `length = 0`, and `buffer[0] = 0` while preserving
+/// `buffer[1..15]` and trailing fields `+0x18..+0x27`.
+void destroy_worker_queue_record40_range(WorkerQueuedRecord40* first,
+                                         WorkerQueuedRecord40* last,
+                                         const WorkerRecord40DestroyHooks& hooks = {});
 
 /// Processes one deferred queue bucket (original VA 0x528930, RVA 0x127930,
 /// Decomp/native/worker_queue.S): skips bucket 0 when `check_skip_index0` returns

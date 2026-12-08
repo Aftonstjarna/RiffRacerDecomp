@@ -60,6 +60,9 @@ inline constexpr const char* kDecodeExtensionFlac = ".flac"; // Game.exe VA 0x9f
 inline constexpr const char* kDecodeExtensionFla = ".fla";   // Game.exe VA 0x9fbe14
 inline constexpr const char* kDecodeExtensionMp3 = ".mp3";   // Game.exe VA 0x9fbdfc
 inline constexpr const char* kDecodeExtensionOgg = ".ogg";   // Game.exe VA 0x9fbe04
+/// Exact binary32 scale constant at Game.exe VA 0xa06428 (`0x38000000` = 1.0f / 32768.0f)
+/// used by the FLAC wrapper PCM conversion loop (VA 0x4f91f0..0x4f9212).
+inline constexpr float kFlacPcmScale = 1.0f / 32768.0f;
 
 /// Partial layout of the decode worker thread object (VAs 0x48d6e0, 0x48d7d0, 0x48d800).
 /// unknown_4c[0] corresponds to +0x4c (primary text first byte) and
@@ -1390,5 +1393,16 @@ std::uint32_t decode_worker_dispatch(DecodeWorkerThread* worker,
 /// as an unsigned little-endian 32-bit stream ID (original VA 0x59b370, RVA 0x19b370,
 /// source-728 / page_header_stream_id_le32.S). Returns 0 if view or view->header is null.
 std::uint32_t page_header_stream_id_le32(const OggPageHeaderView* view);
+
+/// Extracts channel-0 signed 16-bit PCM samples from an interleaved stereo
+/// scratch block of `byte_count` bytes (original loop VA 0x4f91f0..0x4f9212
+/// inside FLAC wrapper VA 0x4f9080, Decomp/recovered/flac-pcm/): shifts
+/// `byte_count` right once (ignoring any odd trailing byte), takes every second
+/// `int16_t` starting at index 0 (an odd word count emits its final channel-0
+/// sample), converts each to binary32 float, multiplies by `kFlacPcmScale`
+/// (`0x38000000`), writes to `output`, and returns the number of samples written.
+std::uint32_t flac_channel_zero(const std::int16_t* input,
+                                std::uint32_t byte_count,
+                                float* output);
 
 } // namespace rr::recovered::decode_worker

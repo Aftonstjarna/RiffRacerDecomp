@@ -4960,6 +4960,60 @@ void test_page_header_stream_id_le32() {
     }
 }
 
+void test_flac_channel_zero() {
+    auto float_bits = [](float f) {
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &f, sizeof(bits));
+        return bits;
+    };
+
+    // Scale constant at VA 0xa06428 is exact binary32 0x38000000 (1.0f / 32768.0f).
+    assert(float_bits(kFlacPcmScale) == 0x38000000u);
+
+    // Zero or single trailing byte produces 0 samples without dereferencing input/output.
+    assert(flac_channel_zero(nullptr, 0u, nullptr) == 0u);
+    assert(flac_channel_zero(nullptr, 1u, nullptr) == 0u);
+
+    // Exhaustive check of all 65,536 signed 16-bit sample values with channel-1 canaries.
+    std::vector<std::int16_t> interleaved(65536u * 2u);
+    for (std::uint32_t i = 0u; i < 65536u; ++i) {
+        interleaved[i * 2u] = static_cast<std::int16_t>(static_cast<std::int32_t>(i) - 32768);
+        interleaved[i * 2u + 1u] = static_cast<std::int16_t>(0x5555 ^ static_cast<std::int16_t>(i));
+    }
+    std::vector<float> out(65536u + 2u, -999.0f);
+    const std::uint32_t produced_all = flac_channel_zero(
+        interleaved.data(), static_cast<std::uint32_t>(interleaved.size() * 2u), out.data() + 1u);
+    assert(produced_all == 65536u);
+    assert(out[0] == -999.0f && out[65537u] == -999.0f);
+    assert(float_bits(out[1u]) == 0xbf800000u);           // -32768 -> -1.0f
+    assert(float_bits(out[1u + 32768u]) == 0x00000000u);  // 0 -> +0.0f
+    for (std::uint32_t i = 0u; i < 65536u; ++i) {
+        const auto s = static_cast<std::int16_t>(static_cast<std::int32_t>(i) - 32768);
+        const float expected = static_cast<float>(s) * kFlacPcmScale;
+        assert(float_bits(out[1u + i]) == float_bits(expected));
+    }
+
+    // All byte lengths 0..4096 (including odd byte lengths and odd word counts).
+    std::int16_t scratch[2048]{};
+    for (std::size_t i = 0u; i < 2048u; ++i) {
+        scratch[i] = static_cast<std::int16_t>((static_cast<std::int32_t>(i) * 131 - 16384));
+    }
+    std::vector<float> block_out(1028u);
+    for (std::uint32_t bytes = 0u; bytes <= 4096u; ++bytes) {
+        std::fill(block_out.begin(), block_out.end(), 123.5f);
+        const std::uint32_t produced = flac_channel_zero(scratch, bytes, block_out.data() + 2u);
+        const std::uint32_t words = bytes >> 1u;
+        const std::uint32_t expected_count = (words == 0u) ? 0u : (1u + ((words - 1u) >> 1u));
+        assert(produced == expected_count);
+        assert(block_out[0] == 123.5f && block_out[1] == 123.5f);
+        assert(block_out[2u + produced] == 123.5f && block_out[3u + produced] == 123.5f);
+        for (std::uint32_t k = 0u; k < produced; ++k) {
+            const float expected = static_cast<float>(scratch[k * 2u]) * kFlacPcmScale;
+            assert(float_bits(block_out[2u + k]) == float_bits(expected));
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -5006,6 +5060,7 @@ int main() {
     test_decode_ogg_vorbis_buffer();
     test_decode_worker_dispatch();
     test_page_header_stream_id_le32();
+    test_flac_channel_zero();
     std::printf("PASS: test-decode-worker\n");
     return 0;
 }
