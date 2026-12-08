@@ -19,7 +19,10 @@
 //   cp1252_wide_construct,graphics_startup_wide_message,
 //   graphics_lock_initialize,shader_pair_create,graphics_capabilities,
 //   vertex_declarations,device_create,graphics_startup,
-//   model_viewer_overlay_text}.S,
+//   model_viewer_overlay_text,device_release,record24_reallocate,
+//   record24_ensure_spare,record24_insert_range,resource_manager_flush,
+//   eadb_setup,shader_setup,application_frame,shader_common_parameters,
+//   shader_finalize}.S,
 // and consolidated oracle-verified batches:
 //   Shader: source-56, source-60, source-200, source-203, source-249, source-251,
 //           source-252, source-253, source-383, source-570
@@ -52,10 +55,12 @@ inline constexpr std::uint32_t kWsShaderDriftVtable = 0x00a01734u;
 inline constexpr std::uint32_t kWsShaderNormalMappedVtable = 0x00a01808u;
 inline constexpr std::uint32_t kWsShaderFxaaVtable = 0x00a01888u;
 inline constexpr std::uint32_t kWsShaderGlassVtable = 0x00a01940u;
+inline constexpr std::uint32_t kWsShaderCarLiveryVtable = 0x00a0199cu;
 inline constexpr std::uint32_t kWsShaderDecalVtable = 0x00a02270u;
 inline constexpr std::uint32_t kWsShaderCarPaintVtable = 0x00a02304u;
 inline constexpr std::uint32_t kWsShaderShadowGenVtable = 0x00a023b8u;
 inline constexpr std::uint32_t kWsShaderDebugVtable = 0x00a02414u;
+inline constexpr std::uint32_t kWsShaderRearViewVtable = 0x00a024b4u;
 
 inline constexpr std::uint32_t kDecalProgramIndex = 128u;
 inline constexpr std::uint32_t kCarPaintProgramIndex = 140u;
@@ -3003,6 +3008,174 @@ void flush_texture_resource_manager(TextureResourceManagerState& state,
 bool setup_eadb_model(EadbModelState& model, const EadbSetupHooks& hooks = {});
 
 // ---------------------------------------------------------------------------
+// Consolidated Shader Common Parameters & Shader Finalize (2)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::size_t kShaderCommonParameterCount = 16u;
+inline constexpr std::size_t kShaderFinalizeCount = 256u;
+inline constexpr std::size_t kShaderFinalizePrefixCopyCount = 11u;  // 0x0b
+inline constexpr std::size_t kShaderFinalizeRangeFillStart = 11u;
+inline constexpr std::size_t kShaderFinalizeRangeFillCount = 269u;  // 0x10d
+inline constexpr std::size_t kShaderFinalizeOverrideCount = 54u;
+
+struct ShaderCommonParameterHooks {
+    ParameterHandle (*lookup_parameter)(ConstantTable* table,
+                                        const char* name,
+                                        void* user_data) = nullptr;
+    void* user_data = nullptr;
+};
+
+// Decomp/native/shader_common_parameters.S (VA 0x542230..0x542335):
+// Runs the 16 ordered lookup_shader_parameter (0x542340) calls into common_handles[0..15]
+// (+0x18..+0x54), reloading vertex_constants (+0x10) and pixel_constants (+0x14) afresh
+// on each step and storing each result (including null) without early exit.
+// Preserves exact original write order: alphaValue writes [6] (+0x30) at step 5, while
+// shadowMapPos writes [5] (+0x2c) at step 11.
+void bind_shader_common_parameters(
+    ConstantTable*& vertex_constants,
+    ConstantTable*& pixel_constants,
+    ParameterHandle (&common_handles)[kShaderCommonParameterCount],
+    const ShaderCommonParameterHooks& hooks = {});
+
+// Inlined wsShaderRearView (vtable 0x00a024b4, 0x5c bytes) constructed at slots 14 and 15
+// in Decomp/native/shader_finalize.S (VA 0x530d76..0x530e58).
+struct RearViewShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;           // +0x04
+    std::uint32_t pixel_shader = 0;            // +0x08
+    ConstantTable* vertex_constants = nullptr; // +0x10
+    ParameterHandle common_handles[kShaderCommonParameterCount]{};
+    ParameterHandle world_view_projection = nullptr; // +0x58 ("gMtxWorldViewProj")
+};
+
+// Inlined wsShaderCarLivery (vtable 0x00a0199c, 0x1ec bytes) constructed at slots
+// 104, 106, 107, 108, and 105 in Decomp/native/shader_finalize.S (VA 0x53305d..0x53440d).
+struct CarLiveryShader {
+    ShaderBase base{};
+    std::uint32_t vertex_shader = 0;           // +0x04
+    std::uint32_t pixel_shader = 0;            // +0x08
+    std::uint32_t field_0c = 0;                // +0x0c (mirrored in base.fields_0c_through_38[0])
+    ConstantTable* vertex_constants = nullptr; // +0x10
+    ConstantTable* pixel_constants = nullptr;  // +0x14
+    ParameterHandle common_handles[kShaderCommonParameterCount]{}; // +0x18..+0x54
+    std::uint32_t variant_58 = 0;              // +0x58 (2, 3, 4, 3, or 9)
+    std::uint32_t field_5c = 0;                // +0x5c
+    ParameterHandle world_view_projection = nullptr;     // +0x60 ("matWorldViewProj")
+    ParameterHandle inverse_view = nullptr;              // +0x64 ("matInvView")
+    ParameterHandle camera_position = nullptr;           // +0x68 ("vCameraPos")
+    ParameterHandle world_matrix = nullptr;              // +0x6c ("matWorld")
+    ParameterHandle world_inverse = nullptr;             // +0x70 ("matWorldInverse")
+    ParameterHandle camera_pos = nullptr;                // +0x74 ("cameraPos")
+    ParameterHandle light_dir = nullptr;                 // +0x78 ("lightDir")
+    ParameterHandle model_space_light_dir = nullptr;     // +0x7c ("modelSpaceLightDir")
+    ParameterHandle model_space_light_dir2 = nullptr;    // +0x80 ("modelSpaceLightDir2")
+    ParameterHandle model_space_light_dir3 = nullptr;    // +0x84 ("modelSpaceLightDir3")
+    ParameterHandle light_ambient = nullptr;             // +0x88 ("lightAmbient")
+    ParameterHandle light_diffuse = nullptr;             // +0x8c ("lightDiffuse")
+    ParameterHandle light_specular = nullptr;            // +0x90 ("lightSpecular")
+    ParameterHandle car_world = nullptr;                 // +0x94 ("carWorld")
+    ParameterHandle reflection_strength = nullptr;       // +0x98 ("g_reflectionStrength")
+    ParameterHandle reflection_ambient = nullptr;        // +0x9c ("g_reflectionAmbient")
+    ParameterHandle reflection_falloff = nullptr;        // +0xa0 ("g_reflectionFalloff")
+    ParameterHandle dirt_color = nullptr;                // +0xa4 ("g_dirtColor")
+    ParameterHandle dirt_scale = nullptr;                // +0xa8 ("g_dirtScale")
+    ParameterHandle damage_scale = nullptr;              // +0xac ("g_damageScale")
+    ParameterHandle mud_array = nullptr;                 // +0xb0 ("g_mudArray")
+    ParameterHandle scratch_array = nullptr;             // +0xb4 ("g_scratchArray")
+    ParameterHandle mud_scratch = nullptr;               // +0xb8 ("g_mudScratch")
+    ParameterHandle tightness = nullptr;                 // +0xbc ("g_tightness")
+    ParameterHandle tightness2 = nullptr;                // +0xc0 ("g_tightness2")
+    ParameterHandle color0 = nullptr;                    // +0xc4 ("g_color0")
+    ParameterHandle color1 = nullptr;                    // +0xc8 ("g_color1")
+    ParameterHandle color2 = nullptr;                    // +0xcc ("g_color2")
+    ParameterHandle noise_scale = nullptr;               // +0xd0 ("g_noiseScale")
+    ParameterHandle dirt_slider = nullptr;               // +0xd4 ("g_dirtSlider")
+    ParameterHandle reflection_grey_scale = nullptr;     // +0xd8 ("g_reflectionGreyScale")
+    ParameterHandle mud_scratch_chrome_blend = nullptr;  // +0xdc ("mudScratchChromeBlend")
+    ParameterHandle reflection_hdr = nullptr;            // +0xe0 ("g_reflectionHDR")
+    ParameterHandle env_map_scroll = nullptr;            // +0xe4 ("g_envMapScroll")
+    float transform[16]{};                               // +0xe8..+0x127 (4x4 identity)
+    std::uint32_t tail_1c8[4]{};                         // +0x1c8..+0x1d4
+    float tail_1d8 = 0.0f;                               // +0x1d8 (1.0f / 0x3f800000)
+    std::uint32_t tail_1dc = 0;                          // +0x1dc
+    std::uint32_t tail_1e0 = 0;                          // +0x1e0
+    std::uint8_t flag_1e4 = 0;                           // +0x1e4
+    std::uint32_t field_1e8 = 0;                         // +0x1e8
+};
+
+RearViewShader& init_rear_view_shader(RearViewShader& shader,
+                                      std::uint32_t program_index,
+                                      const ShaderCtorHooks& hooks = {});
+
+CarLiveryShader& init_car_livery_shader(CarLiveryShader& shader,
+                                        std::uint32_t program_index,
+                                        std::uint32_t field_0c,
+                                        std::uint32_t variant_58,
+                                        const ShaderCtorHooks& hooks = {});
+
+enum class ShaderFinalizeEntryKind : std::uint8_t {
+    kDirectCtor = 0,
+    kInlineRearView = 1,
+    kInlineCarLivery = 2,
+};
+
+// Descriptor for one of the 256 ordered shader allocations & constructions in
+// Decomp/native/shader_finalize.S (VA 0x530200..0x535631).
+struct ShaderFinalizeDescriptor {
+    ShaderFinalizeEntryKind kind = ShaderFinalizeEntryKind::kDirectCtor;
+    std::uint16_t alloc_size = 0;              // bytes passed to operator new (IAT 0x92d4b4)
+    std::uint16_t slot_index = 0;              // destination column in tables[0] (1..279)
+    std::uint32_t ctor_va = 0;                 // callee VA for kDirectCtor (0 for inline kinds)
+    std::uint8_t arg_count = 0;                // argument count (0..5; 1/3 params for inline)
+    std::uint8_t prev_shader_arg_index = 0xffu; // arg receiving previous ECX shader ptr (0xff = none)
+    std::uint32_t args[5]{};                   // left-to-right args (immediates / .rdata VAs)
+    std::uint32_t xmm_rodata_va = 0;           // .rdata XMMWORD VA for 0x580ad0 (0 = none)
+};
+
+// Descriptor for one of the 54 individual pointer overrides in the tail of
+// Decomp/native/shader_finalize.S (VA 0x53549f..0x53561e).
+struct ShaderFinalizeOverride {
+    std::uint8_t dst_table = 0;   // 2, 4, or 5
+    std::uint16_t dst_column = 0; // destination column in tables[dst_table]
+    std::uint16_t src_column = 0; // source column in tables[0]
+};
+
+struct ShaderFinalizeHooks {
+    void* (*allocate_shader)(std::size_t size, void* user_data) = nullptr; // IAT 0x92d4b4
+    ShaderBinding* (*construct_shader)(const ShaderFinalizeDescriptor& desc,
+                                       void* storage,
+                                       ShaderBinding* prev_shader,
+                                       ShaderManager& manager,
+                                       void* user_data) = nullptr;
+    ShaderBinding* (*construct_inline_rear_view)(const ShaderFinalizeDescriptor& desc,
+                                                 void* storage,
+                                                 ShaderManager& manager,
+                                                 void* user_data) = nullptr;
+    ShaderBinding* (*construct_inline_car_livery)(const ShaderFinalizeDescriptor& desc,
+                                                  void* storage,
+                                                  ShaderManager& manager,
+                                                  void* user_data) = nullptr;
+    // Optional active-table slot representing manager +0xE18; initialized to
+    // &manager.bindings.tables[0][0] at entry and reloaded before each of the 256 stores.
+    ShaderBinding*** active_table_slot = nullptr;
+    void* user_data = nullptr;
+};
+
+// Returns descriptor `call_index` (0..255) from Decomp/native/shader_finalize.S, or nullptr.
+const ShaderFinalizeDescriptor* get_shader_finalize_descriptor(std::size_t call_index);
+
+// Returns tail override `override_index` (0..53) from Decomp/native/shader_finalize.S, or nullptr.
+const ShaderFinalizeOverride* get_shader_finalize_override(std::size_t override_index);
+
+// Decomp/native/shader_finalize.S (VA 0x530200..0x535631):
+// Sets active table pointer (+0xE18) to tables[0], executes all 256 ordered shader
+// allocations and constructions (storing nullptr without invoking the constructor on
+// null allocation), copies tables[0][0..10] into tables[1..5][0..10], fills
+// tables[2][11..279] from tables[0][24], tables[4][11..279] from tables[0][20], and
+// tables[5][11..279] from tables[0][31], and applies all 54 individual pointer overrides.
+void finalize_shaders(ShaderManager& manager, const ShaderFinalizeHooks& hooks = {});
+
+// ---------------------------------------------------------------------------
 // Consolidated Shader Setup & Application Frame Loop (2)
 // ---------------------------------------------------------------------------
 
@@ -3039,6 +3212,7 @@ struct ShaderSetupHooks {
                                  void* user_data) = nullptr;
     ShaderPairCreateHooks pair_hooks{};
     void (*finalize_shaders)(ShaderManager& manager, void* user_data) = nullptr; // VA 0x530200
+    ShaderFinalizeHooks finalize_hooks{};
     void (*release_manager_override)(ShaderManager& manager, void* user_data) = nullptr; // VA 0x52f4c0
     ShaderReleaseHooks release_hooks{};
     void* user_data = nullptr;

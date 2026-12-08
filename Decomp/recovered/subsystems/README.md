@@ -23,7 +23,9 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
 2. **`render/`** (`integrated`): consolidates `elMatrix.scaleBy`, `wsShader`
    ctors/dtor (`base`, `basic2d`, `drift`, `drawprim`, `depthwrite`, `fxaa`,
    `decal`, `carpaint`, `shadowgen`, `debug`, `glass`, `normalmapped`,
-   `shadowdraw`, `carlights`, `carglass`, `sea`), parameter lookup, slot
+   `shadowdraw`, `carlights`, `carglass`, `sea`, plus inlined `rearview` and
+   `carlivery`), common parameter binding (`bind_shader_common_parameters`;
+   `shader_common_parameters.S`), parameter lookup, slot
    selection, manager release, slot12 notify, shader boolean callback and
    registration (`register_shader_boolean_callback`; `shader_boolean_register.S`,
    `shader_basic2d_ctor.S`, `shader_drift_ctor.S`, `shader_drawprim_ctor.S`,
@@ -86,18 +88,24 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `source-2163`; completes `record68-*`), `wsGraphics` startup, manager lock
    initialization, capabilities probe, 33-entry vertex declarations, device
    creation with 1280x720 fallback retry, device-lost release, shader pair
-   creation, 225-pair shader setup orchestration, async texture resource flush,
+   creation, 225-pair shader setup orchestration, 256-slot shader table
+   finalization & tail replication/overrides, async texture resource flush,
    EADB 3D model asset setup, and the main `wsGraphics` render-thread frame loop
    (`initialize_graphics_manager_lock`, `create_shader_pair`,
    `get_shader_setup_descriptor`, `setup_shaders`,
+   `bind_shader_common_parameters`, `init_rear_view_shader`,
+   `init_car_livery_shader`, `get_shader_finalize_descriptor`,
+   `get_shader_finalize_override`, `finalize_shaders`,
    `probe_graphics_capabilities`, `create_vertex_declarations`,
    `create_graphics_device`, `release_graphics_device`, `startup_graphics`,
    `flush_texture_resource_manager`, `setup_eadb_model`,
    `run_application_frame`; `graphics_lock_initialize.S`, `shader_pair_create.S`,
-   `shader_setup.S`, `graphics_capabilities.S`, `vertex_declarations.S`,
+   `shader_setup.S`, `shader_common_parameters.S`, `shader_finalize.S`,
+   `graphics_capabilities.S`, `vertex_declarations.S`,
    `device_create.S`, `device_release.S`, `graphics_startup.S`,
    `resource_manager_flush.S`, `eadb_setup.S`, `application_frame.S`; completes
-   all `Decomp/native/{graphics,device,vertex,eadb,application}_*.S` routines
+   all non-EH `Decomp/native/shader_*.S` routines, all
+   `Decomp/native/{graphics,device,vertex,eadb,application}_*.S` routines,
    and all 21 `FRAME.md` routines), and model-viewer
    transform & overlay/bone/controller update (`update_model_viewer_transform`,
    `update_model_viewer_overlay`; `source-2043`, `model_viewer_overlay_text.S`;

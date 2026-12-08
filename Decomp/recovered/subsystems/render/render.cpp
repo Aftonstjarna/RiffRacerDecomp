@@ -5645,6 +5645,8 @@ bool setup_shaders(ShaderManager& manager, const ShaderSetupHooks& hooks) {
     if (!any_failed) {
         if (hooks.finalize_shaders != nullptr) {
             hooks.finalize_shaders(manager, hooks.user_data);
+        } else {
+            finalize_shaders(manager, hooks.finalize_hooks);
         }
         return true;
     }
@@ -6231,6 +6233,530 @@ void run_application_frame(ApplicationFrameState& state,
     }
 
     finish_frame_and_signal(true);
+}
+
+// ---------------------------------------------------------------------------
+// Consolidated Shader Common Parameters & Shader Finalize (2)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct CommonParamSpec {
+    bool is_pixel;
+    std::size_t handle_index;
+    const char* name;
+};
+
+// Exact order from Decomp/native/shader_common_parameters.S (VA 0x542230..0x542335).
+const CommonParamSpec kShaderCommonParamSpecs[kShaderCommonParameterCount] = {
+    {false,  0u, "g_repositionParams"},
+    {true,   1u, "g_repositionParams"},
+    {true,   2u, "gFogParams"},
+    {true,   3u, "gFogColour"},
+    {true,   4u, "gFogHeightParams"},
+    {true,   6u, "alphaValue"},
+    {true,   7u, "g_specularScale"},
+    {true,   8u, "g_specularPower"},
+    {true,   9u, "g_ambientColor"},
+    {true,  10u, "g_diffuseColor"},
+    {true,  11u, "g_specularColor"},
+    {false,  5u, "shadowMapPos"},
+    {true,  12u, "maskColor"},
+    {true,  13u, "shadowColor"},
+    {false, 14u, "skinMatrixArray"},
+    {false, 15u, "g_morphAmounts"},
+};
+
+// Exact 256-entry shader allocation/construction table from
+// Decomp/native/shader_finalize.S (VA 0x530200..0x535408).
+const ShaderFinalizeDescriptor kShaderFinalizeDescriptors[kShaderFinalizeCount] = {
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,   1u, 0x0052ca50u, 1u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,   2u, 0x0052ca50u, 1u, 0xffu, {1u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,   3u, 0x0052ca50u, 1u, 0xffu, {2u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,   4u, 0x0052ca50u, 1u, 0xffu, {3u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,   5u, 0x0052ca50u, 1u, 0xffu, {4u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,   6u, 0x0052ca50u, 1u, 0xffu, {5u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u,   7u, 0x005675a0u, 1u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u,   8u, 0x005675a0u, 1u, 0xffu, {3u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u,   9u, 0x005675a0u, 1u, 0xffu, {10u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u,  10u, 0x005675a0u, 1u, 0xffu, {11u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 120u, 0x00579860u, 3u, 0xffu, {12u, 0x9fea4cu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 121u, 0x005675a0u, 1u, 0xffu, {14u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 122u, 0x005675a0u, 1u, 0xffu, {15u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 123u, 0x005675a0u, 1u, 0xffu, {0x10u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 124u, 0x005675a0u, 1u, 0xffu, {13u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u,  11u, 0x005675a0u, 1u, 0xffu, {0x11u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 243u, 0x0057dbf0u, 1u, 0xffu, {0x12u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 244u, 0x0057dbf0u, 1u, 0xffu, {0x13u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 245u, 0x0057dbf0u, 1u, 0xffu, {0x14u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 246u, 0x0057dbf0u, 1u, 0xffu, {0x16u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 248u, 0x0057dbf0u, 1u, 0xffu, {0x17u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 249u, 0x0057dbf0u, 1u, 0xffu, {0x18u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 247u, 0x0057dbf0u, 1u, 0xffu, {0x15u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 250u, 0x0057dbf0u, 1u, 0xffu, {0x19u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 251u, 0x0057dbf0u, 1u, 0xffu, {0x1au, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 254u, 0x0057dbf0u, 1u, 0xffu, {0x1du, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 255u, 0x0057dbf0u, 1u, 0xffu, {0x1eu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 256u, 0x0057dbf0u, 1u, 0xffu, {0x1fu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 258u, 0x0057dbf0u, 1u, 0xffu, {0x21u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 259u, 0x0057dbf0u, 1u, 0xffu, {0x22u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 260u, 0x0057dbf0u, 1u, 0xffu, {0x23u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 261u, 0x0057dbf0u, 1u, 0xffu, {0x24u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 262u, 0x0057dbf0u, 1u, 0xffu, {0x25u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 263u, 0x0057dbf0u, 1u, 0xffu, {0x26u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 264u, 0x0057dbf0u, 1u, 0xffu, {0x27u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 265u, 0x0057dbf0u, 1u, 0xffu, {0x28u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 266u, 0x0057dbf0u, 1u, 0xffu, {0x29u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 267u, 0x0057dbf0u, 1u, 0xffu, {0x2au, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 268u, 0x0057dbf0u, 1u, 0xffu, {0x2bu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 269u, 0x0057dbf0u, 1u, 0xffu, {0x2cu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 270u, 0x0057dbf0u, 1u, 0xffu, {0x2du, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 271u, 0x0057dbf0u, 1u, 0xffu, {0x34u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 272u, 0x0057dbf0u, 1u, 0xffu, {0x35u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 273u, 0x005675a0u, 1u, 0xffu, {0x2eu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 274u, 0x005675a0u, 1u, 0xffu, {0x2fu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 275u, 0x0057dbf0u, 1u, 0xffu, {0x30u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 276u, 0x0057dbf0u, 1u, 0xffu, {0x31u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 277u, 0x0057dbf0u, 1u, 0xffu, {0x32u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 278u, 0x0057dbf0u, 1u, 0xffu, {0x33u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu, 279u, 0x0052ca50u, 1u, 0xffu, {0x36u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kInlineRearView, 0x05cu,  14u, 0x00000000u, 1u, 0xffu, {109u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kInlineRearView, 0x05cu,  15u, 0x00000000u, 1u, 0xffu, {110u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,  16u, 0x0052ca50u, 1u, 0xffu, {6u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,  17u, 0x0052ca50u, 1u, 0xffu, {7u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,  19u, 0x0052ca50u, 1u, 0xffu, {8u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x15cu,  18u, 0x0052ca50u, 1u, 0xffu, {9u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x088u, 242u, 0x005794f0u, 0u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  20u, 0x00577f00u, 2u, 0xffu, {0xbdu, 0x9fea34u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  21u, 0x00577f00u, 2u, 0xffu, {0xbeu, 0x9fe9a8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  22u, 0x00577f00u, 2u, 0xffu, {0xbfu, 0x9fe980u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  23u, 0x00577f00u, 2u, 0xffu, {0xc0u, 0x9fe9f0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  24u, 0x00577f00u, 2u, 0xffu, {0xc1u, 0x9fe9ccu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  25u, 0x00577f00u, 2u, 0xffu, {0xc2u, 0x9feb04u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  26u, 0x00577f00u, 2u, 0xffu, {0xc3u, 0x9fead8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  27u, 0x00577f00u, 2u, 0xffu, {0xc4u, 0x9feb60u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  28u, 0x00577f00u, 2u, 0xffu, {0xc5u, 0x9feb34u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  29u, 0x00577f00u, 2u, 0xffu, {0xc6u, 0x9fea94u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0acu,  30u, 0x00577f00u, 2u, 0xffu, {0xc7u, 0x9fea68u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  31u, 0x00581e40u, 5u, 0xffu, {0xc8u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  32u, 0x00581e40u, 5u, 0xffu, {0xc9u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 230u, 0x00581e40u, 5u, 0xffu, {0xd7u, 0u, 0u, 0x9feaccu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 231u, 0x00581e40u, 5u, 0xffu, {0xd8u, 0u, 0u, 0x9feac0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 232u, 0x00581e40u, 5u, 0xffu, {0xd9u, 0u, 1u, 0x9fec0cu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 233u, 0x00581e40u, 5u, 0xffu, {0xdau, 0u, 0u, 0x9febfcu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 234u, 0x00581e40u, 5u, 0xffu, {0xdbu, 0u, 0u, 0x9fec30u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 235u, 0x00581e40u, 5u, 0xffu, {0xdcu, 0u, 0u, 0x9fec18u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 236u, 0x00581e40u, 5u, 0xffu, {0xddu, 0u, 0u, 0x9feba4u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 237u, 0x00581e40u, 5u, 0xffu, {0xdeu, 0u, 0u, 0x9feb8cu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 238u, 0x00581e40u, 5u, 0xffu, {0xdeu, 0u, 1u, 0x9feb8cu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 239u, 0x00581e40u, 5u, 0xffu, {0xdfu, 0u, 0u, 0x9febe4u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1a4u, 240u, 0x005788c0u, 1u, 0x00u, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 228u, 0x00581e40u, 5u, 0xffu, {0xcau, 0u, 0u, 0x9febc0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 229u, 0x00581e40u, 5u, 0xffu, {0xcbu, 0u, 0u, 0x9fed3cu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 226u, 0x00581e40u, 5u, 0xffu, {0xb8u, 0u, 0u, 0x9fed18u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 227u, 0x00581e40u, 5u, 0xffu, {0xb9u, 0u, 0u, 0x9fed94u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  12u, 0x00581e40u, 5u, 0xffu, {0x37u, 0u, 0u, 0x9fed70u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  13u, 0x00581e40u, 5u, 0xffu, {0x38u, 0u, 0u, 0x9fec78u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  33u, 0x00581e40u, 5u, 0xffu, {0x39u, 0u, 0u, 0x9fec44u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  34u, 0x00581e40u, 5u, 0xffu, {0x3au, 0u, 0u, 0x9fecd8u, 1u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  36u, 0x00581e40u, 5u, 0xffu, {0x3cu, 0u, 0u, 0x9feca0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  37u, 0x00581e40u, 5u, 0xffu, {0x3cu, 1u, 0u, 0x9feca0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  38u, 0x00581e40u, 5u, 0xffu, {0x3du, 0u, 0u, 0x9fef58u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  39u, 0x00581e40u, 5u, 0xffu, {0x3eu, 0u, 0u, 0x9fef08u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  40u, 0x00581e40u, 5u, 0xffu, {0x3fu, 0u, 0u, 0x9fefe8u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  41u, 0x00581e40u, 5u, 0xffu, {0x40u, 0u, 0u, 0x9fefa0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  42u, 0x00581e40u, 5u, 0xffu, {0x41u, 0u, 1u, 0x9fee20u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  43u, 0x00581e40u, 5u, 0xffu, {0x41u, 1u, 1u, 0x9fee20u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  44u, 0x00581e40u, 5u, 0xffu, {0x42u, 0u, 1u, 0x9fedc8u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  45u, 0x00581e40u, 5u, 0xffu, {0x43u, 0u, 0u, 0x9feec0u, 1u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  46u, 0x00581e40u, 5u, 0xffu, {0x44u, 0u, 1u, 0x9fee68u, 1u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  47u, 0x00581e40u, 5u, 0xffu, {0x45u, 0u, 0u, 0x9ff1c0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  48u, 0x00581e40u, 5u, 0xffu, {0x46u, 0u, 0u, 0x9ff168u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  49u, 0x00581e40u, 5u, 0xffu, {0x47u, 0u, 1u, 0x9ff270u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  50u, 0x00581e40u, 5u, 0xffu, {0x48u, 0u, 1u, 0x9ff208u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  51u, 0x00581e40u, 5u, 0xffu, {0x49u, 0u, 0u, 0x9ff080u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  52u, 0x00581e40u, 5u, 0xffu, {0x4au, 0u, 0u, 0x9ff038u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  53u, 0x00581e40u, 5u, 0xffu, {0x4bu, 0u, 0u, 0x9ff118u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu,  54u, 0x00581e40u, 5u, 0xffu, {0x4cu, 0u, 0u, 0x9ff0c0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 208u, 0x00581e40u, 5u, 0xffu, {0x7eu, 0u, 0u, 0x9ff378u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 209u, 0x00581e40u, 5u, 0xffu, {0x7fu, 0u, 0u, 0x9ff354u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  55u, 0x005789c0u, 3u, 0xffu, {0x51u, 0x9ff3acu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  57u, 0x005789c0u, 3u, 0xffu, {0x53u, 0x9ff390u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  59u, 0x005789c0u, 3u, 0xffu, {0x54u, 0x9ff2ecu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  56u, 0x005789c0u, 3u, 0xffu, {0x52u, 0x9ff2c8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  58u, 0x005789c0u, 3u, 0xffu, {0x55u, 0x9ff330u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  60u, 0x005789c0u, 3u, 0xffu, {0x56u, 0x9ff310u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  64u, 0x005789c0u, 3u, 0xffu, {0x5au, 0x9ff4b8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  65u, 0x005789c0u, 3u, 0xffu, {0x5bu, 0x9ff488u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  61u, 0x005789c0u, 3u, 0xffu, {0x57u, 0x9ff510u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  62u, 0x005789c0u, 3u, 0xffu, {0x58u, 0x9ff4e4u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  63u, 0x005789c0u, 3u, 0xffu, {0x59u, 0x9ff3f8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  66u, 0x005789c0u, 3u, 0xffu, {0x5cu, 0x9ff3c0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  67u, 0x005789c0u, 3u, 0xffu, {0x5du, 0x9ff454u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x114u,  35u, 0x005789c0u, 3u, 0xffu, {0x3bu, 0x9ff42cu, 1u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  68u, 0x0057d5e0u, 3u, 0xffu, {0x5eu, 0x9ff628u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  69u, 0x0057d5e0u, 3u, 0xffu, {0x5fu, 0x9ff5fcu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  70u, 0x0057d5e0u, 3u, 0xffu, {0x60u, 0x9ff678u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  71u, 0x0057d5e0u, 3u, 0xffu, {0x61u, 0x9ff640u, 1u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  72u, 0x0057d5e0u, 3u, 0xffu, {0x62u, 0x9ff570u, 1u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  73u, 0x0057d5e0u, 3u, 0xffu, {0x63u, 0x9ff538u, 2u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  74u, 0x0057d5e0u, 3u, 0xffu, {0x64u, 0x9ff5d8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  75u, 0x0057d5e0u, 3u, 0xffu, {0x65u, 0x9ff5a8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  76u, 0x0057d5e0u, 3u, 0xffu, {0x66u, 0x9ff798u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  77u, 0x0057d5e0u, 3u, 0xffu, {0x67u, 0x9ff750u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  78u, 0x0057d5e0u, 3u, 0xffu, {0x68u, 0x9ff810u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  79u, 0x0057d5e0u, 3u, 0xffu, {0x69u, 0x9ff7d4u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  80u, 0x0057d5e0u, 3u, 0xffu, {0x6au, 0x9ff6d0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  81u, 0x0057d5e0u, 3u, 0xffu, {0x6bu, 0x9ff6a0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0d0u,  82u, 0x0057d5e0u, 3u, 0xffu, {0x6cu, 0x9ff714u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 243u, 0x0057dbf0u, 1u, 0xffu, {0x12u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 245u, 0x0057dbf0u, 1u, 0xffu, {0x14u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 246u, 0x0057dbf0u, 1u, 0xffu, {0x16u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 248u, 0x0057dbf0u, 1u, 0xffu, {0x17u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 249u, 0x0057dbf0u, 1u, 0xffu, {0x18u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 247u, 0x0057dbf0u, 1u, 0xffu, {0x15u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 250u, 0x0057dbf0u, 1u, 0xffu, {0x19u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 251u, 0x0057dbf0u, 1u, 0xffu, {0x1au, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 252u, 0x0057dbf0u, 1u, 0xffu, {0x1bu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 253u, 0x0057dbf0u, 1u, 0xffu, {0x1cu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 254u, 0x0057dbf0u, 1u, 0xffu, {0x1du, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 255u, 0x0057dbf0u, 1u, 0xffu, {0x1eu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 256u, 0x0057dbf0u, 1u, 0xffu, {0x1fu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 257u, 0x0057dbf0u, 1u, 0xffu, {0x20u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 258u, 0x0057dbf0u, 1u, 0xffu, {0x21u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 259u, 0x0057dbf0u, 1u, 0xffu, {0x22u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 263u, 0x0057dbf0u, 1u, 0xffu, {0x26u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 264u, 0x0057dbf0u, 1u, 0xffu, {0x27u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 267u, 0x0057dbf0u, 1u, 0xffu, {0x2au, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 268u, 0x0057dbf0u, 1u, 0xffu, {0x2bu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 269u, 0x0057dbf0u, 1u, 0xffu, {0x2cu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 270u, 0x0057dbf0u, 1u, 0xffu, {0x2du, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 271u, 0x0057dbf0u, 1u, 0xffu, {0x34u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x138u, 272u, 0x0057dbf0u, 1u, 0xffu, {0x35u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 273u, 0x005675a0u, 1u, 0xffu, {0x2eu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 274u, 0x005675a0u, 1u, 0xffu, {0x2fu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 151u, 0x00581e40u, 5u, 0xffu, {0x8eu, 1u, 0u, 0x9ff70cu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 152u, 0x00581e40u, 5u, 0xffu, {0xbbu, 1u, 0u, 0x9ff70cu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b4u,  83u, 0x00580ad0u, 2u, 0xffu, {0x6fu, 0u, 0u, 0u, 0u}, 0x00a07130u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b4u,  84u, 0x00580ad0u, 2u, 0xffu, {0x6fu, 0u, 0u, 0u, 0u}, 0x00a07140u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b4u,  85u, 0x00580ad0u, 2u, 0xffu, {0x6fu, 0u, 0u, 0u, 0u}, 0x00a07000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b4u,  86u, 0x00580ad0u, 2u, 0xffu, {0x6fu, 0u, 0u, 0u, 0u}, 0x00a07150u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b4u,  87u, 0x00580ad0u, 2u, 0xffu, {0x70u, 0u, 0u, 0u, 0u}, 0x00a07000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b4u,  88u, 0x00580ad0u, 2u, 0xffu, {0x71u, 0u, 0u, 0u, 0u}, 0x00a07000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0a4u,  89u, 0x00580810u, 1u, 0xffu, {0x72u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0a4u,  90u, 0x00580810u, 1u, 0xffu, {0x73u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0a4u,  91u, 0x00580810u, 1u, 0xffu, {0x74u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0a4u,  92u, 0x00580810u, 1u, 0xffu, {0x75u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0a4u,  93u, 0x00580810u, 1u, 0xffu, {0x76u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x070u,  94u, 0x00576c20u, 1u, 0xffu, {0x77u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x070u,  95u, 0x00576c20u, 1u, 0xffu, {0x78u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x070u,  96u, 0x00576c20u, 1u, 0xffu, {0x79u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x070u,  97u, 0x00576c20u, 1u, 0xffu, {0x7au, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x070u,  98u, 0x00576c20u, 1u, 0xffu, {0x7bu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x070u,  99u, 0x00576c20u, 1u, 0xffu, {0x7cu, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x070u, 100u, 0x00576c20u, 1u, 0xffu, {0x7du, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x05cu, 101u, 0x0057ffe0u, 0u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1ecu, 102u, 0x0057a600u, 2u, 0xffu, {0x81u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1ecu, 103u, 0x0057a600u, 2u, 0xffu, {0x82u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kInlineCarLivery, 0x1ecu, 104u, 0x00000000u, 3u, 0xffu, {131u, 1u, 2u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kInlineCarLivery, 0x1ecu, 106u, 0x00000000u, 3u, 0xffu, {133u, 0u, 3u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kInlineCarLivery, 0x1ecu, 107u, 0x00000000u, 3u, 0xffu, {134u, 1u, 4u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kInlineCarLivery, 0x1ecu, 108u, 0x00000000u, 3u, 0xffu, {135u, 2u, 3u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kInlineCarLivery, 0x1ecu, 105u, 0x00000000u, 3u, 0xffu, {132u, 0u, 9u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1ecu, 109u, 0x0057a600u, 2u, 0xffu, {0x88u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1ecu, 111u, 0x0057a600u, 2u, 0xffu, {0x8au, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1ecu, 110u, 0x0057a600u, 2u, 0xffu, {0x89u, 1u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1ecu, 112u, 0x0057a600u, 2u, 0xffu, {0x8bu, 1u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b8u, 113u, 0x00580150u, 1u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b8u, 114u, 0x00580150u, 1u, 0xffu, {1u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b8u, 115u, 0x00580150u, 1u, 0xffu, {2u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b8u, 116u, 0x00580150u, 1u, 0xffu, {3u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b8u, 117u, 0x00578350u, 2u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b8u, 118u, 0x00578350u, 2u, 0xffu, {1u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b8u, 119u, 0x00578350u, 2u, 0xffu, {1u, 1u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0a4u, 125u, 0x00576f00u, 1u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0a4u, 126u, 0x00576f00u, 1u, 0xffu, {1u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0a4u, 127u, 0x00576f00u, 1u, 0xffu, {2u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0a4u, 128u, 0x00576f00u, 1u, 0xffu, {3u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0ccu, 129u, 0x005815b0u, 2u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0ccu, 130u, 0x005815b0u, 2u, 0xffu, {1u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0ccu, 131u, 0x005815b0u, 2u, 0xffu, {0u, 1u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0ccu, 132u, 0x005815b0u, 2u, 0xffu, {1u, 1u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 133u, 0x00579860u, 3u, 0xffu, {0xa5u, 0x9ff8ecu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 134u, 0x00579860u, 3u, 0xffu, {0xa6u, 0x9ff8bcu, 1u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 135u, 0x00579860u, 3u, 0xffu, {0xa7u, 0x9ff924u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 210u, 0x00579860u, 3u, 0xffu, {0xa8u, 0x9ff910u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 211u, 0x00579860u, 3u, 0xffu, {0xa9u, 0x9ff858u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 212u, 0x00579860u, 3u, 0xffu, {0xaau, 0x9ff840u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 213u, 0x00579860u, 3u, 0xffu, {0xabu, 0x9ff89cu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 214u, 0x00579860u, 3u, 0xffu, {0xacu, 0x9ff870u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 215u, 0x00581e40u, 5u, 0xffu, {0x4du, 0u, 0u, 0x9ffa5cu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 216u, 0x00581e40u, 5u, 0xffu, {0x4eu, 0u, 0u, 0x9ffa2cu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 217u, 0x00581e40u, 5u, 0xffu, {0x4fu, 0u, 0u, 0x9ffa9cu, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x1fcu, 218u, 0x00581e40u, 5u, 0xffu, {0x50u, 0u, 0u, 0x9ffa80u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 219u, 0x00579860u, 3u, 0xffu, {0xadu, 0x9ff990u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 220u, 0x00579860u, 3u, 0xffu, {0xaeu, 0x9ff950u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 221u, 0x00579860u, 3u, 0xffu, {0xafu, 0x9ff9f4u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 222u, 0x00579860u, 3u, 0xffu, {0xb0u, 0x9ff9c4u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 223u, 0x00579860u, 3u, 0xffu, {0xb1u, 0x9ffb80u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 224u, 0x00579860u, 3u, 0xffu, {0xb2u, 0x9ffb48u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0fcu, 225u, 0x00579860u, 3u, 0xffu, {0xb3u, 0x9ffbd0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c8u, 136u, 0x0057f8b0u, 2u, 0xffu, {0xb4u, 0x9ffbbcu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c8u, 137u, 0x0057f8b0u, 2u, 0xffu, {0xb5u, 0x9ffaecu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c8u, 138u, 0x0057f8b0u, 2u, 0xffu, {0xb6u, 0x9ffac8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c8u, 139u, 0x0057f8b0u, 2u, 0xffu, {0xb7u, 0x9ffb24u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0b0u, 187u, 0x00580ef0u, 0u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0ccu, 188u, 0x00577320u, 0u, 0xffu, {0u, 0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 191u, 0x0057cee0u, 3u, 0x02u, {0x94u, 0x9ffb0cu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 192u, 0x0057cee0u, 3u, 0x02u, {0x95u, 0x9ffca0u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 189u, 0x0057cee0u, 3u, 0x02u, {0x92u, 0x9ffc90u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 190u, 0x0057cee0u, 3u, 0x02u, {0x93u, 0x9ffcc8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 193u, 0x0057cee0u, 3u, 0x02u, {0x96u, 0x9ffcb4u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 194u, 0x0057cee0u, 3u, 0x02u, {0x97u, 0x9ffc38u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 196u, 0x0057cee0u, 3u, 0x02u, {0x99u, 0x9ffc14u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 195u, 0x0057cee0u, 3u, 0x02u, {0x98u, 0x9ffc60u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 197u, 0x0057cee0u, 3u, 0x02u, {0x9au, 0x9ffc4cu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 198u, 0x0057cee0u, 3u, 0x02u, {0x9bu, 0x9ffd6cu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 199u, 0x0057cee0u, 3u, 0x02u, {0x9cu, 0x9ffd58u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 200u, 0x0057cee0u, 3u, 0x02u, {0x9du, 0x9ffda4u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 201u, 0x0057cee0u, 3u, 0x02u, {0x9eu, 0x9ffd8cu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 202u, 0x0057cee0u, 3u, 0x02u, {0x9fu, 0x9ffd08u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 203u, 0x0057cee0u, 3u, 0x02u, {0xa0u, 0x9ffce8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 204u, 0x0057cee0u, 3u, 0x02u, {0xa1u, 0x9ffd40u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 205u, 0x0057cee0u, 3u, 0x02u, {0xa2u, 0x9ffd1cu, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 206u, 0x0057cee0u, 3u, 0x02u, {0xa3u, 0x9ffdd8u, 0u, 0u, 0u}, 0x00000000u},
+    {ShaderFinalizeEntryKind::kDirectCtor, 0x0c4u, 207u, 0x0057cee0u, 3u, 0x02u, {0xa4u, 0x9ffdc8u, 0u, 0u, 0u}, 0x00000000u},
+};
+
+// Exact 54-entry tail override sequence from Decomp/native/shader_finalize.S
+// (VA 0x53549f..0x53561e).
+const ShaderFinalizeOverride kShaderFinalizeOverrides[kShaderFinalizeOverrideCount] = {
+    {5u,  34u, 32u}, {5u,  35u, 32u}, {5u,  45u, 32u},
+    {5u,  46u, 32u}, {5u,  71u, 32u}, {5u,  72u, 32u},
+    {5u, 112u, 32u}, {5u, 110u, 32u}, {5u, 107u, 32u},
+    {5u, 104u, 32u}, {4u,  22u, 22u}, {4u,  25u, 21u},
+    {4u,  34u, 21u}, {4u,  35u, 21u}, {4u,  45u, 21u},
+    {4u,  46u, 21u}, {4u,  71u, 21u}, {4u,  72u, 21u},
+    {4u, 112u, 21u}, {4u, 110u, 21u}, {4u, 107u, 21u},
+    {4u, 104u, 21u}, {2u,  23u, 23u}, {2u, 191u, 30u},
+    {2u, 192u, 30u}, {2u, 193u, 29u}, {2u, 196u, 29u},
+    {2u, 195u, 29u}, {2u, 194u, 29u}, {2u, 201u, 29u},
+    {2u,  55u, 26u}, {2u,  56u, 26u}, {2u,  57u, 26u},
+    {2u,  60u, 26u}, {2u,  63u, 28u}, {2u, 204u, 27u},
+    {2u, 205u, 27u}, {2u,  58u, 27u}, {2u,  59u, 27u},
+    {2u,  61u, 27u}, {2u,  62u, 27u}, {2u,  64u, 27u},
+    {2u,  65u, 27u}, {2u,  25u, 25u}, {2u,  34u, 25u},
+    {2u,  35u, 25u}, {2u,  45u, 25u}, {2u,  46u, 25u},
+    {2u,  71u, 25u}, {2u,  72u, 25u}, {2u, 112u, 25u},
+    {2u, 110u, 25u}, {2u, 107u, 25u}, {2u, 104u, 25u},
+};
+
+} // namespace
+
+void bind_shader_common_parameters(
+    ConstantTable*& vertex_constants,
+    ConstantTable*& pixel_constants,
+    ParameterHandle (&common_handles)[kShaderCommonParameterCount],
+    const ShaderCommonParameterHooks& hooks) {
+    for (const CommonParamSpec& spec : kShaderCommonParamSpecs) {
+        // Reload table pointer afresh before every lookup in case callbacks mutate it.
+        ConstantTable* const table = spec.is_pixel ? pixel_constants : vertex_constants;
+        ParameterHandle const handle =
+            (hooks.lookup_parameter != nullptr)
+                ? hooks.lookup_parameter(table, spec.name, hooks.user_data)
+                : lookup_shader_parameter(table, spec.name);
+        common_handles[spec.handle_index] = handle;
+    }
+}
+
+RearViewShader& init_rear_view_shader(RearViewShader& shader,
+                                      std::uint32_t program_index,
+                                      const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    shader.base.vtable = kWsShaderRearViewVtable;
+
+    const ShaderProgramEntry entry = resolve_indexed_program(program_index, hooks);
+    shader.vertex_shader = entry.vertex_shader;
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.world_view_projection =
+        lookup_slot9_by_name(shader.vertex_constants, "gMtxWorldViewProj");
+    return shader;
+}
+
+CarLiveryShader& init_car_livery_shader(CarLiveryShader& shader,
+                                        std::uint32_t program_index,
+                                        std::uint32_t field_0c,
+                                        std::uint32_t variant_58,
+                                        const ShaderCtorHooks& hooks) {
+    init_base_with_hooks(shader.base, shader.common_handles, hooks);
+    shader.base.vtable = kWsShaderCarLiveryVtable;
+    shader.field_5c = 0u;
+    for (std::uint32_t& v : shader.tail_1c8) {
+        v = 0u;
+    }
+    shader.tail_1d8 = 1.0f;
+    shader.tail_1dc = 0u;
+    shader.tail_1e0 = 0u;
+    shader.flag_1e4 = 0u;
+    shader.field_1e8 = 0u;
+    shader.field_0c = field_0c;
+    shader.base.fields_0c_through_38[0] = field_0c;
+    shader.variant_58 = variant_58;
+
+    fill_identity_4x4(shader.transform);
+
+    const ShaderProgramEntry entry = resolve_indexed_program(program_index, hooks);
+    shader.vertex_shader = entry.vertex_shader;
+    shader.pixel_shader = entry.pixel_shader;
+    shader.base.unknown_04 = entry.vertex_shader;
+    shader.base.unknown_08 = entry.pixel_shader;
+    shader.vertex_constants = entry.vertex_constants;
+    shader.pixel_constants = entry.pixel_constants;
+
+    static const ParamLookupSpec<CarLiveryShader> kLookups[] = {
+        {false, "matWorldViewProj",      &CarLiveryShader::world_view_projection},
+        {false, "matInvView",            &CarLiveryShader::inverse_view},
+        {false, "vCameraPos",            &CarLiveryShader::camera_position},
+        {false, "matWorld",              &CarLiveryShader::world_matrix},
+        {false, "matWorldInverse",       &CarLiveryShader::world_inverse},
+        {false, "carWorld",              &CarLiveryShader::car_world},
+        {false, "cameraPos",             &CarLiveryShader::camera_pos},
+        {false, "lightDir",              &CarLiveryShader::light_dir},
+        {false, "modelSpaceLightDir",    &CarLiveryShader::model_space_light_dir},
+        {false, "modelSpaceLightDir2",   &CarLiveryShader::model_space_light_dir2},
+        {false, "modelSpaceLightDir3",   &CarLiveryShader::model_space_light_dir3},
+        {true,  "lightAmbient",          &CarLiveryShader::light_ambient},
+        {true,  "lightDiffuse",          &CarLiveryShader::light_diffuse},
+        {true,  "lightSpecular",         &CarLiveryShader::light_specular},
+        {true,  "mudScratchChromeBlend", &CarLiveryShader::mud_scratch_chrome_blend},
+        {true,  "g_reflectionStrength",  &CarLiveryShader::reflection_strength},
+        {true,  "g_reflectionAmbient",   &CarLiveryShader::reflection_ambient},
+        {true,  "g_reflectionFalloff",   &CarLiveryShader::reflection_falloff},
+        {true,  "g_dirtScale",           &CarLiveryShader::dirt_scale},
+        {true,  "g_damageScale",         &CarLiveryShader::damage_scale},
+        {false, "g_mudArray",            &CarLiveryShader::mud_array},
+        {false, "g_scratchArray",        &CarLiveryShader::scratch_array},
+        {false, "g_mudScratch",          &CarLiveryShader::mud_scratch},
+        {true,  "g_tightness",           &CarLiveryShader::tightness},
+        {true,  "g_tightness2",          &CarLiveryShader::tightness2},
+        {true,  "g_color0",              &CarLiveryShader::color0},
+        {true,  "g_color1",              &CarLiveryShader::color1},
+        {true,  "g_color2",              &CarLiveryShader::color2},
+        {true,  "g_noiseScale",          &CarLiveryShader::noise_scale},
+        {true,  "g_dirtSlider",          &CarLiveryShader::dirt_slider},
+        {true,  "g_dirtColor",           &CarLiveryShader::dirt_color},
+        {true,  "g_reflectionGreyScale", &CarLiveryShader::reflection_grey_scale},
+        {true,  "g_reflectionHDR",       &CarLiveryShader::reflection_hdr},
+        {true,  "g_envMapScroll",        &CarLiveryShader::env_map_scroll},
+    };
+    run_table_lookups(shader, kLookups, hooks);
+
+    if (hooks.init_common != nullptr) {
+        notify_common_hook(shader,
+                           shader.vertex_constants,
+                           shader.pixel_constants,
+                           shader.common_handles,
+                           hooks);
+    } else {
+        ShaderCommonParameterHooks common_hooks{};
+        common_hooks.lookup_parameter = hooks.lookup_parameter;
+        common_hooks.user_data = hooks.user_data;
+        bind_shader_common_parameters(shader.vertex_constants,
+                                      shader.pixel_constants,
+                                      shader.common_handles,
+                                      common_hooks);
+    }
+    return shader;
+}
+
+const ShaderFinalizeDescriptor* get_shader_finalize_descriptor(std::size_t call_index) {
+    if (call_index >= kShaderFinalizeCount) {
+        return nullptr;
+    }
+    return &kShaderFinalizeDescriptors[call_index];
+}
+
+const ShaderFinalizeOverride* get_shader_finalize_override(std::size_t override_index) {
+    if (override_index >= kShaderFinalizeOverrideCount) {
+        return nullptr;
+    }
+    return &kShaderFinalizeOverrides[override_index];
+}
+
+void finalize_shaders(ShaderManager& manager, const ShaderFinalizeHooks& hooks) {
+    ShaderBinding** const base_table = manager.bindings.tables[0];
+    if (hooks.active_table_slot != nullptr) {
+        *hooks.active_table_slot = base_table;
+    }
+
+    ShaderBinding* prev_ecx_shader = nullptr;
+    for (std::size_t i = 0; i != kShaderFinalizeCount; ++i) {
+        const ShaderFinalizeDescriptor& desc = kShaderFinalizeDescriptors[i];
+        void* const storage =
+            (hooks.allocate_shader != nullptr)
+                ? hooks.allocate_shader(desc.alloc_size, hooks.user_data)
+                : nullptr;
+
+        ShaderBinding* constructed = nullptr;
+        if (storage != nullptr) {
+            if (desc.kind == ShaderFinalizeEntryKind::kInlineRearView &&
+                hooks.construct_inline_rear_view != nullptr) {
+                constructed =
+                    hooks.construct_inline_rear_view(desc, storage, manager, hooks.user_data);
+            } else if (desc.kind == ShaderFinalizeEntryKind::kInlineCarLivery &&
+                       hooks.construct_inline_car_livery != nullptr) {
+                constructed =
+                    hooks.construct_inline_car_livery(desc, storage, manager, hooks.user_data);
+            } else if (hooks.construct_shader != nullptr) {
+                constructed = hooks.construct_shader(
+                    desc, storage, prev_ecx_shader, manager, hooks.user_data);
+            }
+        }
+
+        if (desc.kind == ShaderFinalizeEntryKind::kDirectCtor) {
+            prev_ecx_shader = constructed;
+        }
+
+        // Reload active table pointer (+0xE18) before each store, matching original assembly.
+        ShaderBinding** const target_table =
+            (hooks.active_table_slot != nullptr) ? *hooks.active_table_slot : base_table;
+        if (target_table != nullptr && desc.slot_index < ShaderBindings::kColumnCount) {
+            target_table[desc.slot_index] = constructed;
+        }
+    }
+
+    // Copy 11 initial entries (0..10) from tables[0] into tables[1..5] (0x460-byte stride).
+    for (std::size_t table = 1u; table != ShaderBindings::kTableCount; ++table) {
+        for (std::size_t col = 0u; col != kShaderFinalizePrefixCopyCount; ++col) {
+            manager.bindings.tables[table][col] = manager.bindings.tables[0][col];
+        }
+    }
+
+    // Fill three 269-entry (0x10d) ranges [11..279] with shared pointers from tables[0]:
+    //   tables[2][11..279] <- tables[0][24] (+0xE7C)
+    //   tables[4][11..279] <- tables[0][20] (+0xE6C)
+    //   tables[5][11..279] <- tables[0][31] (+0xE98)
+    for (std::size_t i = 0u; i != kShaderFinalizeRangeFillCount; ++i) {
+        manager.bindings.tables[2][kShaderFinalizeRangeFillStart + i] =
+            manager.bindings.tables[0][24];
+    }
+    for (std::size_t i = 0u; i != kShaderFinalizeRangeFillCount; ++i) {
+        manager.bindings.tables[4][kShaderFinalizeRangeFillStart + i] =
+            manager.bindings.tables[0][20];
+    }
+    for (std::size_t i = 0u; i != kShaderFinalizeRangeFillCount; ++i) {
+        manager.bindings.tables[5][kShaderFinalizeRangeFillStart + i] =
+            manager.bindings.tables[0][31];
+    }
+
+    // Apply all 54 individual pointer overrides from tables[0] into tables[5], [4], and [2].
+    for (const ShaderFinalizeOverride& ov : kShaderFinalizeOverrides) {
+        manager.bindings.tables[ov.dst_table][ov.dst_column] =
+            manager.bindings.tables[0][ov.src_column];
+    }
 }
 
 } // namespace rr::recovered::render

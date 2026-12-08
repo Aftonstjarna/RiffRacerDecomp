@@ -7988,6 +7988,481 @@ int main() {
         }
     }
 
-    std::cout << "PASS: subsystems/render all 108 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, sampler-bias, viewport, display-mode, frame-interval, screenshot, error-messaging, startup, capabilities, vertex-declaration, device-release, texture-flush, EADB, shader-setup, and application-frame suites\n";
+    // 109. shader_common_parameters.S: bind_shader_common_parameters (VA 0x542230..0x542335)
+    {
+        struct CommonParamLog {
+            ConstantTable* vertex_a = nullptr;
+            ConstantTable* vertex_b = nullptr;
+            ConstantTable* pixel_a = nullptr;
+            ConstantTable* pixel_b = nullptr;
+            ConstantTable** vertex_slot = nullptr;
+            ConstantTable** pixel_slot = nullptr;
+            ParameterHandle* handles = nullptr;
+            std::vector<std::string> names;
+            std::vector<ConstantTable*> tables;
+        };
+
+        ConstantTable vt_a{};
+        ConstantTable vt_b{};
+        ConstantTable pt_a{};
+        ConstantTable pt_b{};
+        ConstantTable* cur_v = &vt_a;
+        ConstantTable* cur_p = &pt_a;
+        ParameterHandle handles[kShaderCommonParameterCount]{};
+        for (ParameterHandle& h : handles) {
+            h = "sentinel";
+        }
+
+        CommonParamLog log{};
+        log.vertex_a = &vt_a;
+        log.vertex_b = &vt_b;
+        log.pixel_a = &pt_a;
+        log.pixel_b = &pt_b;
+        log.vertex_slot = &cur_v;
+        log.pixel_slot = &cur_p;
+        log.handles = handles;
+
+        ShaderCommonParameterHooks chooks{};
+        chooks.user_data = &log;
+        chooks.lookup_parameter = [](ConstantTable* table,
+                                     const char* name,
+                                     void* ud) -> ParameterHandle {
+            auto* l = static_cast<CommonParamLog*>(ud);
+            const std::size_t step = l->names.size();
+            l->names.emplace_back(name);
+            l->tables.push_back(table);
+            // Verify previous store is already visible before this call runs.
+            if (step == 6u) {
+                // Step 5 ("alphaValue") wrote common_handles[6], leaving [5] untouched.
+                assert(std::strcmp(l->handles[6], "alphaValue") == 0);
+                assert(std::strcmp(l->handles[5], "sentinel") == 0);
+                // Mutate both constant-table pointers mid-sequence to verify fresh reloads.
+                *l->vertex_slot = l->vertex_b;
+                *l->pixel_slot = l->pixel_b;
+            }
+            if (step == 12u) {
+                // Step 11 ("shadowMapPos") wrote common_handles[5].
+                assert(std::strcmp(l->handles[5], "shadowMapPos") == 0);
+            }
+            // Return nullptr on step 3 ("gFogColour") to confirm no early exit and null store.
+            if (step == 3u) {
+                return nullptr;
+            }
+            return name;
+        };
+
+        bind_shader_common_parameters(cur_v, cur_p, handles, chooks);
+
+        assert(log.names.size() == kShaderCommonParameterCount);
+        const char* const kExpectedOrder[kShaderCommonParameterCount] = {
+            "g_repositionParams", "g_repositionParams", "gFogParams",     "gFogColour",
+            "gFogHeightParams",   "alphaValue",         "g_specularScale","g_specularPower",
+            "g_ambientColor",     "g_diffuseColor",     "g_specularColor","shadowMapPos",
+            "maskColor",          "shadowColor",        "skinMatrixArray","g_morphAmounts",
+        };
+        const bool kExpectedIsPixel[kShaderCommonParameterCount] = {
+            false, true, true, true, true, true, true, true,
+            true,  true, true, false, true, true, false, false,
+        };
+        for (std::size_t i = 0u; i != kShaderCommonParameterCount; ++i) {
+            assert(log.names[i] == kExpectedOrder[i]);
+            ConstantTable* const expected_tbl =
+                kExpectedIsPixel[i] ? ((i <= 6u) ? &pt_a : &pt_b)
+                                    : ((i <= 6u) ? &vt_a : &vt_b);
+            assert(log.tables[i] == expected_tbl);
+        }
+        assert(std::strcmp(handles[0], "g_repositionParams") == 0);
+        assert(std::strcmp(handles[1], "g_repositionParams") == 0);
+        assert(std::strcmp(handles[2], "gFogParams") == 0);
+        assert(handles[3] == nullptr);
+        assert(std::strcmp(handles[4], "gFogHeightParams") == 0);
+        assert(std::strcmp(handles[5], "shadowMapPos") == 0);
+        assert(std::strcmp(handles[6], "alphaValue") == 0);
+        assert(std::strcmp(handles[7], "g_specularScale") == 0);
+        assert(std::strcmp(handles[8], "g_specularPower") == 0);
+        assert(std::strcmp(handles[9], "g_ambientColor") == 0);
+        assert(std::strcmp(handles[10], "g_diffuseColor") == 0);
+        assert(std::strcmp(handles[11], "g_specularColor") == 0);
+        assert(std::strcmp(handles[12], "maskColor") == 0);
+        assert(std::strcmp(handles[13], "shadowColor") == 0);
+        assert(std::strcmp(handles[14], "skinMatrixArray") == 0);
+        assert(std::strcmp(handles[15], "g_morphAmounts") == 0);
+
+        // Default fallback (hooks.lookup_parameter == nullptr) calls lookup_shader_parameter.
+        struct SimpleTableData {
+            std::vector<const char*> names;
+        };
+        ConstantTableVtable simple_vt{};
+        simple_vt.get_description = [](ConstantTable* t, ConstantTableDescription* out) -> std::int32_t {
+            auto* d = static_cast<SimpleTableData*>(t->user_data);
+            out->constants = static_cast<std::uint32_t>(d->names.size());
+            return 0;
+        };
+        simple_vt.get_constant = [](ConstantTable* t, ParameterHandle, std::uint32_t idx) -> ParameterHandle {
+            auto* d = static_cast<SimpleTableData*>(t->user_data);
+            return (idx < d->names.size()) ? d->names[idx] : nullptr;
+        };
+        simple_vt.get_parameter_description = [](ConstantTable*,
+                                                 ParameterHandle h,
+                                                 ParameterDescription* out,
+                                                 std::uint32_t*) -> std::int32_t {
+            out->name = h;
+            return 0;
+        };
+        SimpleTableData vdata{{"shadowMapPos", "skinMatrixArray", "g_morphAmounts"}};
+        SimpleTableData pdata{{"gFogParams", "alphaValue", "maskColor"}};
+        ConstantTable vtbl_real{&simple_vt, &vdata};
+        ConstantTable ptbl_real{&simple_vt, &pdata};
+        ConstantTable* rv = &vtbl_real;
+        ConstantTable* rp = &ptbl_real;
+        ParameterHandle real_handles[kShaderCommonParameterCount]{};
+        bind_shader_common_parameters(rv, rp, real_handles);
+        assert(real_handles[0] == nullptr);
+        assert(real_handles[2] != nullptr && std::strcmp(real_handles[2], "gFogParams") == 0);
+        assert(real_handles[5] != nullptr && std::strcmp(real_handles[5], "shadowMapPos") == 0);
+        assert(real_handles[6] != nullptr && std::strcmp(real_handles[6], "alphaValue") == 0);
+        assert(real_handles[12] != nullptr && std::strcmp(real_handles[12], "maskColor") == 0);
+        assert(real_handles[14] != nullptr && std::strcmp(real_handles[14], "skinMatrixArray") == 0);
+        assert(real_handles[15] != nullptr && std::strcmp(real_handles[15], "g_morphAmounts") == 0);
+    }
+
+    // 110. Inline wsShaderRearView (0xa024b4) & wsShaderCarLivery (0xa0199c) from shader_finalize.S
+    {
+        // RearViewShader: slot9 direct get_constant_by_name("gMtxWorldViewProj"), no init_common.
+        struct Slot9Log {
+            std::vector<std::string> names;
+            std::uint32_t common_calls = 0;
+        } s9log{};
+        ConstantTableVtable s9_vt{};
+        s9_vt.get_constant_by_name = [](ConstantTable* t,
+                                        ParameterHandle parent,
+                                        const char* name) -> ParameterHandle {
+            assert(parent == nullptr);
+            auto* l = static_cast<Slot9Log*>(t->user_data);
+            l->names.emplace_back(name);
+            return name;
+        };
+        ConstantTable rv_vt{&s9_vt, &s9log};
+        ConstantTable rv_pt{&s9_vt, &s9log};
+
+        ShaderProgramEntry prog109{};
+        prog109.vertex_shader = 0x10901u;
+        prog109.vertex_constants = &rv_vt;
+        prog109.pixel_shader = 0x10902u;
+        prog109.pixel_constants = &rv_pt;
+
+        ShaderCtorHooks rv_hooks{};
+        rv_hooks.user_data = &prog109;
+        rv_hooks.resolve_program = [](std::uint32_t idx, void* ud) -> ShaderProgramEntry {
+            assert(idx == 109u);
+            return *static_cast<ShaderProgramEntry*>(ud);
+        };
+        rv_hooks.init_common = [](ShaderBase&, ConstantTable*, ConstantTable*, ParameterHandle*,
+                                  void*, void*) {
+            assert(false && "RearViewShader must not invoke init_common");
+        };
+
+        RearViewShader rv{};
+        init_rear_view_shader(rv, 109u, rv_hooks);
+        assert(rv.base.vtable == kWsShaderRearViewVtable);
+        assert(rv.vertex_shader == 0x10901u && rv.base.unknown_04 == 0x10901u);
+        assert(rv.pixel_shader == 0x10902u && rv.base.unknown_08 == 0x10902u);
+        assert(rv.vertex_constants == &rv_vt);
+        assert(rv.world_view_projection != nullptr &&
+               std::strcmp(rv.world_view_projection, "gMtxWorldViewProj") == 0);
+        assert(s9log.names.size() == 1u && s9log.names[0] == "gMtxWorldViewProj");
+
+        // CarLiveryShader: 34 ordered lookups + linked bind_shader_common_parameters (16 lookups).
+        struct LiveryLog {
+            ConstantTable* vt = nullptr;
+            ConstantTable* pt = nullptr;
+            std::vector<std::string> names;
+            std::vector<ConstantTable*> tables;
+        } llog{};
+        ConstantTable lv_vt{};
+        ConstantTable lv_pt{};
+        llog.vt = &lv_vt;
+        llog.pt = &lv_pt;
+
+        ShaderCtorHooks lv_hooks{};
+        lv_hooks.user_data = &llog;
+        lv_hooks.resolve_program = [](std::uint32_t idx, void* ud) -> ShaderProgramEntry {
+            assert(idx == 131u);
+            auto* l = static_cast<LiveryLog*>(ud);
+            return ShaderProgramEntry{0x8301u, l->vt, 0x8302u, l->pt};
+        };
+        lv_hooks.lookup_parameter = [](ConstantTable* tbl,
+                                       const char* name,
+                                       void* ud) -> ParameterHandle {
+            auto* l = static_cast<LiveryLog*>(ud);
+            l->names.emplace_back(name);
+            l->tables.push_back(tbl);
+            return name;
+        };
+
+        CarLiveryShader livery{};
+        livery.field_5c = 0xdeadbeefu;
+        livery.tail_1c8[2] = 0x1234u;
+        livery.flag_1e4 = 1u;
+        livery.field_1e8 = 99u;
+        init_car_livery_shader(livery, 131u, 1u, 2u, lv_hooks);
+
+        assert(livery.base.vtable == kWsShaderCarLiveryVtable);
+        assert(livery.field_0c == 1u && livery.base.fields_0c_through_38[0] == 1u);
+        assert(livery.variant_58 == 2u && livery.field_5c == 0u);
+        assert(livery.tail_1c8[0] == 0u && livery.tail_1c8[1] == 0u &&
+               livery.tail_1c8[2] == 0u && livery.tail_1c8[3] == 0u);
+        assert(livery.tail_1d8 == 1.0f && livery.tail_1dc == 0u && livery.tail_1e0 == 0u);
+        assert(livery.flag_1e4 == 0u && livery.field_1e8 == 0u);
+        for (std::size_t i = 0u; i != 16u; ++i) {
+            assert(livery.transform[i] == ((i % 5u == 0u) ? 1.0f : 0.0f));
+        }
+        // 34 livery lookups + 16 common-parameter lookups = 50 total lookups.
+        assert(llog.names.size() == 50u);
+        assert(llog.names[0] == "matWorldViewProj" && llog.tables[0] == &lv_vt);
+        assert(llog.names[5] == "carWorld" && llog.tables[5] == &lv_vt);
+        assert(llog.names[11] == "lightAmbient" && llog.tables[11] == &lv_pt);
+        assert(llog.names[14] == "mudScratchChromeBlend" && llog.tables[14] == &lv_pt);
+        assert(llog.names[20] == "g_mudArray" && llog.tables[20] == &lv_vt);
+        assert(llog.names[30] == "g_dirtColor" && llog.tables[30] == &lv_pt);
+        assert(llog.names[33] == "g_envMapScroll" && llog.tables[33] == &lv_pt);
+        assert(llog.names[34] == "g_repositionParams" && llog.tables[34] == &lv_vt);
+        assert(llog.names[49] == "g_morphAmounts" && llog.tables[49] == &lv_vt);
+        assert(std::strcmp(livery.world_view_projection, "matWorldViewProj") == 0);
+        assert(std::strcmp(livery.car_world, "carWorld") == 0);
+        assert(std::strcmp(livery.mud_scratch_chrome_blend, "mudScratchChromeBlend") == 0);
+        assert(std::strcmp(livery.dirt_color, "g_dirtColor") == 0);
+        assert(std::strcmp(livery.env_map_scroll, "g_envMapScroll") == 0);
+        assert(std::strcmp(livery.common_handles[5], "shadowMapPos") == 0);
+        assert(std::strcmp(livery.common_handles[6], "alphaValue") == 0);
+        assert(std::strcmp(livery.common_handles[15], "g_morphAmounts") == 0);
+    }
+
+    // 111. shader_finalize.S: descriptors, overrides, finalize_shaders & setup_shaders link (VA 0x530200..0x535631)
+    {
+        assert(get_shader_finalize_descriptor(kShaderFinalizeCount) == nullptr);
+        assert(get_shader_finalize_override(kShaderFinalizeOverrideCount) == nullptr);
+
+        // Validate table invariants across all 256 descriptors and 54 overrides.
+        std::size_t count_direct = 0u;
+        std::size_t count_rear_view = 0u;
+        std::size_t count_car_livery = 0u;
+        std::size_t count_prev_ecx = 0u;
+        std::size_t count_xmm = 0u;
+        for (std::size_t i = 0u; i != kShaderFinalizeCount; ++i) {
+            const ShaderFinalizeDescriptor* d = get_shader_finalize_descriptor(i);
+            assert(d != nullptr);
+            assert(d->alloc_size > 0u);
+            assert(d->slot_index >= 1u && d->slot_index < ShaderBindings::kColumnCount);
+            if (d->kind == ShaderFinalizeEntryKind::kDirectCtor) {
+                ++count_direct;
+                assert(d->ctor_va != 0u);
+            } else if (d->kind == ShaderFinalizeEntryKind::kInlineRearView) {
+                ++count_rear_view;
+                assert(d->alloc_size == 0x5cu && d->ctor_va == 0u);
+            } else {
+                ++count_car_livery;
+                assert(d->alloc_size == 0x1ecu && d->ctor_va == 0u);
+            }
+            if (d->prev_shader_arg_index != 0xffu) {
+                ++count_prev_ecx;
+            }
+            if (d->xmm_rodata_va != 0u) {
+                ++count_xmm;
+            }
+        }
+        assert(count_direct == 249u && count_rear_view == 2u && count_car_livery == 5u);
+        assert(count_prev_ecx == 20u && count_xmm == 6u);
+
+        // Spot-check key descriptors from assembly.
+        const ShaderFinalizeDescriptor* d0 = get_shader_finalize_descriptor(0u);
+        assert(d0->ctor_va == 0x0052ca50u && d0->alloc_size == 0x15cu && d0->slot_index == 1u &&
+               d0->arg_count == 1u && d0->args[0] == 0u);
+        const ShaderFinalizeDescriptor* d50 = get_shader_finalize_descriptor(50u);
+        assert(d50->kind == ShaderFinalizeEntryKind::kInlineRearView && d50->slot_index == 14u &&
+               d50->args[0] == 109u);
+        const ShaderFinalizeDescriptor* d56 = get_shader_finalize_descriptor(56u);
+        assert(d56->ctor_va == 0x005794f0u && d56->alloc_size == 0x88u && d56->slot_index == 242u &&
+               d56->arg_count == 0u);
+        const ShaderFinalizeDescriptor* d80 = get_shader_finalize_descriptor(80u);
+        assert(d80->ctor_va == 0x005788c0u && d80->alloc_size == 0x1a4u && d80->slot_index == 240u &&
+               d80->prev_shader_arg_index == 0u);
+        const ShaderFinalizeDescriptor* d167 = get_shader_finalize_descriptor(167u);
+        assert(d167->ctor_va == 0x00580ad0u && d167->alloc_size == 0xb4u && d167->slot_index == 83u &&
+               d167->args[0] == 0x6fu && d167->xmm_rodata_va == 0x00a07130u);
+        const ShaderFinalizeDescriptor* d188 = get_shader_finalize_descriptor(188u);
+        assert(d188->kind == ShaderFinalizeEntryKind::kInlineCarLivery && d188->slot_index == 104u &&
+               d188->args[0] == 131u && d188->args[1] == 1u && d188->args[2] == 2u);
+        const ShaderFinalizeDescriptor* d255 = get_shader_finalize_descriptor(255u);
+        assert(d255->ctor_va == 0x0057cee0u && d255->alloc_size == 0xc4u && d255->slot_index == 207u &&
+               d255->arg_count == 3u && d255->prev_shader_arg_index == 2u &&
+               d255->args[0] == 0xa4u && d255->args[1] == 0x009ffdc8u);
+
+        for (std::size_t i = 0u; i != kShaderFinalizeOverrideCount; ++i) {
+            const ShaderFinalizeOverride* ov = get_shader_finalize_override(i);
+            assert(ov != nullptr);
+            assert(ov->dst_table == 2u || ov->dst_table == 4u || ov->dst_table == 5u);
+            assert(ov->dst_column < ShaderBindings::kColumnCount);
+            assert(ov->src_column < ShaderBindings::kColumnCount);
+        }
+
+        // Full finalize_shaders execution with null-allocation fault injection,
+        // prev_shader verification, dedicated inline hooks, and tail checks.
+        struct FinalizeTestEnv {
+            ShaderBinding pool[kShaderFinalizeCount]{};
+            std::size_t alloc_count = 0u;
+            std::size_t ctor_count = 0u;
+            std::size_t rear_view_count = 0u;
+            std::size_t car_livery_count = 0u;
+            ShaderBinding* observed_drift_prev = nullptr;
+            ShaderBinding* observed_237_prev = nullptr;
+            ShaderBinding* observed_238_prev = nullptr;
+            bool fail_index_50 = true;   // fail RearView #50 (slot 14)
+            bool fail_index_237 = true;  // fail 0x57cee0 #237 (slot 191) -> #238 must observe nullptr prev!
+        } fenv{};
+
+        ShaderManager mgr{};
+        ShaderBinding sentinel_col0{};
+        ShaderBinding sentinel_t1_11{};
+        ShaderBinding sentinel_t3_200{};
+        mgr.bindings.tables[0][0] = &sentinel_col0;
+        mgr.bindings.tables[1][11] = &sentinel_t1_11;
+        mgr.bindings.tables[3][200] = &sentinel_t3_200;
+
+        ShaderBinding** active_slot_e18 = nullptr;
+        ShaderFinalizeHooks fhooks{};
+        fhooks.active_table_slot = &active_slot_e18;
+        fhooks.user_data = &fenv;
+        fhooks.allocate_shader = [](std::size_t size, void* ud) -> void* {
+            auto* e = static_cast<FinalizeTestEnv*>(ud);
+            const std::size_t idx = e->alloc_count++;
+            assert(idx < kShaderFinalizeCount);
+            assert(size == get_shader_finalize_descriptor(idx)->alloc_size);
+            if ((idx == 50u && e->fail_index_50) || (idx == 237u && e->fail_index_237)) {
+                return nullptr;
+            }
+            return &e->pool[idx];
+        };
+        fhooks.construct_shader = [](const ShaderFinalizeDescriptor& desc,
+                                     void* storage,
+                                     ShaderBinding* prev_shader,
+                                     ShaderManager&,
+                                     void* ud) -> ShaderBinding* {
+            auto* e = static_cast<FinalizeTestEnv*>(ud);
+            auto* obj = static_cast<ShaderBinding*>(storage);
+            const std::size_t idx = static_cast<std::size_t>(obj - e->pool);
+            ++e->ctor_count;
+            if (idx == 80u) {
+                assert(desc.ctor_va == 0x005788c0u);
+                e->observed_drift_prev = prev_shader;
+            } else if (idx == 237u) {
+                assert(false && "Null allocation at #237 must skip constructor");
+            } else if (idx == 238u) {
+                assert(desc.ctor_va == 0x0057cee0u);
+                e->observed_238_prev = prev_shader;
+            } else if (idx == 239u) {
+                assert(prev_shader == &e->pool[238]);
+            }
+            return obj;
+        };
+        fhooks.construct_inline_rear_view = [](const ShaderFinalizeDescriptor& desc,
+                                               void* storage,
+                                               ShaderManager&,
+                                               void* ud) -> ShaderBinding* {
+            auto* e = static_cast<FinalizeTestEnv*>(ud);
+            assert(desc.kind == ShaderFinalizeEntryKind::kInlineRearView);
+            assert(desc.slot_index == 15u); // #50 (slot 14) failed allocation
+            ++e->rear_view_count;
+            return static_cast<ShaderBinding*>(storage);
+        };
+        fhooks.construct_inline_car_livery = [](const ShaderFinalizeDescriptor& desc,
+                                                void* storage,
+                                                ShaderManager&,
+                                                void* ud) -> ShaderBinding* {
+            auto* e = static_cast<FinalizeTestEnv*>(ud);
+            assert(desc.kind == ShaderFinalizeEntryKind::kInlineCarLivery);
+            ++e->car_livery_count;
+            return static_cast<ShaderBinding*>(storage);
+        };
+
+        finalize_shaders(mgr, fhooks);
+
+        assert(active_slot_e18 == mgr.bindings.tables[0]);
+        assert(fenv.alloc_count == kShaderFinalizeCount);
+        // 249 direct - 1 failed (#237) = 248 direct ctors; 1 RearView (#51); 5 CarLivery (#188..#192).
+        assert(fenv.ctor_count == 248u);
+        assert(fenv.rear_view_count == 1u);
+        assert(fenv.car_livery_count == 5u);
+        // Null-allocation slots received nullptr; prev_ecx propagated accurately.
+        assert(mgr.bindings.tables[0][14] == nullptr);
+        assert(mgr.bindings.tables[0][15] == &fenv.pool[51]);
+        assert(mgr.bindings.tables[0][191] == nullptr);
+        assert(fenv.observed_drift_prev == &fenv.pool[79]);
+        assert(fenv.observed_238_prev == nullptr);
+        // Duplicate slot writes preserve the second allocation (#139 overwrote #16 at slot 243).
+        assert(mgr.bindings.tables[0][243] == &fenv.pool[139]);
+        assert(mgr.bindings.tables[0][274] == &fenv.pool[164]);
+
+        // Prefix copy: tables[0][0..10] replicated into tables[1..5][0..10].
+        for (std::size_t t = 1u; t != ShaderBindings::kTableCount; ++t) {
+            assert(mgr.bindings.tables[t][0] == &sentinel_col0);
+            for (std::size_t c = 1u; c != kShaderFinalizePrefixCopyCount; ++c) {
+                assert(mgr.bindings.tables[t][c] == mgr.bindings.tables[0][c]);
+            }
+        }
+        // Tables 1 and 3 beyond index 10 are untouched by finalize_shaders.
+        assert(mgr.bindings.tables[1][11] == &sentinel_t1_11);
+        assert(mgr.bindings.tables[3][200] == &sentinel_t3_200);
+
+        // Non-overridden columns in tables 2, 4, 5 match their range-fill sources (24, 20, 31).
+        assert(mgr.bindings.tables[2][11] == mgr.bindings.tables[0][24]);
+        assert(mgr.bindings.tables[2][279] == mgr.bindings.tables[0][24]);
+        assert(mgr.bindings.tables[4][11] == mgr.bindings.tables[0][20]);
+        assert(mgr.bindings.tables[4][279] == mgr.bindings.tables[0][20]);
+        assert(mgr.bindings.tables[5][11] == mgr.bindings.tables[0][31]);
+        assert(mgr.bindings.tables[5][279] == mgr.bindings.tables[0][31]);
+
+        // All 54 individual overrides match their exact tables[0][src_column] pointers.
+        for (std::size_t i = 0u; i != kShaderFinalizeOverrideCount; ++i) {
+            const ShaderFinalizeOverride* ov = get_shader_finalize_override(i);
+            assert(mgr.bindings.tables[ov->dst_table][ov->dst_column] ==
+                   mgr.bindings.tables[0][ov->src_column]);
+        }
+
+        // End-to-end link: setup_shaders with finalize_shaders == nullptr invokes finalize_shaders.
+        struct LinkEnv {
+            std::size_t pairs_created = 0u;
+            std::size_t finalize_allocs = 0u;
+            ShaderBinding dummy{};
+        } link_env{};
+        ShaderManager linked_mgr{};
+        ShaderSetupHooks shooks{};
+        shooks.user_data = &link_env;
+        shooks.create_pair_override = [](ShaderRecord&, std::uint32_t, std::uint32_t,
+                                         std::uint32_t, void* ud) -> bool {
+            ++static_cast<LinkEnv*>(ud)->pairs_created;
+            return true;
+        };
+        shooks.finalize_hooks.user_data = &link_env;
+        shooks.finalize_hooks.allocate_shader = [](std::size_t, void* ud) -> void* {
+            auto* e = static_cast<LinkEnv*>(ud);
+            ++e->finalize_allocs;
+            return &e->dummy;
+        };
+        shooks.finalize_hooks.construct_shader = [](const ShaderFinalizeDescriptor&,
+                                                    void* storage,
+                                                    ShaderBinding*,
+                                                    ShaderManager&,
+                                                    void*) -> ShaderBinding* {
+            return static_cast<ShaderBinding*>(storage);
+        };
+        assert(setup_shaders(linked_mgr, shooks));
+        assert(link_env.pairs_created == kShaderSetupCount);
+        assert(link_env.finalize_allocs == kShaderFinalizeCount);
+        assert(linked_mgr.bindings.tables[0][1] == &link_env.dummy);
+        assert(linked_mgr.bindings.tables[5][104] == &link_env.dummy);
+    }
+
+    std::cout << "PASS: subsystems/render all 111 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, sampler-bias, viewport, display-mode, frame-interval, screenshot, error-messaging, startup, capabilities, vertex-declaration, device-release, texture-flush, EADB, shader-setup, shader-common-parameters, shader-finalize, and application-frame suites\n";
     return 0;
 }
