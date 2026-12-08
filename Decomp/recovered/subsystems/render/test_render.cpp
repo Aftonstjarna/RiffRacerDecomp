@@ -7400,6 +7400,594 @@ int main() {
         assert(model.optional_section_4c == nullptr);
     }
 
-    std::cout << "PASS: subsystems/render all 106 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, sampler-bias, viewport, display-mode, frame-interval, screenshot, error-messaging, startup, capabilities, vertex-declaration, device-release, texture-flush, and EADB suites\n";
+    // 107. shader_setup.S: get_shader_setup_descriptor & setup_shaders (VA 0x52db30..0x52f4bb)
+    {
+        assert(get_shader_setup_descriptor(kShaderSetupCount) == nullptr);
+        assert(get_shader_setup_descriptor(0u) != nullptr);
+        assert(get_shader_setup_descriptor(0u)->slot_index == 0u);
+        assert(get_shader_setup_descriptor(0u)->vertex_bytecode_va == 0x009e97c0u);
+        assert(get_shader_setup_descriptor(0u)->pixel_bytecode_va == 0x009a67c0u);
+        // Non-sequential jump at call index 10..12 verified against shader_setup.S.
+        assert(get_shader_setup_descriptor(10u)->slot_index == 202u);
+        assert(get_shader_setup_descriptor(10u)->vertex_bytecode_va == 0x009dc570u);
+        assert(get_shader_setup_descriptor(10u)->pixel_bytecode_va == 0x009e1bc8u);
+        assert(get_shader_setup_descriptor(11u)->slot_index == 203u);
+        assert(get_shader_setup_descriptor(12u)->slot_index == 10u);
+        assert(get_shader_setup_descriptor(224u)->slot_index == 214u);
+        assert(get_shader_setup_descriptor(224u)->vertex_bytecode_va == 0x009b5370u);
+        assert(get_shader_setup_descriptor(224u)->pixel_bytecode_va == 0x009a1a70u);
+
+        bool seen_slots[kShaderSetupCount]{};
+        for (std::size_t i = 0; i < kShaderSetupCount; ++i) {
+            const ShaderSetupDescriptor* d = get_shader_setup_descriptor(i);
+            assert(d != nullptr && d->slot_index < kShaderSetupCount);
+            assert(!seen_slots[d->slot_index]);
+            seen_slots[d->slot_index] = true;
+        }
+
+        // Success path: all 225 calls succeed -> finalize_shaders invoked, release not invoked.
+        struct SetupEnv {
+            std::size_t call_count = 0u;
+            std::size_t fail_at_call = kShaderSetupCount;
+            std::uint32_t finalize_calls = 0u;
+            std::uint32_t com_releases = 0u;
+            ComResource dummy_com{};
+        };
+        static const ComResourceVtable kSetupComVt{
+            [](ComResource* self) -> std::uint32_t {
+                ++static_cast<SetupEnv*>(self->user_data)->com_releases;
+                return 0u;
+            }
+        };
+
+        SetupEnv senv{};
+        senv.dummy_com = ComResource{&kSetupComVt, &senv};
+        ShaderManager mgr{};
+        ShaderSetupHooks shooks{};
+        shooks.user_data = &senv;
+        shooks.create_pair_override = [](ShaderRecord& rec,
+                                         std::uint32_t slot_index,
+                                         std::uint32_t vs_va,
+                                         std::uint32_t ps_va,
+                                         void* ud) -> bool {
+            auto* e = static_cast<SetupEnv*>(ud);
+            const ShaderSetupDescriptor* expected = get_shader_setup_descriptor(e->call_count);
+            assert(expected != nullptr && expected->slot_index == slot_index);
+            assert(expected->vertex_bytecode_va == vs_va && expected->pixel_bytecode_va == ps_va);
+            const std::size_t idx = e->call_count++;
+            if (idx == e->fail_at_call) {
+                return false;
+            }
+            rec.vertex_shader = &e->dummy_com;
+            rec.pixel_shader = &e->dummy_com;
+            return true;
+        };
+        shooks.finalize_shaders = [](ShaderManager&, void* ud) {
+            ++static_cast<SetupEnv*>(ud)->finalize_calls;
+        };
+
+        assert(setup_shaders(mgr, shooks));
+        assert(senv.call_count == kShaderSetupCount);
+        assert(senv.finalize_calls == 1u);
+        assert(senv.com_releases == 0u);
+        assert(mgr.shaders[202].vertex_shader == &senv.dummy_com);
+
+        // Mid-sequence failure (call 10): must STILL execute all 225 calls, skip finalize,
+        // and invoke linked release_shader_manager to release & null all created shader slots.
+        mgr = ShaderManager{};
+        senv.call_count = 0u;
+        senv.fail_at_call = 10u;
+        senv.finalize_calls = 0u;
+        senv.com_releases = 0u;
+        assert(!setup_shaders(mgr, shooks));
+        assert(senv.call_count == kShaderSetupCount);
+        assert(senv.finalize_calls == 0u);
+        assert(senv.com_releases == 224u * 2u);
+        assert(mgr.shaders[0].vertex_shader == nullptr && mgr.shaders[214].pixel_shader == nullptr);
+
+        // Last-entry failure (call 224): also fails and releases without finalizing.
+        mgr = ShaderManager{};
+        senv.call_count = 0u;
+        senv.fail_at_call = 224u;
+        senv.finalize_calls = 0u;
+        senv.com_releases = 0u;
+        assert(!setup_shaders(mgr, shooks));
+        assert(senv.call_count == kShaderSetupCount);
+        assert(senv.finalize_calls == 0u);
+        assert(senv.com_releases == 224u * 2u);
+    }
+
+    // 108. application_frame.S: run_application_frame (VA 0x4a0af0..0x4a1861)
+    {
+        struct FrameEnv {
+            std::vector<std::string> log;
+            void* waited_event = nullptr;
+            std::uint32_t waited_timeout = 0u;
+            void* signalled_event = nullptr;
+            std::uint32_t fg_hwnd = 0u;
+            std::vector<std::uint32_t> sleeps;
+            std::int32_t coop_hr = 0;
+            std::int32_t reset_hr = 0;
+            bool restore_result = true;
+            std::uint8_t request_ret = 1u;
+            bool rt_override = false;
+            std::vector<std::int64_t> qpc_seq;
+            std::size_t qpc_cursor = 0u;
+            std::int64_t qpf_value = 1000000;
+            std::uint64_t gpu_t0 = 1000u;
+            std::uint64_t gpu_t1 = 6000u;
+            std::uint64_t gpu_freq = 1000000u;
+            ComResource* backbuffer_ret = nullptr;
+            DeviceViewport last_vp{};
+            std::uint32_t clear_flags = 0u;
+            std::vector<std::uint32_t> clear_colors;
+            std::uint32_t present_count = 0u;
+            FramePresentRect last_sec_rect{};
+            std::uint32_t last_sec_hwnd = 0u;
+            std::uint32_t post_calls = 0u;
+            std::uint32_t last_post_arg_a = 0u;
+            std::uint32_t last_post_arg_b = 0u;
+            std::uint32_t stream_resets = 0u;
+            std::uint32_t index_resets = 0u;
+            ComResource* reset_vdecl_arg = nullptr;
+            std::uint32_t viewport_size_calls = 0u;
+            std::uint32_t flag_9a_calls = 0u;
+            std::uint32_t flag_1a4_calls = 0u;
+            Record28* append_rec28_dst = nullptr;
+            Record44* append_rec44_dst = nullptr;
+            FrameWorkBuffer* active_work = nullptr;
+        };
+
+        auto make_hooks = [](FrameEnv& env) -> ApplicationFrameHooks {
+            ApplicationFrameHooks h{};
+            h.user_data = &env;
+            h.rodata.tick_scale_a0644c = 0.001f;
+            h.rodata.min_interval_scale_a06564 = 0.5f;
+            h.rodata.qpf_divisor_a06700 = 1000.0;
+            h.wait_for_single_object = [](void* ev, std::uint32_t to, void* ud) {
+                auto* e = static_cast<FrameEnv*>(ud);
+                e->waited_event = ev;
+                e->waited_timeout = to;
+                e->log.emplace_back("wait");
+            };
+            h.set_event = [](void* ev, void* ud) {
+                auto* e = static_cast<FrameEnv*>(ud);
+                e->signalled_event = ev;
+                e->log.emplace_back("set_event");
+            };
+            h.get_foreground_window = [](void* ud) -> std::uint32_t {
+                return static_cast<FrameEnv*>(ud)->fg_hwnd;
+            };
+            h.sleep_ms = [](std::uint32_t ms, void* ud) {
+                auto* e = static_cast<FrameEnv*>(ud);
+                e->sleeps.push_back(ms);
+                e->log.emplace_back("sleep");
+            };
+            h.query_performance_counter = [](std::int64_t* out, void* ud) {
+                auto* e = static_cast<FrameEnv*>(ud);
+                if (e->qpc_cursor < e->qpc_seq.size()) {
+                    *out = e->qpc_seq[e->qpc_cursor++];
+                } else if (!e->qpc_seq.empty()) {
+                    *out = e->qpc_seq.back();
+                } else {
+                    *out = 0;
+                }
+            };
+            h.query_performance_frequency = [](std::int64_t* out, void* ud) {
+                *out = static_cast<FrameEnv*>(ud)->qpf_value;
+            };
+            h.dispatch_request_4a1900 = [](ApplicationFrameState&, void*, void* ud) -> std::uint8_t {
+                auto* e = static_cast<FrameEnv*>(ud);
+                e->log.emplace_back("dispatch_request");
+                return e->request_ret;
+            };
+            h.set_viewport_size_4a22e0 = [](ApplicationFrameState&,
+                                            std::uint32_t,
+                                            std::uint32_t,
+                                            void* ud) {
+                ++static_cast<FrameEnv*>(ud)->viewport_size_calls;
+            };
+            h.device_test_cooperative_level = [](GraphicsDevice*, void* ud) -> std::int32_t {
+                return static_cast<FrameEnv*>(ud)->coop_hr;
+            };
+            h.release_device_4a6330 = [](ApplicationFrameState& st, void* ud) {
+                auto* e = static_cast<FrameEnv*>(ud);
+                st.device_lost_a74 = 1u;
+                e->log.emplace_back("release_device");
+            };
+            h.device_reset = [](GraphicsDevice*, PresentParameters56*, void* ud) -> std::int32_t {
+                auto* e = static_cast<FrameEnv*>(ud);
+                e->log.emplace_back("device_reset");
+                return e->reset_hr;
+            };
+            h.restore_device_4a6560 = [](ApplicationFrameState&, void* ud) -> bool {
+                auto* e = static_cast<FrameEnv*>(ud);
+                e->log.emplace_back("restore_device");
+                return e->restore_result;
+            };
+            h.flush_textures_override = [](TextureResourceManagerState&, void* ud) {
+                static_cast<FrameEnv*>(ud)->log.emplace_back("flush_textures");
+            };
+            h.on_flag_9a_4adf00 = [](ApplicationFrameState&, std::uint32_t, std::uint32_t, void* ud) {
+                ++static_cast<FrameEnv*>(ud)->flag_9a_calls;
+            };
+            h.on_flag_1a4_4b0840 = [](ApplicationFrameState&, void* ud) {
+                ++static_cast<FrameEnv*>(ud)->flag_1a4_calls;
+            };
+            h.device_get_render_target = [](GraphicsDevice*,
+                                            std::uint32_t,
+                                            ComResource** out,
+                                            void* ud) -> std::int32_t {
+                *out = static_cast<FrameEnv*>(ud)->backbuffer_ret;
+                return 0;
+            };
+            h.prepare_render_target_4a4f30 = [](ApplicationFrameState&, void* ud) -> bool {
+                return static_cast<FrameEnv*>(ud)->rt_override;
+            };
+            h.device_clear = [](GraphicsDevice*,
+                                std::uint32_t,
+                                const void*,
+                                std::uint32_t flags,
+                                std::uint32_t color,
+                                float,
+                                std::uint32_t,
+                                void* ud) -> std::int32_t {
+                auto* e = static_cast<FrameEnv*>(ud);
+                e->clear_flags = flags;
+                e->clear_colors.push_back(color);
+                return 0;
+            };
+            h.device_begin_scene = [](GraphicsDevice*, void* ud) -> std::int32_t {
+                static_cast<FrameEnv*>(ud)->log.emplace_back("begin_scene");
+                return 0;
+            };
+            h.render_pass_stage1_4a7a50 = [](ApplicationFrameState&,
+                                             std::uint32_t pass,
+                                             void* ud) {
+                auto* e = static_cast<FrameEnv*>(ud);
+                if (pass == 0u && e->active_work != nullptr &&
+                    e->append_rec28_dst != nullptr && e->append_rec44_dst != nullptr) {
+                    // Simulate pass 0 appending transient Record28 & Record44 items
+                    // that pass 1 must truncate back to the pass-0 entry counts.
+                    e->active_work->records28_24.end = e->append_rec28_dst;
+                    e->active_work->records44_30.end = e->append_rec44_dst;
+                }
+            };
+            h.device_set_viewport = [](GraphicsDevice*,
+                                       const DeviceViewport* vp,
+                                       void* ud) -> std::int32_t {
+                static_cast<FrameEnv*>(ud)->last_vp = *vp;
+                return 0;
+            };
+            h.prepare_post_4b53c0 = [](void*) -> std::uint32_t { return 0x1234u; };
+            h.render_post_4abe30 = [](ApplicationFrameState&,
+                                      std::uint32_t,
+                                      std::uint32_t,
+                                      std::uint32_t arg_a,
+                                      std::uint32_t arg_b,
+                                      void* ud) {
+                auto* e = static_cast<FrameEnv*>(ud);
+                ++e->post_calls;
+                e->last_post_arg_a = arg_a;
+                e->last_post_arg_b = arg_b;
+            };
+            h.device_end_scene = [](GraphicsDevice*, void* ud) -> std::int32_t {
+                static_cast<FrameEnv*>(ud)->log.emplace_back("end_scene");
+                return 0;
+            };
+            h.device_set_stream_source = [](GraphicsDevice*,
+                                            std::uint32_t,
+                                            ComResource*,
+                                            std::uint32_t,
+                                            std::uint32_t,
+                                            void* ud) -> std::int32_t {
+                ++static_cast<FrameEnv*>(ud)->stream_resets;
+                return 0;
+            };
+            h.device_set_indices = [](GraphicsDevice*, ComResource*, void* ud) -> std::int32_t {
+                ++static_cast<FrameEnv*>(ud)->index_resets;
+                return 0;
+            };
+            h.device_set_vertex_declaration = [](GraphicsDevice*,
+                                                 ComResource* decl,
+                                                 void* ud) -> std::int32_t {
+                static_cast<FrameEnv*>(ud)->reset_vdecl_arg = decl;
+                return 0;
+            };
+            h.device_present = [](GraphicsDevice*,
+                                  const FramePresentRect* src,
+                                  const FramePresentRect*,
+                                  std::uint32_t hwnd,
+                                  const void*,
+                                  void* ud) -> std::int32_t {
+                auto* e = static_cast<FrameEnv*>(ud);
+                ++e->present_count;
+                if (src != nullptr) {
+                    e->last_sec_rect = *src;
+                    e->last_sec_hwnd = hwnd;
+                }
+                return 0;
+            };
+            h.query_issue = [](ComResource*, std::uint32_t flags, void* ud) -> std::int32_t {
+                assert(flags == 1u);
+                static_cast<FrameEnv*>(ud)->log.emplace_back("query_issue");
+                return 0;
+            };
+            h.query_get_data = [](ComResource* q,
+                                  std::uint64_t* out,
+                                  std::uint32_t size,
+                                  std::uint32_t flags,
+                                  void* ud) -> std::int32_t {
+                assert(size == 8u && flags == 0u);
+                auto* e = static_cast<FrameEnv*>(ud);
+                const auto tag = reinterpret_cast<std::uintptr_t>(q->user_data);
+                if (tag == 1u) {
+                    *out = e->gpu_t0;
+                } else if (tag == 2u) {
+                    *out = e->gpu_t1;
+                } else {
+                    *out = e->gpu_freq;
+                }
+                return 0;
+            };
+            return h;
+        };
+
+        int ev_start0 = 0, ev_done0 = 0, ev_start1 = 0, ev_done1 = 0;
+
+        // 108a: Shutdown guard exits immediately without touching events.
+        {
+            FrameEnv env{};
+            ApplicationFrameState st{};
+            st.shutting_down_ba0 = 1u;
+            run_application_frame(st, make_hooks(env));
+            assert(env.log.empty());
+        }
+
+        // 108b: Pending request path dispatches 0x4a1900, clears request, signals event,
+        // and does NOT mark frame_done or flip active_buffer_index_488.
+        {
+            FrameEnv env{};
+            env.request_ret = 1u;
+            ApplicationFrameState st{};
+            int req_token = 0;
+            st.active_buffer_index_488 = 0u;
+            st.frame_start_events_458[0] = &ev_start0;
+            st.frame_done_events_460[0] = &ev_done0;
+            st.pending_request_ba4 = &req_token;
+            run_application_frame(st, make_hooks(env));
+            assert(env.waited_event == &ev_start0 && env.waited_timeout == kFrameWaitInfinite);
+            assert(env.signalled_event == &ev_done0);
+            assert(st.request_result_ba8 == 1u && st.pending_request_ba4 == nullptr);
+            assert(st.frame_done_454[0] == 0u && st.active_buffer_index_488 == 0u);
+        }
+
+        // 108c: Skip-render flag bypasses rendering, marks done, flips buffer index, signals event.
+        {
+            FrameEnv env{};
+            FrameWorkBuffer wb{};
+            wb.skip_render_91 = 1u;
+            ApplicationFrameState st{};
+            st.active_buffer_index_488 = 1u;
+            st.frame_start_events_458[1] = &ev_start1;
+            st.frame_done_events_460[1] = &ev_done1;
+            st.work_buffers_468[1] = &wb;
+            run_application_frame(st, make_hooks(env));
+            assert(st.frame_done_454[1] == 1u && st.active_buffer_index_488 == 0u);
+            assert(env.signalled_event == &ev_done1 && env.present_count == 0u);
+        }
+
+        // 108d: D3DERR_DEVICELOST releases device once and sleeps 50ms.
+        {
+            FrameEnv env{};
+            env.coop_hr = kD3dErrDeviceLost;
+            FrameWorkBuffer wb{};
+            ApplicationFrameState st{};
+            st.frame_start_events_458[0] = &ev_start0;
+            st.frame_done_events_460[0] = &ev_done0;
+            st.work_buffers_468[0] = &wb;
+            run_application_frame(st, make_hooks(env));
+            assert(st.device_lost_a74 == 1u);
+            assert(env.sleeps.size() == 1u && env.sleeps[0] == kFrameDeviceLostSleepMs);
+            assert(st.frame_done_454[0] == 1u && st.active_buffer_index_488 == 1u);
+        }
+
+        // 108e: D3DERR_DEVICENOTRESET -> release + Reset(0) + restore(false ignored!) -> still renders!
+        {
+            FrameEnv env{};
+            env.coop_hr = kD3dErrDeviceNotReset;
+            env.reset_hr = 0;
+            env.restore_result = false; // Deliberately ignored by original application_frame.S!
+            // QPC sequence: pass0(a,b,mid), pacing(now -> 16ms elapsed, already == target 16ms)
+            env.qpc_seq = {1000, 1000, 3000, 16000};
+            FrameWorkBuffer wb{};
+            ApplicationFrameState st{};
+            st.frame_interval_ms_4b4 = 16.0f;
+            st.qpc_ticks_per_unit_c00b50 = 1.0; // 1 tick = 1 us
+            st.last_frame_qpc_lo_4c0 = 0u;
+            st.frame_start_events_458[0] = &ev_start0;
+            st.frame_done_events_460[0] = &ev_done0;
+            st.work_buffers_468[0] = &wb;
+            run_application_frame(st, make_hooks(env));
+            assert(env.present_count == 1u);
+            assert(st.cpu_pass_ms_b98 == 2.0f);
+            assert(st.frame_steps_4d0[0] == 1u && st.last_frame_steps_4d8 == 1u);
+        }
+
+        // 108f: Full 2-pass frame with view records (mode 0 & mode 3), perf rollover,
+        // Record28/Record44 pass-1 truncation, GPU query readout, spin/sleep pacing,
+        // phase-drift fmod adjustment, and 1s FPS rollover.
+        {
+            FrameEnv env{};
+            WindowState win{};
+            win.primary_window = 0x101u;
+            win.secondary_window = 0x202u;
+
+            // Manager mode-3 scale table: 4 x 16-byte slots (64 bytes); target_id=2 -> slot 1,
+            // read float at offset 1*16 + 0x1c = 0x2c = 2.5f.
+            std::uint8_t slot_buf[64]{};
+            const float mode3_scale = 2.5f;
+            std::memcpy(slot_buf + 0x2cu, &mode3_scale, sizeof(float));
+            GraphicsManagerState gman{};
+            gman.records_1c0.begin = slot_buf;
+            gman.records_1c0.end = slot_buf + sizeof(slot_buf);
+            gman.sentinel_1cc[2] = 1u;
+
+            FrameViewRecord rec0{};
+            rec0.mode_5dc = 0u;
+            rec0.x_78 = 10.0f;
+            rec0.y_7c = 20.0f;
+            rec0.right_80 = 110.0f;
+            rec0.bottom_84 = 220.0f;
+            rec0.clip_5bc[0] = 1.0f;
+            rec0.clip_5bc[1] = 2.0f;
+            rec0.clip_5bc[2] = 3.0f;
+            rec0.clip_5bc[3] = 4.0f;
+
+            FrameViewRecord rec3{};
+            rec3.mode_5dc = 3u;
+            rec3.target_id_5d4 = 2;
+            rec3.x_78 = 4.0f;
+            rec3.y_7c = 6.0f;
+            rec3.width_88 = 20.0f;
+            rec3.height_8c = 10.0f;
+            rec3.clip_5bc[0] = 2.0f;
+            rec3.clip_5bc[1] = 4.0f;
+            rec3.clip_5bc[2] = 6.0f;
+            rec3.clip_5bc[3] = 8.0f;
+
+            FrameViewRecord* view_ptrs[2] = {&rec0, &rec3};
+            Record28 r28_storage[3]{};
+            Record44 r44_storage[3]{};
+
+            FrameWorkBuffer wb{};
+            wb.view_records_begin_00 = view_ptrs;
+            wb.view_records_end_04 = view_ptrs + 2;
+            wb.records28_24.begin = r28_storage;
+            wb.records28_24.end = r28_storage + 1;
+            wb.records28_24.capacity_end = r28_storage + 3;
+            wb.records44_30.begin = r44_storage;
+            wb.records44_30.end = r44_storage + 1;
+            wb.records44_30.capacity_end = r44_storage + 3;
+            wb.clear_colors_74[0] = 0xff112233u;
+            wb.clear_colors_74[1] = 0xff445566u;
+            wb.frame_ticks_80 = 2u;
+            wb.post_flags_84 = 0x10u;
+            wb.viewport_mode_92 = 1u;
+            wb.flag_93 = 7u;
+            wb.flag_98 = 1u;
+            wb.flag_99 = 3u;
+            wb.flag_9a = 1u;
+            wb.flag_1a4 = 1u;
+
+            env.active_work = &wb;
+            env.append_rec28_dst = r28_storage + 3;
+            env.append_rec44_dst = r44_storage + 3;
+
+            ComResource q_cur0{nullptr, reinterpret_cast<void*>(1u)};
+            ComResource q_cur1{nullptr, reinterpret_cast<void*>(2u)};
+            ComResource q_cur2{nullptr, reinterpret_cast<void*>(3u)};
+            ComResource q_prev0{nullptr, reinterpret_cast<void*>(1u)};
+            ComResource q_prev1{nullptr, reinterpret_cast<void*>(2u)};
+            ComResource q_prev2{nullptr, reinterpret_cast<void*>(3u)};
+            ComResource default_vd{};
+            ComResource backbuf{};
+            env.backbuffer_ret = &backbuf;
+
+            // QPC sequence (1 tick = 1 us):
+            // pass 0: a=0, start=1000, mid=4000 (3ms)
+            // pass 1: a=4000, start=5000, mid=7000 (2ms)
+            // pacing: initial now=20000 (20ms, target=ceil(20/16)*16=32ms; remaining 12ms > 2ms -> Sleep(1)),
+            //         spin1 now=31000 (31ms; remaining 1ms <= 2ms -> no sleep),
+            //         spin2 now=34000 (34ms >= 32ms -> exit; fmod(34, 16) = 2ms -> adjust last_qpc by -2000 -> 32000).
+            env.qpc_seq = {0, 1000, 4000, 4000, 5000, 7000, 20000, 31000, 34000};
+
+            ApplicationFrameState st{};
+            st.window_bfcc28 = &win;
+            st.manager_bfcd0c = &gman;
+            st.global_bfcc08 = 0x5678u;
+            st.qpc_ticks_per_unit_c00b50 = 1.0;
+            st.active_buffer_index_488 = 0u;
+            st.frame_counter_4c4 = 1u; // increments to 2 -> enables GPU query readout on prev_idx (1)
+            st.frame_start_events_458[0] = &ev_start0;
+            st.frame_done_events_460[0] = &ev_done0;
+            st.work_buffers_468[0] = &wb;
+            st.queries_470[0][0] = &q_cur0;
+            st.queries_470[0][1] = &q_cur1;
+            st.queries_470[0][2] = &q_cur2;
+            st.queries_470[1][0] = &q_prev0;
+            st.queries_470[1][1] = &q_prev1;
+            st.queries_470[1][2] = &q_prev2;
+            st.requested_width_48c = 1280u;
+            st.requested_height_490 = 720u;
+            st.viewport_width_494 = 1280u;
+            st.viewport_height_498 = 720u;
+            st.viewport_x_49c = 5;
+            st.viewport_y_4a0 = 7;
+            st.use_custom_viewport_01 = 1u;
+            st.custom_viewport_1c = DeviceViewport{1u, 2u, 320u, 240u, 0.0f, 1.0f};
+            st.has_stencil_208 = 1u;
+            st.secondary_width_254 = 640u;
+            st.secondary_height_258 = 360u;
+            st.default_vdecl_298 = &default_vd;
+            st.frame_interval_ms_4b4 = 16.0f;
+            st.last_frame_ms_b90 = 25.0f;
+            st.perf_window_ms_b7c = 10.0f; // 10 - 25 = -15 <= 0 -> rollover!
+            st.perf_counters_ab0[0].peak_0c = 99u;
+            st.perf_counters_ab0[0].current_04 = 42u;
+            st.perf_counters_ab0[0].field_00 = 7u;
+            st.cached_stream_vb_a68 = 1u;
+            st.cached_indices_a70 = 1u;
+            st.cached_vdecl_a64 = 1u;
+            st.field_a9c = 9u;
+            st.field_aa0 = 8u;
+            st.field_aa4 = 77u;
+            st.fps_accum_ms_b84 = 980.0f; // + 34 = 1014 >= 1000 -> rollover!
+            st.fps_frame_count_b88 = 59u;
+
+            run_application_frame(st, make_hooks(env));
+
+            assert(env.viewport_size_calls == 1u && st.viewport_mode_4b8 == 1u && st.flag_4b9 == 7u);
+            assert(st.perf_counters_ab0[0].latched_peak_08 == 99u);
+            assert(st.perf_counters_ab0[0].peak_0c == 42u);
+            assert(st.perf_counters_ab0[0].field_00 == 0u && st.perf_counters_ab0[0].current_04 == 0u);
+            assert(st.perf_window_ms_b7c == kFramePerfWindowResetMs);
+            assert(rec0.x_78 == 15.0f && rec0.y_7c == 27.0f && rec0.right_80 == 115.0f &&
+                   rec0.bottom_84 == 227.0f && rec0.clip_5bc[0] == 6.0f && rec0.clip_5bc[3] == 11.0f);
+            assert(rec3.x_78 == 10.0f && rec3.y_7c == 15.0f && rec3.width_88 == 50.0f &&
+                   rec3.height_8c == 25.0f && rec3.right_80 == 59.0f && rec3.bottom_84 == 39.0f &&
+                   rec3.clip_5bc[0] == 5.0f && rec3.clip_5bc[3] == 20.0f);
+            assert(st.frame_ticks_4c8 == 2u);
+            assert(st.elapsed_time_4cc > 0.0319f && st.elapsed_time_4cc < 0.0321f);
+            assert(st.flag_00 == 1u && st.flag_02 == 3u);
+            assert(env.flag_9a_calls == 1u && env.flag_1a4_calls == 1u);
+            // Pass 1 truncated Record28 and Record44 back to 1 element each.
+            assert(wb.records28_24.end == r28_storage + 1);
+            assert(wb.records44_30.end == r44_storage + 1);
+            assert(env.clear_flags == kFrameClearTargetZStencil);
+            assert(env.clear_colors.size() == 2u && env.clear_colors[0] == 0xff112233u &&
+                   env.clear_colors[1] == 0xff445566u);
+            assert(env.last_vp.width == 320u && env.last_vp.height == 240u);
+            assert(env.post_calls == 2u && env.last_post_arg_a == 0x1234u &&
+                   env.last_post_arg_b == 0x5678u);
+            assert(env.stream_resets == 1u && env.index_resets == 1u &&
+                   env.reset_vdecl_arg == &default_vd);
+            assert(env.present_count == 2u);
+            assert(env.last_sec_rect.left == 0 && env.last_sec_rect.top == 0 &&
+                   env.last_sec_rect.right == 640 && env.last_sec_rect.bottom == 360 &&
+                   env.last_sec_hwnd == 0x202u);
+            assert(st.field_a9c == 0u && st.field_aa0 == 0u && st.field_aa8 == 77u);
+            assert(st.gpu_frame_ms_b94 == 5.0f); // (6000 - 1000) / 1000000 * 1000
+            assert(env.sleeps.size() == 1u && env.sleeps[0] == 1u);
+            assert(st.frame_steps_4d0[0] == 2u && st.last_frame_steps_4d8 == 2u);
+            assert(st.last_frame_ms_b90 == 34.0f);
+            assert(st.last_frame_qpc_lo_4c0 == 32000u); // 34000 - (1000000/1000 * fmod(34, 16)=2)
+            assert(st.fps_accum_ms_b84 == 0.0f && st.fps_frame_count_b88 == 0u);
+            assert(st.fps_b8c > 59.17f && st.fps_b8c < 59.18f);
+            assert(st.frame_done_454[0] == 1u && st.active_buffer_index_488 == 1u);
+        }
+    }
+
+    std::cout << "PASS: subsystems/render all 108 shader, device, window, buffer, query, graphics-vector, message-pump, model-viewer, record-container, shutdown, config, target, restore, sampler-bias, viewport, display-mode, frame-interval, screenshot, error-messaging, startup, capabilities, vertex-declaration, device-release, texture-flush, EADB, shader-setup, and application-frame suites\n";
     return 0;
 }

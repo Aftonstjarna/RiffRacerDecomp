@@ -5515,4 +5515,722 @@ bool setup_eadb_model(EadbModelState& model, const EadbSetupHooks& hooks) {
     return true;
 }
 
+namespace {
+
+inline std::uint32_t trunc_float_to_u32(float value) {
+    // Matches MSVC __ftoui3 (0x8f8f50) for finite non-negative in-range floats;
+    // returns 0x80000000u on non-finite or out-of-range inputs without C++ UB.
+    if (!std::isfinite(value) || value < 0.0f || value >= 4294967296.0f) {
+        return 0x80000000u;
+    }
+    return static_cast<std::uint32_t>(value);
+}
+
+// Exact 225-entry shader pair creation sequence from Decomp/native/shader_setup.S
+// (VA 0x52db30..0x52f4bb): {slot_index = (offset - 8) / 16, vertex_va, pixel_va}.
+constexpr ShaderSetupDescriptor kShaderSetupTable[kShaderSetupCount] = {
+    {  0u, 0x009e97c0u, 0x009a67c0u}, {  1u, 0x009e97c0u, 0x009baea8u}, {  2u, 0x009e97c0u, 0x009a0910u},
+    {  3u, 0x009e97c0u, 0x009ce768u}, {  4u, 0x009e97c0u, 0x0099f810u}, {  5u, 0x009e97c0u, 0x009c2c08u},
+    {  6u, 0x009e97c0u, 0x009cc6b0u}, {  7u, 0x009e4280u, 0x009e3600u}, {  8u, 0x009b1258u, 0x009e80a0u},
+    {  9u, 0x009cb928u, 0x009eb160u}, {202u, 0x009dc570u, 0x009e1bc8u}, {203u, 0x009a42b0u, 0x0099d488u},
+    { 10u, 0x009b2f70u, 0x009bbe98u}, { 11u, 0x009af528u, 0x009afd10u}, { 12u, 0x009b3fd8u, 0x0099f728u},
+    { 13u, 0x009c86b0u, 0x009b2b28u}, { 14u, 0x009a64d8u, 0x0099f4f0u}, { 15u, 0x009b3cf0u, 0x009e3430u},
+    { 16u, 0x009a3420u, 0x009dc1f8u}, { 17u, 0x009cdf08u, 0x009dfa38u}, { 18u, 0x009a3fa0u, 0x009ee018u},
+    { 19u, 0x009e0fa8u, 0x009a2d80u}, { 20u, 0x009cadd8u, 0x009ae1b0u}, { 22u, 0x009ac898u, 0x009c1c18u},
+    { 23u, 0x009db4d8u, 0x009a0d70u}, { 24u, 0x009b44b0u, 0x009a8ac0u}, { 21u, 0x009bcb58u, 0x009aebb0u},
+    { 25u, 0x009e0e48u, 0x009e2be0u}, { 26u, 0x009e0e48u, 0x009bb2f8u}, { 27u, 0x009b39e0u, 0x009c7118u},
+    { 28u, 0x009a8f30u, 0x009d0190u}, { 29u, 0x009ab2c8u, 0x009b1e28u}, { 30u, 0x009cd390u, 0x009bc5b8u},
+    { 31u, 0x009a7e58u, 0x009dd288u}, { 32u, 0x009b1ce8u, 0x009e16a8u}, { 33u, 0x009d3630u, 0x009d09a8u},
+    { 34u, 0x009cec18u, 0x009b63c0u}, { 35u, 0x009a5340u, 0x009da510u}, { 36u, 0x009ad3f0u, 0x009a3dc8u},
+    { 37u, 0x009e70d8u, 0x009a7018u}, { 38u, 0x009d7648u, 0x009da3a8u}, { 39u, 0x009b6960u, 0x009ed220u},
+    { 40u, 0x009b6960u, 0x009a68a0u}, { 41u, 0x009b6960u, 0x009ba570u}, { 42u, 0x009c3820u, 0x009d8110u},
+    { 43u, 0x009d3b98u, 0x009a9f40u}, { 44u, 0x009ae9f8u, 0x009afe68u}, { 45u, 0x009e5488u, 0x009b5fc0u},
+    { 52u, 0x009e5d10u, 0x009b5028u}, { 53u, 0x009e5d10u, 0x0099d580u}, { 46u, 0x009de460u, 0x009ea358u},
+    { 47u, 0x009e8ca8u, 0x009dd048u}, { 48u, 0x009df268u, 0x009da6d8u}, { 49u, 0x009e8e28u, 0x009a0ee8u},
+    { 50u, 0x009df268u, 0x009acff0u}, { 51u, 0x009e8e28u, 0x009b34a0u}, { 54u, 0x009e5b50u, 0x009d0df0u},
+    { 55u, 0x009a2e40u, 0x009d8c60u}, { 56u, 0x009d9e20u, 0x009ca3b8u}, { 77u, 0x009c2d00u, 0x009cbe00u},
+    { 78u, 0x009cef28u, 0x009d2858u}, { 79u, 0x009c2d00u, 0x009c72a0u}, { 80u, 0x009a71e8u, 0x009e3088u},
+    {126u, 0x009eaf00u, 0x009cd4d0u}, {127u, 0x009a5b08u, 0x009a5940u}, { 57u, 0x009b4b90u, 0x009cd620u},
+    { 58u, 0x009a0128u, 0x009cf1b0u}, { 59u, 0x009daaf8u, 0x009eba78u}, { 60u, 0x009c19b8u, 0x009dc0d0u},
+    {215u, 0x009adff0u, 0x009d3280u}, {216u, 0x009c0900u, 0x009a21f8u}, {217u, 0x009c13e0u, 0x009e55a0u},
+    {218u, 0x009c2188u, 0x009b1f68u}, {219u, 0x009eda78u, 0x009a3110u}, {220u, 0x009a54a0u, 0x009c3938u},
+    {221u, 0x009c3cd0u, 0x009a7fe8u}, {222u, 0x009abe78u, 0x009a07e8u}, {223u, 0x009bc9b8u, 0x009c36b0u},
+    {224u, 0x009ab408u, 0x009c51b8u}, { 61u, 0x009eab98u, 0x009e46e0u}, { 62u, 0x009e51e0u, 0x009ec5f8u},
+    { 63u, 0x009c55a0u, 0x009c4d20u}, { 64u, 0x009defe0u, 0x009c4af0u}, { 65u, 0x009c19b8u, 0x009ac9d8u},
+    { 66u, 0x009e9f58u, 0x009cb448u}, { 67u, 0x009cccb0u, 0x009dc0d0u}, { 68u, 0x009cccb0u, 0x009ac9d8u},
+    { 69u, 0x009c19b8u, 0x009e6f68u}, { 70u, 0x009cccb0u, 0x009e6f68u}, { 71u, 0x009c19b8u, 0x009c1640u},
+    { 72u, 0x009cccb0u, 0x009c1640u}, { 73u, 0x0099d9f0u, 0x009a2898u}, { 74u, 0x009d7968u, 0x009c9f78u},
+    { 75u, 0x009d7760u, 0x009cb1a8u}, { 76u, 0x009ac6b0u, 0x009caf18u}, { 81u, 0x009deaf8u, 0x009c0f30u},
+    { 83u, 0x009e6900u, 0x009b8068u}, { 82u, 0x009beb20u, 0x009dcac0u}, { 85u, 0x009be308u, 0x009c66a0u},
+    { 84u, 0x009dd6d8u, 0x009a7580u}, { 86u, 0x009d8eb8u, 0x009de6f8u}, { 88u, 0x009d3770u, 0x009c0ac0u},
+    { 87u, 0x009d5fa0u, 0x009a9500u}, { 89u, 0x009de018u, 0x009a1468u}, { 90u, 0x009bba70u, 0x0099ed18u},
+    { 91u, 0x009acb28u, 0x009ecbf0u}, { 92u, 0x009d86c8u, 0x009c7458u}, { 93u, 0x009bf6a8u, 0x009c4578u},
+    { 94u, 0x009d2b18u, 0x009a9a00u}, { 95u, 0x009c1e70u, 0x009d7b28u}, { 96u, 0x009b8988u, 0x009bcc98u},
+    { 97u, 0x009ad530u, 0x009d7b28u}, { 98u, 0x009ad530u, 0x009bcc98u}, { 99u, 0x009ae650u, 0x009d7b28u},
+    {100u, 0x009b48f0u, 0x009c79e0u}, {101u, 0x009ab028u, 0x0099f218u}, {102u, 0x009a9240u, 0x009dbd88u},
+    {103u, 0x009df380u, 0x009a8190u}, {104u, 0x009e1f90u, 0x009caab0u}, {105u, 0x009ca0f8u, 0x009b7c88u},
+    {106u, 0x009c5878u, 0x009c5b38u}, {107u, 0x009ce958u, 0x009bfaf0u}, {108u, 0x009ce958u, 0x009db9b0u},
+    {111u, 0x009a3cd0u, 0x009e2e48u}, {112u, 0x009e4168u, 0x009c3e90u}, {113u, 0x009a2c68u, 0x009db7b0u},
+    {114u, 0x009a1970u, 0x009aeb10u}, {115u, 0x009d7380u, 0x009a9970u}, {116u, 0x009b3190u, 0x009cb620u},
+    {117u, 0x009e1c58u, 0x009cd9e0u}, {118u, 0x009c3bb8u, 0x009b7bd8u}, {119u, 0x009a8ce0u, 0x0099eb80u},
+    {120u, 0x009a8ce0u, 0x009db618u}, {121u, 0x009a8ce0u, 0x009e3298u}, {122u, 0x009a7c98u, 0x009e2af8u},
+    {123u, 0x009a7c98u, 0x009b5288u}, {124u, 0x009a7c98u, 0x009d00a8u}, {125u, 0x0099fe20u, 0x009d7ef8u},
+    {128u, 0x009a7ad8u, 0x009d08c8u}, {141u, 0x009be7a0u, 0x009b9818u}, {165u, 0x009a1d28u, 0x009ac0d8u},
+    {166u, 0x009b9968u, 0x009ac0d8u}, {167u, 0x009c6bf8u, 0x009e9960u}, {129u, 0x009ca488u, 0x009d9948u},
+    {130u, 0x009c99d8u, 0x009cf7f0u}, {131u, 0x009d5408u, 0x009cf7f0u}, {133u, 0x009aee08u, 0x009d3e08u},
+    {134u, 0x009d4850u, 0x009d3e08u}, {135u, 0x009b1690u, 0x009d3e08u}, {132u, 0x009adba0u, 0x009e5750u},
+    {140u, 0x009e64d8u, 0x009d16e0u}, {136u, 0x009e8f40u, 0x009b03f0u}, {137u, 0x0099e280u, 0x009b03f0u},
+    {138u, 0x009c9230u, 0x009bd588u}, {139u, 0x009e03b8u, 0x009bd588u}, {142u, 0x009bf508u, 0x009cddb8u},
+    {143u, 0x009e2498u, 0x009d1448u}, {144u, 0x009cd130u, 0x009e7ed0u}, {145u, 0x009c2f60u, 0x009cc808u},
+    {148u, 0x009baa00u, 0x009b8ca0u}, {149u, 0x009b5b18u, 0x0099cf00u}, {146u, 0x009b7170u, 0x0099dbd8u},
+    {147u, 0x009b0030u, 0x0099c948u}, {150u, 0x009b5690u, 0x009aab20u}, {151u, 0x009bef58u, 0x009bb480u},
+    {153u, 0x009d2dd8u, 0x009b6a78u}, {152u, 0x009d2dd8u, 0x009cbfb8u}, {158u, 0x009c5f68u, 0x009c7d08u},
+    {154u, 0x009c0548u, 0x009e7218u}, {155u, 0x009e93f0u, 0x009c8c18u}, {156u, 0x009df668u, 0x009ce190u},
+    {157u, 0x009a4ab0u, 0x009b7500u}, {159u, 0x0099fa90u, 0x009e12a0u}, {160u, 0x009ba1b8u, 0x009e7730u},
+    {161u, 0x009ea710u, 0x009b25f8u}, {162u, 0x009ddb70u, 0x009ebfc0u}, {163u, 0x009d9690u, 0x009d92b8u},
+    {164u, 0x009b45f0u, 0x009d0f98u}, {168u, 0x009a25d0u, 0x009d9fc8u}, {169u, 0x009e3f18u, 0x009e10c0u},
+    {170u, 0x009d1bf8u, 0x009d8b10u}, {171u, 0x009cb6c0u, 0x009b0b88u}, {172u, 0x009c6410u, 0x009ec8a8u},
+    {173u, 0x009e2230u, 0x009e2858u}, {174u, 0x009e7c40u, 0x009b0eb0u}, {175u, 0x009d1e48u, 0x009a5fa8u},
+    {177u, 0x009e89b8u, 0x009bbf78u}, {176u, 0x009c9708u, 0x009dc688u}, {178u, 0x009c9708u, 0x009d0318u},
+    {179u, 0x009e89b8u, 0x009bd0b8u}, {180u, 0x009c8360u, 0x009c2728u}, {181u, 0x009d21c0u, 0x009c2728u},
+    {182u, 0x009bdd90u, 0x009c4090u}, {183u, 0x009b6610u, 0x009af7e0u}, {109u, 0x009d3cb0u, 0x0099a5b8u},
+    {110u, 0x009d3cb0u, 0x0099ffe0u}, {184u, 0x009ce860u, 0x009acf68u}, {185u, 0x009bc4a0u, 0x009b0dc0u},
+    {188u, 0x0099f918u, 0x009d64d0u}, {189u, 0x009de5e0u, 0x009def30u}, {190u, 0x009a0a38u, 0x009def30u},
+    {191u, 0x009be1d8u, 0x009d63c8u}, {192u, 0x009e2ee8u, 0x009bf3e0u}, {193u, 0x009a43f0u, 0x009a49e0u},
+    {194u, 0x009a85e0u, 0x009a49e0u}, {195u, 0x009cda90u, 0x009b3b20u}, {196u, 0x009cda90u, 0x009c17e8u},
+    {197u, 0x009cda90u, 0x009d06f8u}, {198u, 0x009cda90u, 0x009ced58u}, {199u, 0x009cda90u, 0x009a9070u},
+    {200u, 0x009be0e0u, 0x009ab5f0u}, {201u, 0x009cf4e0u, 0x009ab5f0u}, {186u, 0x009d1838u, 0x009baf88u},
+    {187u, 0x009b4f10u, 0x009c89d0u}, {204u, 0x009d7498u, 0x009af3d0u}, {205u, 0x009d83c8u, 0x009a5d68u},
+    {206u, 0x009a45b0u, 0x009af3d0u}, {207u, 0x009e4948u, 0x009a5d68u}, {208u, 0x009a3708u, 0x009bff18u},
+    {209u, 0x009ab678u, 0x009bff18u}, {210u, 0x0099e088u, 0x009a2a20u}, {211u, 0x009a3ac0u, 0x009b2278u},
+    {212u, 0x009e5e50u, 0x009b2278u}, {213u, 0x009a4e98u, 0x009b9250u}, {214u, 0x009b5370u, 0x009a1a70u},
+};
+
+} // namespace
+
+const ShaderSetupDescriptor* get_shader_setup_descriptor(std::size_t call_index) {
+    if (call_index >= kShaderSetupCount) {
+        return nullptr;
+    }
+    return &kShaderSetupTable[call_index];
+}
+
+bool setup_shaders(ShaderManager& manager, const ShaderSetupHooks& hooks) {
+    bool any_failed = false;
+
+    for (std::size_t i = 0; i < kShaderSetupCount; ++i) {
+        const ShaderSetupDescriptor& desc = kShaderSetupTable[i];
+        ShaderRecord& record = manager.shaders[desc.slot_index];
+        bool ok = false;
+        if (hooks.create_pair_override != nullptr) {
+            ok = hooks.create_pair_override(record,
+                                            desc.slot_index,
+                                            desc.vertex_bytecode_va,
+                                            desc.pixel_bytecode_va,
+                                            hooks.user_data);
+        } else {
+            const void* const vs = (hooks.resolve_bytecode != nullptr)
+                                       ? hooks.resolve_bytecode(desc.vertex_bytecode_va, hooks.user_data)
+                                       : nullptr;
+            const void* const ps = (hooks.resolve_bytecode != nullptr)
+                                       ? hooks.resolve_bytecode(desc.pixel_bytecode_va, hooks.user_data)
+                                       : nullptr;
+            ok = create_shader_pair(record, hooks.device, vs, ps, hooks.pair_hooks);
+        }
+        if (!ok) {
+            any_failed = true;
+        }
+    }
+
+    if (!any_failed) {
+        if (hooks.finalize_shaders != nullptr) {
+            hooks.finalize_shaders(manager, hooks.user_data);
+        }
+        return true;
+    }
+
+    if (hooks.release_manager_override != nullptr) {
+        hooks.release_manager_override(manager, hooks.user_data);
+    } else {
+        release_shader_manager(manager, hooks.release_hooks);
+    }
+    return false;
+}
+
+void run_application_frame(ApplicationFrameState& state,
+                           const ApplicationFrameHooks& hooks) {
+    if (state.shutting_down_ba0 != 0u) {
+        return;
+    }
+
+    auto signal_event = [&](void* event_handle) {
+        if (hooks.set_event != nullptr) {
+            hooks.set_event(event_handle, hooks.user_data);
+        }
+    };
+
+    auto finish_frame_and_signal = [&](bool mark_done) {
+        if (mark_done) {
+            const std::uint32_t done_idx = state.active_buffer_index_488;
+            if (done_idx < 2u) {
+                state.frame_done_454[done_idx] = 1u;
+            }
+        }
+        const std::uint32_t cur_idx = state.active_buffer_index_488;
+        void* const done_event = (cur_idx < 2u) ? state.frame_done_events_460[cur_idx] : nullptr;
+        const std::uint32_t next_idx = cur_idx + 1u;
+        state.active_buffer_index_488 = (next_idx < 2u) ? next_idx : 0u;
+        signal_event(done_event);
+    };
+
+    auto query_counter = [&]() -> std::int64_t {
+        std::int64_t value = 0;
+        if (hooks.query_performance_counter != nullptr) {
+            hooks.query_performance_counter(&value, hooks.user_data);
+        }
+        return value;
+    };
+
+    auto compute_elapsed_ms = [&](std::uint32_t end_lo, std::uint32_t start_lo) -> float {
+        const std::uint32_t delta_lo = end_lo - start_lo;
+        const double scaled = static_cast<double>(delta_lo) / state.qpc_ticks_per_unit_c00b50;
+        const std::uint32_t us = trunc_double_to_u32(scaled);
+        return static_cast<float>(static_cast<double>(us)) / kFrameIntervalMsPerSecond;
+    };
+
+    {
+        const std::uint32_t wait_idx = state.active_buffer_index_488;
+        void* const start_event = (wait_idx < 2u) ? state.frame_start_events_458[wait_idx] : nullptr;
+        if (hooks.wait_for_single_object != nullptr) {
+            hooks.wait_for_single_object(start_event, kFrameWaitInfinite, hooks.user_data);
+        }
+    }
+
+    if (state.pending_request_ba4 != nullptr) {
+        void* const req = state.pending_request_ba4;
+        std::uint8_t result = 0u;
+        if (hooks.dispatch_request_4a1900 != nullptr) {
+            result = hooks.dispatch_request_4a1900(state, req, hooks.user_data);
+        }
+        state.request_result_ba8 = result;
+        const std::uint32_t idx = state.active_buffer_index_488;
+        state.pending_request_ba4 = nullptr;
+        void* const done_event = (idx < 2u) ? state.frame_done_events_460[idx] : nullptr;
+        signal_event(done_event);
+        return;
+    }
+
+    const std::uint32_t buf_idx = state.active_buffer_index_488;
+    FrameWorkBuffer* const work = (buf_idx < 2u) ? state.work_buffers_468[buf_idx] : nullptr;
+    if (work == nullptr) {
+        finish_frame_and_signal(true);
+        return;
+    }
+
+    if (work->skip_render_91 != 0u) {
+        if (buf_idx < 2u) {
+            state.frame_done_454[buf_idx] = 1u;
+        }
+        finish_frame_and_signal(false);
+        return;
+    }
+
+    if (state.viewport_mode_4b8 != work->viewport_mode_92) {
+        state.viewport_mode_4b8 = work->viewport_mode_92;
+        if (hooks.set_viewport_size_4a22e0 != nullptr) {
+            hooks.set_viewport_size_4a22e0(
+                state, state.requested_width_48c, state.requested_height_490, hooks.user_data);
+        }
+    }
+
+    state.flag_4b9 = work->flag_93;
+    state.perf_window_ms_b7c -= state.last_frame_ms_b90;
+    for (std::size_t i = 0; i < kFramePerfCounterCount; ++i) {
+        FramePerfCounter& entry = state.perf_counters_ab0[i];
+        if (state.perf_window_ms_b7c <= 0.0f) {
+            entry.latched_peak_08 = entry.peak_0c;
+            entry.peak_0c = 0u;
+        }
+        if (entry.current_04 > entry.peak_0c) {
+            entry.peak_0c = entry.current_04;
+        }
+        entry.field_00 = 0u;
+        entry.current_04 = 0u;
+    }
+    if (state.perf_window_ms_b7c <= 0.0f) {
+        state.perf_window_ms_b7c = kFramePerfWindowResetMs;
+    }
+
+    state.flag_b80 = 0u;
+    for (std::size_t i = 0; i < kFrameStatsZeroCount; ++i) {
+        state.stats_b60[i] = 0u;
+    }
+    state.scratch_cursor_220 = 0u;
+    state.scratch_cursor_224 = 0u;
+
+    bool allow_device_test = true;
+    if (state.device_lost_a74 != 0u) {
+        const std::uint32_t fg = (hooks.get_foreground_window != nullptr)
+                                     ? hooks.get_foreground_window(hooks.user_data)
+                                     : 0u;
+        const std::uint32_t primary_hwnd =
+            (state.window_bfcc28 != nullptr) ? state.window_bfcc28->primary_window : 0u;
+        const std::uint32_t secondary_hwnd =
+            (state.window_bfcc28 != nullptr) ? state.window_bfcc28->secondary_window : 0u;
+        if (fg != primary_hwnd && fg != secondary_hwnd) {
+            allow_device_test = false;
+        }
+    }
+
+    auto handle_device_lost_sleep = [&]() {
+        if (state.device_lost_a74 == 0u && hooks.release_device_4a6330 != nullptr) {
+            hooks.release_device_4a6330(state, hooks.user_data);
+        }
+        if (hooks.sleep_ms != nullptr) {
+            hooks.sleep_ms(kFrameDeviceLostSleepMs, hooks.user_data);
+        }
+        finish_frame_and_signal(true);
+    };
+
+    if (!allow_device_test) {
+        handle_device_lost_sleep();
+        return;
+    }
+
+    std::int32_t hr = 0;
+    if (hooks.device_test_cooperative_level != nullptr) {
+        hr = hooks.device_test_cooperative_level(state.device_78, hooks.user_data);
+    }
+    if (hr == kD3dErrDeviceLost) {
+        handle_device_lost_sleep();
+        return;
+    }
+    if (hr == kD3dErrDeviceNotReset) {
+        if (state.device_lost_a74 == 0u && hooks.release_device_4a6330 != nullptr) {
+            hooks.release_device_4a6330(state, hooks.user_data);
+        }
+        if (hooks.device_reset != nullptr) {
+            hr = hooks.device_reset(state.device_78, &state.present_params_1b8, hooks.user_data);
+        } else {
+            hr = 0;
+        }
+        if (hr < 0) {
+            finish_frame_and_signal(true);
+            return;
+        }
+        // Original deliberately ignores restore_graphics_device's boolean return value.
+        if (hooks.restore_device_4a6560 != nullptr) {
+            (void)hooks.restore_device_4a6560(state, hooks.user_data);
+        }
+    }
+    if (hr < 0) {
+        finish_frame_and_signal(true);
+        return;
+    }
+
+    if (hooks.flush_textures_override != nullptr) {
+        hooks.flush_textures_override(state.texture_manager_3a0, hooks.user_data);
+    } else {
+        flush_texture_resource_manager(state.texture_manager_3a0, hooks.texture_flush_hooks);
+    }
+
+    const float offset_x = static_cast<float>(state.viewport_x_49c);
+    const float offset_y = static_cast<float>(state.viewport_y_4a0);
+    if (work->view_records_begin_00 != nullptr &&
+        work->view_records_end_04 > work->view_records_begin_00) {
+        const std::size_t rec_count =
+            static_cast<std::size_t>(work->view_records_end_04 - work->view_records_begin_00);
+        for (std::size_t i = 0; i < rec_count; ++i) {
+            FrameViewRecord* const rec = work->view_records_begin_00[i];
+            if (rec == nullptr) {
+                continue;
+            }
+            if (rec->mode_5dc == 0u) {
+                rec->x_78 += offset_x;
+                rec->y_7c += offset_y;
+                rec->right_80 += offset_x;
+                rec->bottom_84 += offset_y;
+                rec->clip_5bc[0] += offset_x;
+                rec->clip_5bc[1] += offset_x;
+                rec->clip_5bc[2] += offset_y;
+                rec->clip_5bc[3] += offset_y;
+            } else if (rec->mode_5dc == 3u) {
+                float scale = kFrameMode3DefaultScale;
+                if (rec->target_id_5d4 >= 0 && rec->target_id_5d4 < 12 &&
+                    state.manager_bfcd0c != nullptr) {
+                    const GraphicsSlot16Vector& vec = state.manager_bfcd0c->records_1c0;
+                    const std::uint32_t slot_idx =
+                        state.manager_bfcd0c->sentinel_1cc[rec->target_id_5d4];
+                    const std::ptrdiff_t byte_span = vec.end - vec.begin;
+                    const std::uint32_t elem_count = static_cast<std::uint32_t>(byte_span >> 4);
+                    if (vec.begin != nullptr && slot_idx < elem_count) {
+                        // Original: movss xmm2, DWORD PTR [eax + edx*16 + 0x1c]
+                        std::memcpy(&scale,
+                                    vec.begin + static_cast<std::size_t>(slot_idx) * 16u + 0x1cu,
+                                    sizeof(float));
+                    }
+                }
+                rec->x_78 *= scale;
+                rec->y_7c *= scale;
+                rec->width_88 *= scale;
+                rec->height_8c *= scale;
+                rec->right_80 = (rec->width_88 + rec->x_78) - kFrameMode3DefaultScale;
+                rec->bottom_84 = (rec->height_8c + rec->y_7c) - kFrameMode3DefaultScale;
+                for (std::size_t c = 0; c < 4u; ++c) {
+                    rec->clip_5bc[c] *= scale;
+                }
+            }
+        }
+    }
+
+    state.frame_ticks_4c8 = work->frame_ticks_80;
+    const float ticks_f = static_cast<float>(static_cast<double>(work->frame_ticks_80));
+    state.elapsed_time_4cc +=
+        ticks_f * state.frame_interval_ms_4b4 * hooks.rodata.tick_scale_a0644c;
+
+    {
+        const std::uint32_t q_idx = state.active_buffer_index_488;
+        if (q_idx < 2u && state.queries_470[q_idx][0] != nullptr) {
+            if (hooks.query_issue != nullptr) {
+                hooks.query_issue(state.queries_470[q_idx][0], 1u, hooks.user_data);
+                const std::uint32_t q_idx2 = state.active_buffer_index_488;
+                if (q_idx2 < 2u) {
+                    hooks.query_issue(state.queries_470[q_idx2][2], 1u, hooks.user_data);
+                }
+            }
+        }
+    }
+
+    if (work->flag_98 != 0u || work->flag_99 != 0u) {
+        state.flag_00 = 1u;
+        state.flag_02 = work->flag_99;
+    }
+    if (work->flag_9a != 0u && hooks.on_flag_9a_4adf00 != nullptr) {
+        hooks.on_flag_9a_4adf00(
+            state, state.viewport_width_494, state.viewport_height_498, hooks.user_data);
+    }
+    if (work->flag_1a4 != 0u && hooks.on_flag_1a4_4b0840 != nullptr) {
+        hooks.on_flag_1a4_4b0840(state, hooks.user_data);
+    }
+
+    std::uint32_t pass_count = 1u;
+    if (state.secondary_width_254 != 0u && state.secondary_height_258 != 0u) {
+        pass_count = 2u;
+    }
+
+    std::uint32_t saved_record28_count = 0u;
+    std::uint32_t saved_record44_count = 0u;
+
+    for (std::uint32_t pass = 0u; pass < pass_count; ++pass) {
+        (void)query_counter();
+        const std::int64_t qpc_pass_start = query_counter();
+
+        const std::uint32_t cur_rec28_count =
+            (work->records28_24.begin != nullptr && work->records28_24.end >= work->records28_24.begin)
+                ? static_cast<std::uint32_t>(work->records28_24.end - work->records28_24.begin)
+                : 0u;
+        const std::uint32_t cur_rec44_count =
+            (work->records44_30.begin != nullptr && work->records44_30.end >= work->records44_30.begin)
+                ? static_cast<std::uint32_t>(work->records44_30.end - work->records44_30.begin)
+                : 0u;
+
+        if (pass == 0u) {
+            saved_record28_count = cur_rec28_count;
+            saved_record44_count = cur_rec44_count;
+        } else {
+            if (cur_rec28_count > saved_record28_count) {
+                Record28* erased_pos = nullptr;
+                erase_record28_range(work->records28_24,
+                                     &erased_pos,
+                                     work->records28_24.begin + saved_record28_count,
+                                     work->records28_24.end);
+            }
+            if (cur_rec44_count > saved_record44_count) {
+                Record44* const first = work->records44_30.begin + saved_record44_count;
+                if (first == work->records44_30.begin) {
+                    work->records44_30.end = work->records44_30.begin;
+                } else if (first != work->records44_30.end) {
+                    work->records44_30.end =
+                        copy_record44_range(work->records44_30.end, work->records44_30.end, first);
+                }
+            }
+        }
+
+        state.backbuffer_surface_41c = nullptr;
+        if (hooks.device_get_render_target != nullptr) {
+            hooks.device_get_render_target(
+                state.device_78, 0u, &state.backbuffer_surface_41c, hooks.user_data);
+        }
+
+        const bool rt_overridden =
+            (hooks.prepare_render_target_4a4f30 != nullptr)
+                ? hooks.prepare_render_target_4a4f30(state, hooks.user_data)
+                : false;
+        if (!rt_overridden) {
+            ComResource* const colour_rt =
+                (state.colour_target_index_450 < 2u)
+                    ? state.colour_surfaces_428[state.colour_target_index_450]
+                    : nullptr;
+            if (hooks.device_set_render_target != nullptr) {
+                hooks.device_set_render_target(state.device_78, 0u, colour_rt, hooks.user_data);
+            } else if (state.device_78 != nullptr && state.device_78->vtable != nullptr &&
+                       state.device_78->vtable->set_render_target != nullptr) {
+                state.device_78->vtable->set_render_target(state.device_78, 0u, colour_rt);
+            }
+            if (state.depth_surface_430 != nullptr) {
+                if (hooks.device_set_depth_stencil_surface != nullptr) {
+                    hooks.device_set_depth_stencil_surface(
+                        state.device_78, state.depth_surface_430, hooks.user_data);
+                } else if (state.device_78 != nullptr && state.device_78->vtable != nullptr &&
+                           state.device_78->vtable->set_depth_stencil_surface != nullptr) {
+                    state.device_78->vtable->set_depth_stencil_surface(
+                        state.device_78, state.depth_surface_430);
+                }
+            }
+        }
+
+        const std::uint32_t clear_flags =
+            (state.has_stencil_208 != 0u) ? kFrameClearTargetZStencil : kFrameClearTargetZ;
+        if (hooks.device_clear != nullptr) {
+            hooks.device_clear(state.device_78,
+                               0u,
+                               nullptr,
+                               clear_flags,
+                               work->clear_colors_74[pass],
+                               1.0f,
+                               0u,
+                               hooks.user_data);
+        }
+        if (hooks.device_begin_scene != nullptr) {
+            hooks.device_begin_scene(state.device_78, hooks.user_data);
+        }
+        if (hooks.render_pass_stage1_4a7a50 != nullptr) {
+            hooks.render_pass_stage1_4a7a50(state, pass, hooks.user_data);
+        }
+        if (hooks.render_pass_stage2_4a6760 != nullptr) {
+            hooks.render_pass_stage2_4a6760(state, pass, 1u, hooks.user_data);
+        }
+
+        DeviceViewport local_vp{};
+        local_vp.x = static_cast<std::uint32_t>(state.viewport_x_49c);
+        local_vp.y = static_cast<std::uint32_t>(state.viewport_y_4a0);
+        local_vp.width = state.viewport_width_494;
+        local_vp.height = state.viewport_height_498;
+        local_vp.min_depth = 0.0f;
+        local_vp.max_depth = 1.0f;
+
+        const DeviceViewport* const selected_vp =
+            (state.use_custom_viewport_01 != 0u &&
+             state.viewport_width_494 == state.requested_width_48c &&
+             state.viewport_height_498 == state.requested_height_490)
+                ? &state.custom_viewport_1c
+                : &local_vp;
+        if (hooks.device_set_viewport != nullptr) {
+            hooks.device_set_viewport(state.device_78, selected_vp, hooks.user_data);
+        } else if (state.device_78 != nullptr && state.device_78->vtable != nullptr &&
+                   state.device_78->vtable->set_viewport != nullptr) {
+            state.device_78->vtable->set_viewport(state.device_78, selected_vp);
+        }
+
+        std::uint32_t post_arg_a = 0u;
+        std::uint32_t post_arg_b = 0u;
+        if ((work->post_flags_84 & 0x10u) != 0u) {
+            if (hooks.prepare_post_4b53c0 != nullptr) {
+                post_arg_a = hooks.prepare_post_4b53c0(hooks.user_data);
+            }
+            post_arg_b = state.global_bfcc08;
+        }
+
+        const std::int64_t qpc_pass_mid = query_counter();
+        state.cpu_pass_ms_b98 = compute_elapsed_ms(
+            static_cast<std::uint32_t>(static_cast<std::uint64_t>(qpc_pass_mid)),
+            static_cast<std::uint32_t>(static_cast<std::uint64_t>(qpc_pass_start)));
+
+        if (work->post_flags_84 != 0u && hooks.render_post_4abe30 != nullptr) {
+            hooks.render_post_4abe30(
+                state, pass, work->post_flags_84, post_arg_a, post_arg_b, hooks.user_data);
+        }
+        if (hooks.render_stage3_4ab9e0 != nullptr) {
+            hooks.render_stage3_4ab9e0(state, pass, 1u, hooks.user_data);
+        }
+        if (hooks.render_stage4_4aaa50 != nullptr) {
+            hooks.render_stage4_4aaa50(state, hooks.user_data);
+        }
+        if (hooks.render_stage5_4aa2f0 != nullptr) {
+            hooks.render_stage5_4aa2f0(state, hooks.user_data);
+        }
+        if (hooks.device_end_scene != nullptr) {
+            hooks.device_end_scene(state.device_78, hooks.user_data);
+        }
+
+        if (state.cached_stream_stride_a6c != 0u || state.cached_stream_vb_a68 != 0u) {
+            state.cached_stream_vb_a68 = 0u;
+            state.cached_stream_stride_a6c = 0u;
+            if (hooks.device_set_stream_source != nullptr) {
+                hooks.device_set_stream_source(
+                    state.device_78, 0u, nullptr, 0u, 0u, hooks.user_data);
+            }
+        }
+        if (state.cached_indices_a70 != 0u) {
+            state.cached_indices_a70 = 0u;
+            if (hooks.device_set_indices != nullptr) {
+                hooks.device_set_indices(state.device_78, nullptr, hooks.user_data);
+            }
+        }
+        if (state.cached_vdecl_a64 != 0u) {
+            state.cached_vdecl_a64 = 0u;
+            if (hooks.device_set_vertex_declaration != nullptr) {
+                hooks.device_set_vertex_declaration(
+                    state.device_78, state.default_vdecl_298, hooks.user_data);
+            }
+        }
+
+        if (pass == 0u) {
+            const std::uint32_t q_idx = state.active_buffer_index_488;
+            if (q_idx < 2u && state.queries_470[q_idx][1] != nullptr &&
+                hooks.query_issue != nullptr) {
+                hooks.query_issue(state.queries_470[q_idx][1], 1u, hooks.user_data);
+            }
+            if (hooks.finish_primary_pass_4a4fb0 != nullptr) {
+                hooks.finish_primary_pass_4a4fb0(state, hooks.user_data);
+            }
+            if (hooks.device_present != nullptr) {
+                hooks.device_present(
+                    state.device_78, nullptr, nullptr, 0u, nullptr, hooks.user_data);
+            } else if (state.device_78 != nullptr && state.device_78->vtable != nullptr &&
+                       state.device_78->vtable->present != nullptr) {
+                state.device_78->vtable->present(
+                    state.device_78, nullptr, nullptr, nullptr, nullptr);
+            }
+        } else {
+            const FramePresentRect src_rect{
+                0,
+                0,
+                static_cast<std::int32_t>(state.secondary_width_254),
+                static_cast<std::int32_t>(state.secondary_height_258),
+            };
+            const std::uint32_t sec_hwnd =
+                (state.window_bfcc28 != nullptr) ? state.window_bfcc28->secondary_window : 0u;
+            if (hooks.device_present != nullptr) {
+                hooks.device_present(
+                    state.device_78, &src_rect, nullptr, sec_hwnd, nullptr, hooks.user_data);
+            } else if (state.device_78 != nullptr && state.device_78->vtable != nullptr &&
+                       state.device_78->vtable->present != nullptr) {
+                state.device_78->vtable->present(
+                    state.device_78,
+                    &src_rect,
+                    nullptr,
+                    reinterpret_cast<void*>(static_cast<std::uintptr_t>(sec_hwnd)),
+                    nullptr);
+            }
+        }
+
+        state.field_a9c = 0u;
+        state.field_aa0 = 0u;
+        state.field_aa8 = state.field_aa4;
+    }
+
+    const std::uint32_t frame_num = ++state.frame_counter_4c4;
+    {
+        const std::uint32_t prev_idx = state.active_buffer_index_488 ^ 1u;
+        if (prev_idx < 2u && state.queries_470[prev_idx][0] != nullptr && frame_num > 1u &&
+            hooks.query_get_data != nullptr) {
+            std::uint64_t t_start = 0u;
+            std::uint64_t t_end = 0u;
+            std::uint64_t freq = 0u;
+            if (hooks.query_get_data(
+                    state.queries_470[prev_idx][0], &t_start, 8u, 0u, hooks.user_data) == 0) {
+                const std::uint32_t prev_idx2 = state.active_buffer_index_488 ^ 1u;
+                if (prev_idx2 < 2u && state.queries_470[prev_idx2][1] != nullptr &&
+                    hooks.query_get_data(
+                        state.queries_470[prev_idx2][1], &t_end, 8u, 0u, hooks.user_data) == 0) {
+                    const std::uint32_t prev_idx3 = state.active_buffer_index_488 ^ 1u;
+                    if (prev_idx3 < 2u && state.queries_470[prev_idx3][2] != nullptr &&
+                        hooks.query_get_data(
+                            state.queries_470[prev_idx3][2], &freq, 8u, 0u, hooks.user_data) == 0) {
+                        const std::uint64_t diff = t_end - t_start;
+                        const float diff_f = static_cast<float>(static_cast<double>(diff));
+                        const float freq_f = static_cast<float>(static_cast<double>(freq));
+                        state.gpu_frame_ms_b94 = (diff_f / freq_f) * kFrameIntervalMsPerSecond;
+                    }
+                }
+            }
+        }
+    }
+
+    std::int64_t qpc_now = query_counter();
+    std::uint32_t now_lo = static_cast<std::uint32_t>(static_cast<std::uint64_t>(qpc_now));
+    float elapsed_ms = compute_elapsed_ms(now_lo, state.last_frame_qpc_lo_4c0);
+
+    const double ceil_frames =
+        std::ceil(static_cast<double>(elapsed_ms / state.frame_interval_ms_4b4));
+    float target_ms = state.frame_interval_ms_4b4 * static_cast<float>(ceil_frames);
+    if (elapsed_ms < state.frame_interval_ms_4b4 * hooks.rodata.min_interval_scale_a06564) {
+        target_ms = state.frame_interval_ms_4b4;
+    }
+
+    if (state.flag_a5c != 0u && state.flag_a5d != 0u) {
+        const std::uint32_t cur_idx = state.active_buffer_index_488;
+        FrameWorkBuffer* const cur_work =
+            (cur_idx < 2u) ? state.work_buffers_468[cur_idx] : nullptr;
+        if (cur_work != nullptr && cur_work->flag_90 == 0u) {
+            const float double_interval =
+                state.frame_interval_ms_4b4 * kFrameDoubleIntervalMultiplier;
+            if (target_ms < double_interval) {
+                target_ms = double_interval;
+            }
+        }
+    }
+
+    if (elapsed_ms < target_ms) {
+        do {
+            if ((target_ms - elapsed_ms) > kFrameSleepRemainingThresholdMs &&
+                hooks.sleep_ms != nullptr) {
+                hooks.sleep_ms(1u, hooks.user_data);
+            }
+            qpc_now = query_counter();
+            now_lo = static_cast<std::uint32_t>(static_cast<std::uint64_t>(qpc_now));
+            elapsed_ms = compute_elapsed_ms(now_lo, state.last_frame_qpc_lo_4c0);
+        } while (elapsed_ms < target_ms);
+    }
+
+    const std::uint32_t steps = trunc_float_to_u32(elapsed_ms / state.frame_interval_ms_4b4);
+    {
+        const std::uint32_t step_idx = state.active_buffer_index_488;
+        if (step_idx < 2u) {
+            state.frame_steps_4d0[step_idx] = steps;
+        }
+    }
+    state.last_frame_steps_4d8 = steps;
+    state.last_frame_qpc_lo_4c0 = now_lo;
+    state.last_frame_ms_b90 = elapsed_ms;
+
+    if (elapsed_ms > state.frame_interval_ms_4b4) {
+        std::int64_t qpf = 0;
+        if (hooks.query_performance_frequency != nullptr) {
+            hooks.query_performance_frequency(&qpf, hooks.user_data);
+        }
+        const float rem_f = static_cast<float>(std::fmod(
+            static_cast<double>(elapsed_ms), static_cast<double>(state.frame_interval_ms_4b4)));
+        const double ticks_adj =
+            (static_cast<double>(qpf) / hooks.rodata.qpf_divisor_a06700) *
+            static_cast<double>(rem_f);
+        state.last_frame_qpc_lo_4c0 -= trunc_double_to_u32(ticks_adj);
+    }
+
+    const float new_accum = elapsed_ms + state.fps_accum_ms_b84;
+    const std::uint32_t new_count = state.fps_frame_count_b88 + 1u;
+    state.fps_frame_count_b88 = new_count;
+    state.fps_accum_ms_b84 = new_accum;
+    if (new_accum >= kFrameIntervalMsPerSecond) {
+        const float avg_ms =
+            new_accum / static_cast<float>(static_cast<std::int32_t>(new_count));
+        state.fps_accum_ms_b84 = 0.0f;
+        state.fps_frame_count_b88 = 0u;
+        state.fps_b8c = kFrameIntervalMsPerSecond / avg_ms;
+    }
+
+    finish_frame_and_signal(true);
+}
+
 } // namespace rr::recovered::render

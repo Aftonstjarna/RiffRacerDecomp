@@ -86,16 +86,19 @@ Builds `libsubsystems.a` and runs `test-trackgen`, `test-render`, `test-vfs`,
    `source-2163`; completes `record68-*`), `wsGraphics` startup, manager lock
    initialization, capabilities probe, 33-entry vertex declarations, device
    creation with 1280x720 fallback retry, device-lost release, shader pair
-   creation, async texture resource flush, and EADB 3D model asset setup
+   creation, 225-pair shader setup orchestration, async texture resource flush,
+   EADB 3D model asset setup, and the main `wsGraphics` render-thread frame loop
    (`initialize_graphics_manager_lock`, `create_shader_pair`,
+   `get_shader_setup_descriptor`, `setup_shaders`,
    `probe_graphics_capabilities`, `create_vertex_declarations`,
    `create_graphics_device`, `release_graphics_device`, `startup_graphics`,
-   `flush_texture_resource_manager`, `setup_eadb_model`;
-   `graphics_lock_initialize.S`, `shader_pair_create.S`,
-   `graphics_capabilities.S`, `vertex_declarations.S`, `device_create.S`,
-   `device_release.S`, `graphics_startup.S`, `resource_manager_flush.S`,
-   `eadb_setup.S`; completes all
-   `Decomp/native/{graphics,device,vertex,eadb}_*.S` routines), and model-viewer
+   `flush_texture_resource_manager`, `setup_eadb_model`,
+   `run_application_frame`; `graphics_lock_initialize.S`, `shader_pair_create.S`,
+   `shader_setup.S`, `graphics_capabilities.S`, `vertex_declarations.S`,
+   `device_create.S`, `device_release.S`, `graphics_startup.S`,
+   `resource_manager_flush.S`, `eadb_setup.S`, `application_frame.S`; completes
+   all `Decomp/native/{graphics,device,vertex,eadb,application}_*.S` routines
+   and all 21 `FRAME.md` routines), and model-viewer
    transform & overlay/bone/controller update (`update_model_viewer_transform`,
    `update_model_viewer_overlay`; `source-2043`, `model_viewer_overlay_text.S`;
    completes all `Decomp/native/model_*.S` routines).

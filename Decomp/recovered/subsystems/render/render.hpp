@@ -3002,4 +3002,327 @@ void flush_texture_resource_manager(TextureResourceManagerState& state,
 // the visibility bitset, copies field +0x7c, and computes half-extent bounding sphere radius.
 bool setup_eadb_model(EadbModelState& model, const EadbSetupHooks& hooks = {});
 
+// ---------------------------------------------------------------------------
+// Consolidated Shader Setup & Application Frame Loop (2)
+// ---------------------------------------------------------------------------
+
+inline constexpr std::size_t kShaderSetupCount = ShaderManager::kShaderRecordCount; // 225
+inline constexpr std::size_t kFramePerfCounterCount = 11u;                          // 0xb
+inline constexpr std::size_t kFrameStatsZeroCount = 7u;                             // +0xb60..+0xb78
+inline constexpr float kFramePerfWindowResetMs = 2000.0f;                           // 0x44fa0000
+inline constexpr std::int32_t kD3dErrDeviceLost = static_cast<std::int32_t>(0x88760868u);
+inline constexpr std::int32_t kD3dErrDeviceNotReset = static_cast<std::int32_t>(0x88760869u);
+inline constexpr std::uint32_t kFrameDeviceLostSleepMs = 50u;                       // 0x32
+inline constexpr std::uint32_t kFrameClearTargetZ = 3u;
+inline constexpr std::uint32_t kFrameClearTargetZStencil = 7u;
+inline constexpr float kFrameMode3DefaultScale = 1.0f;                              // 0xa06558
+inline constexpr float kFrameDoubleIntervalMultiplier = 2.0f;                       // 0xa06618
+inline constexpr float kFrameSleepRemainingThresholdMs = 2.0f;                      // 0xa06618
+inline constexpr std::uint32_t kFrameWaitInfinite = 0xffffffffu;
+
+// Descriptor for one of the 225 create_shader_pair calls in Decomp/native/shader_setup.S
+// (VA 0x52db30..0x52f4bb), preserving exact call order, slot index ((offset - 8) / 16),
+// and original .rdata vertex/pixel shader bytecode addresses.
+struct ShaderSetupDescriptor {
+    std::uint32_t slot_index = 0;
+    std::uint32_t vertex_bytecode_va = 0;
+    std::uint32_t pixel_bytecode_va = 0;
+};
+
+struct ShaderSetupHooks {
+    GraphicsDevice* device = nullptr;
+    const void* (*resolve_bytecode)(std::uint32_t bytecode_va, void* user_data) = nullptr;
+    bool (*create_pair_override)(ShaderRecord& record,
+                                 std::uint32_t slot_index,
+                                 std::uint32_t vertex_bytecode_va,
+                                 std::uint32_t pixel_bytecode_va,
+                                 void* user_data) = nullptr;
+    ShaderPairCreateHooks pair_hooks{};
+    void (*finalize_shaders)(ShaderManager& manager, void* user_data) = nullptr; // VA 0x530200
+    void (*release_manager_override)(ShaderManager& manager, void* user_data) = nullptr; // VA 0x52f4c0
+    ShaderReleaseHooks release_hooks{};
+    void* user_data = nullptr;
+};
+
+// Returns descriptor `call_index` (0..224) from the original 225-entry sequence in
+// Decomp/native/shader_setup.S, or nullptr when out of range.
+const ShaderSetupDescriptor* get_shader_setup_descriptor(std::size_t call_index);
+
+// Decomp/native/shader_setup.S (VA 0x52db30..0x52f4bb): creates all 225 shader pairs in
+// exact original order (continuing after failures), then calls finalize_shaders (0x530200)
+// and returns true when all 225 succeeded, or calls release_shader_manager (0x52f4c0) and
+// returns false if any creation failed.
+bool setup_shaders(ShaderManager& manager, const ShaderSetupHooks& hooks = {});
+
+// 16-byte rolling performance counter slot in wsGraphics (+0xab0..+0xb5f, 11 entries).
+struct FramePerfCounter {
+    std::uint32_t field_00 = 0;        // +0x00 (cleared each frame)
+    std::uint32_t current_04 = 0;      // +0x04 (compared against peak_0c, then cleared)
+    std::uint32_t latched_peak_08 = 0; // +0x08 (snapshot of peak_0c on 2000ms window rollover)
+    std::uint32_t peak_0c = 0;         // +0x0c (running peak within current 2000ms window)
+};
+
+// Work-buffer view record adjusted before rendering in application_frame.S.
+struct FrameViewRecord {
+    float x_78 = 0.0f;           // +0x78
+    float y_7c = 0.0f;           // +0x7c
+    float right_80 = 0.0f;       // +0x80
+    float bottom_84 = 0.0f;      // +0x84
+    float width_88 = 0.0f;       // +0x88
+    float height_8c = 0.0f;      // +0x8c
+    float clip_5bc[4]{};         // +0x5bc..+0x5cb
+    std::int32_t target_id_5d4 = 0; // +0x5d4
+    std::uint32_t mode_5dc = 0;     // +0x5dc (0: viewport offset, 3: manager scale)
+};
+
+struct FrameRecord44Vector {
+    Record44* begin = nullptr;        // +0x30
+    Record44* end = nullptr;          // +0x34
+    Record44* capacity_end = nullptr; // +0x38
+};
+
+// Active per-buffer frame work packet selected from wsGraphics +0x468[active_buffer_index_488].
+struct FrameWorkBuffer {
+    FrameViewRecord** view_records_begin_00 = nullptr; // +0x00
+    FrameViewRecord** view_records_end_04 = nullptr;   // +0x04
+    Record28Vector records28_24{};                     // +0x24..+0x2f
+    FrameRecord44Vector records44_30{};                // +0x30..+0x3b
+    std::uint32_t clear_colors_74[2]{};                // +0x74, +0x78
+    std::uint32_t frame_ticks_80 = 0;                  // +0x80
+    std::uint32_t post_flags_84 = 0;                   // +0x84
+    std::uint8_t flag_90 = 0;                          // +0x90
+    std::uint8_t skip_render_91 = 0;                   // +0x91
+    std::uint8_t viewport_mode_92 = 0;                 // +0x92
+    std::uint8_t flag_93 = 0;                          // +0x93
+    std::uint8_t flag_98 = 0;                          // +0x98
+    std::uint8_t flag_99 = 0;                          // +0x99
+    std::uint8_t flag_9a = 0;                          // +0x9a
+    std::uint8_t flag_1a4 = 0;                         // +0x1a4
+};
+
+struct FramePresentRect {
+    std::int32_t left = 0;
+    std::int32_t top = 0;
+    std::int32_t right = 0;
+    std::int32_t bottom = 0;
+};
+
+// External .rdata constants referenced by Decomp/native/application_frame.S whose
+// exact original .rdata values are not independently recorded in the repository;
+// parameterized explicitly rather than guessed.
+struct ApplicationFrameRodata {
+    float tick_scale_a0644c = 0.0f;         // unresolved .rdata float at 0x00a0644c
+    float min_interval_scale_a06564 = 0.0f; // unresolved .rdata float at 0x00a06564
+    double qpf_divisor_a06700 = 1000.0;     // unresolved .rdata double at 0x00a06700
+};
+
+// Portable representation of the wsGraphics fields read and written by
+// Decomp/native/application_frame.S (VA 0x4a0af0..0x4a1861).
+struct ApplicationFrameState {
+    std::uint8_t flag_00 = 0;                                   // +0x00
+    std::uint8_t use_custom_viewport_01 = 0;                    // +0x01
+    std::uint8_t flag_02 = 0;                                   // +0x02
+    DeviceViewport custom_viewport_1c{};                        // +0x1c..+0x33
+    GraphicsDevice* device_78 = nullptr;                        // +0x78
+    PresentParameters56 present_params_1b8{};                   // +0x1b8..+0x1ef
+    std::uint8_t has_stencil_208 = 0;                           // +0x208
+    std::uint32_t scratch_cursor_220 = 0;                       // +0x220
+    std::uint32_t scratch_cursor_224 = 0;                       // +0x224
+    std::uint32_t secondary_width_254 = 0;                      // +0x254
+    std::uint32_t secondary_height_258 = 0;                     // +0x258
+    ComResource* default_vdecl_298 = nullptr;                   // +0x298
+    TextureResourceManagerState texture_manager_3a0{};          // +0x3a0
+    ComResource* backbuffer_surface_41c = nullptr;              // +0x41c
+    ComResource* colour_surfaces_428[2]{};                      // +0x428, +0x42c
+    ComResource* depth_surface_430 = nullptr;                   // +0x430
+    std::uint32_t colour_target_index_450 = 0;                  // +0x450
+    std::uint8_t frame_done_454[2]{};                           // +0x454, +0x455
+    void* frame_start_events_458[2]{};                          // +0x458, +0x45c
+    void* frame_done_events_460[2]{};                           // +0x460, +0x464
+    FrameWorkBuffer* work_buffers_468[2]{};                     // +0x468, +0x46c
+    ComResource* queries_470[2][3]{};                           // +0x470..+0x487 (2 groups x 3)
+    std::uint32_t active_buffer_index_488 = 0;                  // +0x488
+    std::uint32_t requested_width_48c = 0;                      // +0x48c
+    std::uint32_t requested_height_490 = 0;                     // +0x490
+    std::uint32_t viewport_width_494 = 0;                       // +0x494
+    std::uint32_t viewport_height_498 = 0;                      // +0x498
+    std::int32_t viewport_x_49c = 0;                            // +0x49c
+    std::int32_t viewport_y_4a0 = 0;                            // +0x4a0
+    float frame_interval_ms_4b4 = 0.0f;                         // +0x4b4
+    std::uint8_t viewport_mode_4b8 = 0;                         // +0x4b8
+    std::uint8_t flag_4b9 = 0;                                  // +0x4b9
+    std::uint32_t last_frame_qpc_lo_4c0 = 0;                    // +0x4c0
+    std::uint32_t frame_counter_4c4 = 0;                        // +0x4c4
+    std::uint32_t frame_ticks_4c8 = 0;                          // +0x4c8
+    float elapsed_time_4cc = 0.0f;                              // +0x4cc
+    std::uint32_t frame_steps_4d0[2]{};                         // +0x4d0, +0x4d4
+    std::uint32_t last_frame_steps_4d8 = 0;                     // +0x4d8
+    std::uint8_t flag_a5c = 0;                                  // +0xa5c
+    std::uint8_t flag_a5d = 0;                                  // +0xa5d
+    std::uint32_t cached_vdecl_a64 = 0;                         // +0xa64
+    std::uint32_t cached_stream_vb_a68 = 0;                     // +0xa68
+    std::uint32_t cached_stream_stride_a6c = 0;                 // +0xa6c
+    std::uint32_t cached_indices_a70 = 0;                       // +0xa70
+    std::uint8_t device_lost_a74 = 0;                           // +0xa74
+    std::uint32_t field_a9c = 0;                                // +0xa9c
+    std::uint32_t field_aa0 = 0;                                // +0xaa0
+    std::uint32_t field_aa4 = 0;                                // +0xaa4
+    std::uint32_t field_aa8 = 0;                                // +0xaa8
+    FramePerfCounter perf_counters_ab0[kFramePerfCounterCount]{}; // +0xab0..+0xb5f
+    std::uint32_t stats_b60[kFrameStatsZeroCount]{};            // +0xb60..+0xb78
+    float perf_window_ms_b7c = 0.0f;                            // +0xb7c
+    std::uint8_t flag_b80 = 0;                                  // +0xb80
+    float fps_accum_ms_b84 = 0.0f;                              // +0xb84
+    std::uint32_t fps_frame_count_b88 = 0;                      // +0xb88
+    float fps_b8c = 0.0f;                                       // +0xb8c
+    float last_frame_ms_b90 = 0.0f;                             // +0xb90
+    float gpu_frame_ms_b94 = 0.0f;                              // +0xb94
+    float cpu_pass_ms_b98 = 0.0f;                               // +0xb98
+    std::uint8_t shutting_down_ba0 = 0;                         // +0xba0
+    void* pending_request_ba4 = nullptr;                        // +0xba4
+    std::uint8_t request_result_ba8 = 0;                        // +0xba8
+
+    // External globals accessed by application_frame.S:
+    WindowState* window_bfcc28 = nullptr;                       // [0x00bfcc28]
+    GraphicsManagerState* manager_bfcd0c = nullptr;             // [0x00bfcd0c]
+    std::uint32_t global_bfcc08 = 0;                            // [0x00bfcc08]
+    double qpc_ticks_per_unit_c00b50 = 1.0;                     // [0x00c00b50]
+};
+
+struct ApplicationFrameHooks {
+    // Win32 synchronization, window, and timer hooks
+    void (*wait_for_single_object)(void* event_handle,
+                                   std::uint32_t timeout_ms,
+                                   void* user_data) = nullptr;           // IAT 0x92d124
+    void (*set_event)(void* event_handle, void* user_data) = nullptr;    // IAT 0x92d120
+    std::uint32_t (*get_foreground_window)(void* user_data) = nullptr;   // IAT 0x92d558
+    void (*sleep_ms)(std::uint32_t ms, void* user_data) = nullptr;       // IAT 0x92d0d0
+    void (*query_performance_counter)(std::int64_t* out_counter,
+                                      void* user_data) = nullptr;        // IAT 0x92d0f4
+    void (*query_performance_frequency)(std::int64_t* out_freq,
+                                        void* user_data) = nullptr;      // IAT 0x92d0f0
+
+    // D3D9 device and query hooks (set_render_target, set_depth_stencil_surface,
+    // set_viewport, and present fall back to GraphicsDeviceVtable when unset)
+    std::int32_t (*device_test_cooperative_level)(GraphicsDevice* device,
+                                                  void* user_data) = nullptr; // vtable +0x0c
+    std::int32_t (*device_reset)(GraphicsDevice* device,
+                                 PresentParameters56* params,
+                                 void* user_data) = nullptr;                  // vtable +0x40
+    std::int32_t (*device_get_render_target)(GraphicsDevice* device,
+                                             std::uint32_t index,
+                                             ComResource** out_surface,
+                                             void* user_data) = nullptr;      // vtable +0x98
+    std::int32_t (*device_set_render_target)(GraphicsDevice* device,
+                                             std::uint32_t index,
+                                             ComResource* surface,
+                                             void* user_data) = nullptr;      // vtable +0x94
+    std::int32_t (*device_set_depth_stencil_surface)(GraphicsDevice* device,
+                                                     ComResource* surface,
+                                                     void* user_data) = nullptr; // vtable +0x9c
+    std::int32_t (*device_clear)(GraphicsDevice* device,
+                                 std::uint32_t count,
+                                 const void* rects,
+                                 std::uint32_t flags,
+                                 std::uint32_t color,
+                                 float z,
+                                 std::uint32_t stencil,
+                                 void* user_data) = nullptr;                  // vtable +0xac
+    std::int32_t (*device_begin_scene)(GraphicsDevice* device,
+                                       void* user_data) = nullptr;            // vtable +0xa4
+    std::int32_t (*device_end_scene)(GraphicsDevice* device,
+                                     void* user_data) = nullptr;              // vtable +0xa8
+    std::int32_t (*device_set_viewport)(GraphicsDevice* device,
+                                        const DeviceViewport* viewport,
+                                        void* user_data) = nullptr;           // vtable +0xbc
+    std::int32_t (*device_set_stream_source)(GraphicsDevice* device,
+                                             std::uint32_t stream_number,
+                                             ComResource* stream_data,
+                                             std::uint32_t offset_in_bytes,
+                                             std::uint32_t stride,
+                                             void* user_data) = nullptr;      // vtable +0x190
+    std::int32_t (*device_set_indices)(GraphicsDevice* device,
+                                       ComResource* index_data,
+                                       void* user_data) = nullptr;            // vtable +0x1a0
+    std::int32_t (*device_set_vertex_declaration)(GraphicsDevice* device,
+                                                  ComResource* decl,
+                                                  void* user_data) = nullptr; // vtable +0x15c
+    std::int32_t (*device_present)(GraphicsDevice* device,
+                                   const FramePresentRect* source_rect,
+                                   const FramePresentRect* dest_rect,
+                                   std::uint32_t dest_window_override,
+                                   const void* dirty_region,
+                                   void* user_data) = nullptr;                // vtable +0x44
+    std::int32_t (*query_issue)(ComResource* query,
+                                std::uint32_t issue_flags,
+                                void* user_data) = nullptr;                   // vtable +0x18
+    std::int32_t (*query_get_data)(ComResource* query,
+                                   std::uint64_t* out_data,
+                                   std::uint32_t size,
+                                   std::uint32_t flags,
+                                   void* user_data) = nullptr;                // vtable +0x1c
+
+    // wsGraphics internal callees
+    std::uint8_t (*dispatch_request_4a1900)(ApplicationFrameState& state,
+                                            void* request,
+                                            void* user_data) = nullptr;       // VA 0x4a1900
+    void (*set_viewport_size_4a22e0)(ApplicationFrameState& state,
+                                     std::uint32_t width,
+                                     std::uint32_t height,
+                                     void* user_data) = nullptr;              // VA 0x4a22e0
+    void (*release_device_4a6330)(ApplicationFrameState& state,
+                                  void* user_data) = nullptr;                 // VA 0x4a6330
+    bool (*restore_device_4a6560)(ApplicationFrameState& state,
+                                  void* user_data) = nullptr;                 // VA 0x4a6560
+    void (*flush_textures_override)(TextureResourceManagerState& manager,
+                                    void* user_data) = nullptr;               // VA 0x542f80
+    TextureResourceFlushHooks texture_flush_hooks{};
+    void (*on_flag_9a_4adf00)(ApplicationFrameState& state,
+                              std::uint32_t width,
+                              std::uint32_t height,
+                              void* user_data) = nullptr;                     // VA 0x4adf00
+    void (*on_flag_1a4_4b0840)(ApplicationFrameState& state,
+                               void* user_data) = nullptr;                    // VA 0x4b0840
+    bool (*prepare_render_target_4a4f30)(ApplicationFrameState& state,
+                                         void* user_data) = nullptr;          // VA 0x4a4f30
+    void (*render_pass_stage1_4a7a50)(ApplicationFrameState& state,
+                                      std::uint32_t pass,
+                                      void* user_data) = nullptr;             // VA 0x4a7a50
+    void (*render_pass_stage2_4a6760)(ApplicationFrameState& state,
+                                      std::uint32_t pass,
+                                      std::uint32_t flag,
+                                      void* user_data) = nullptr;             // VA 0x4a6760
+    std::uint32_t (*prepare_post_4b53c0)(void* user_data) = nullptr;          // VA 0x4b53c0 -> [out+0x10]
+    void (*render_post_4abe30)(ApplicationFrameState& state,
+                               std::uint32_t pass,
+                               std::uint32_t post_flags,
+                               std::uint32_t post_arg_a,
+                               std::uint32_t post_arg_b,
+                               void* user_data) = nullptr;                    // VA 0x4abe30
+    void (*render_stage3_4ab9e0)(ApplicationFrameState& state,
+                                 std::uint32_t pass,
+                                 std::uint32_t flag,
+                                 void* user_data) = nullptr;                  // VA 0x4ab9e0
+    void (*render_stage4_4aaa50)(ApplicationFrameState& state,
+                                 void* user_data) = nullptr;                  // VA 0x4aaa50
+    void (*render_stage5_4aa2f0)(ApplicationFrameState& state,
+                                 void* user_data) = nullptr;                  // VA 0x4aa2f0
+    void (*finish_primary_pass_4a4fb0)(ApplicationFrameState& state,
+                                       void* user_data) = nullptr;            // VA 0x4a4fb0
+
+    ApplicationFrameRodata rodata{};
+    void* user_data = nullptr;
+};
+
+// Decomp/native/application_frame.S (VA 0x4a0af0..0x4a1861): runs one wsGraphics render-thread
+// frame handoff: shutdown guard, work-buffer event wait, pending-request dispatch (0x4a1900),
+// skip-render bypass, viewport-mode update (0x4a22e0), 11-entry 2000ms perf-counter rollover,
+// foreground-window and D3D9 cooperative-level / device-lost / Reset + restore (ignoring
+// restore's AL result), texture flush (0x542f80), view-record offset/scale pass, GPU timestamp
+// query issue/readout, 1- or 2-pass rendering with Record28/Record44 truncation on pass 1,
+// cached D3D9 stream/index/vdecl reset, primary/secondary Present, frame-pacing spin/sleep loop
+// with phase-drift QPC adjustment, rolling 1s FPS update, completion flag, index flip, and SetEvent.
+void run_application_frame(ApplicationFrameState& state,
+                           const ApplicationFrameHooks& hooks = {});
+
 } // namespace rr::recovered::render
