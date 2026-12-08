@@ -1,6 +1,7 @@
 #include "resource.hpp"
 
 #include <cassert>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -2778,6 +2779,533 @@ void test_pointer_slot_release_and_zero_construct() {
     assert(denv.calls == 1 && denv.last_base == &node.base && denv.last_flags == 1u);
 }
 
+void test_resource_pointer_vector_ensure_spare_and_zero_range() {
+    // 1. zero_initialize_pointer_slot_range (VA 0x458100).
+    SlotRefObject sentinel{};
+    SlotRefObject* slots[5] = {&sentinel, &sentinel, &sentinel, &sentinel, &sentinel};
+
+    zero_initialize_pointer_slot_range(nullptr, 3u);
+    zero_initialize_pointer_slot_range(slots, 0u);
+    assert(slots[0] == &sentinel && slots[4] == &sentinel);
+
+    zero_initialize_pointer_slot_range(slots + 1, 3u);
+    assert(slots[0] == &sentinel);
+    assert(slots[1] == nullptr && slots[2] == nullptr && slots[3] == nullptr);
+    assert(slots[4] == &sentinel);
+
+    // 2. ensure_resource_pointer_vector_spare (VA 0x43ef50).
+    struct SpareEnv {
+        int reallocate_calls = 0;
+        std::uint32_t last_capacity = 0u;
+        int length_error_calls = 0;
+        std::string last_error;
+        bool throw_on_length_error = false;
+    } env{};
+
+    SlotRefVectorHooks hooks{};
+    hooks.reallocate = [](SlotRefVector&, std::uint32_t new_capacity, void* ud) {
+        auto* e = static_cast<SpareEnv*>(ud);
+        ++e->reallocate_calls;
+        e->last_capacity = new_capacity;
+    };
+    hooks.length_error = [](const char* message, void* ud) {
+        auto* e = static_cast<SpareEnv*>(ud);
+        ++e->length_error_calls;
+        e->last_error = message != nullptr ? message : "";
+        if (e->throw_on_length_error) {
+            throw 1;
+        }
+    };
+    hooks.user_data = &env;
+
+    SlotRefObject* backing[8]{};
+    // Sufficient spare (capacity 8, size 3, spare 5 >= 5) -> early return.
+    SlotRefVector vec{backing, backing + 3, backing + 8};
+    ensure_resource_pointer_vector_spare(vec, 5u, hooks);
+    assert(env.reallocate_calls == 0 && env.length_error_calls == 0);
+
+    // 1.5x growth wins (capacity 4, size 3, count 2 -> required 5, 1.5x = 6).
+    vec = SlotRefVector{backing, backing + 3, backing + 4};
+    ensure_resource_pointer_vector_spare(vec, 2u, hooks);
+    assert(env.reallocate_calls == 1 && env.last_capacity == 6u && env.length_error_calls == 0);
+
+    // Required wins over 1.5x (capacity 4, size 3, count 10 -> required 13 > 6).
+    ensure_resource_pointer_vector_spare(vec, 10u, hooks);
+    assert(env.reallocate_calls == 2 && env.last_capacity == 13u && env.length_error_calls == 0);
+
+    // Overflow against kMaxSlotRefs (0x3fffffff - 3 < 0x3fffffff) triggers length_error.
+    env.throw_on_length_error = true;
+    bool caught = false;
+    try {
+        ensure_resource_pointer_vector_spare(vec, kMaxSlotRefs, hooks);
+    } catch (int) {
+        caught = true;
+    }
+    assert(caught);
+    assert(env.length_error_calls == 1 && env.last_error == kVectorTooLongMessage);
+    assert(env.reallocate_calls == 2);
+}
+
+void test_initialize_resource_core() {
+    auto approx = [](float a, float b, float eps = 1e-4f) {
+        return std::fabs(a - b) <= eps;
+    };
+
+    struct CoreEnv {
+        std::vector<ResourceCoreModel*> allocated_models;
+        std::vector<ResourceCoreTagObject*> allocated_tags;
+        std::vector<ResourceCoreAnimator*> allocated_animators;
+        std::vector<ResourceRecord*> allocated_records;
+        std::vector<SlotRefObject*> record_slots;
+        std::vector<VirtualRefBase*> destroyed_bases;
+        std::vector<std::string> model_names_requested;
+        std::vector<std::string> anim_names_requested;
+        std::vector<std::string> events;
+        std::vector<std::pair<ResourceCoreModel*, std::int32_t>> bound_handles;
+        ResourceCoreView* attached_view = nullptr;
+        ResourceCoreModel* attached_model = nullptr;
+
+        ResourceManagerSingleton model_mgr{};
+        std::int16_t model_h2s[4] = {0, 1, 2, 3};
+        PoolRecord model_recs[4] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
+        std::int32_t next_model_handle = 0;
+
+        ResourceManagerSingleton anim_mgr{};
+        std::int16_t anim_h2s[4] = {0, 1, 2, 3};
+        PoolRecord anim_recs[4] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
+        std::int32_t next_anim_handle = 0;
+
+        bool bounds_result = true;
+        Vec3 bounds_extents{6.0f, 8.0f, 0.0f}; // length = 10 -> radius = 5
+        Vec3 bounds_center{1.0f, 2.0f, 3.0f};
+
+        CoreEnv() {
+            model_mgr.pool.handle_to_slot = {model_h2s, model_h2s + 4, model_h2s + 4};
+            model_mgr.pool.records = {model_recs, model_recs + 4, model_recs + 4};
+            anim_mgr.pool.handle_to_slot = {anim_h2s, anim_h2s + 4, anim_h2s + 4};
+            anim_mgr.pool.records = {anim_recs, anim_recs + 4, anim_recs + 4};
+        }
+        ~CoreEnv() {
+            for (auto* p : allocated_models) delete p;
+            for (auto* p : allocated_tags) delete p;
+            for (auto* p : allocated_animators) delete p;
+            for (auto* p : allocated_records) delete p;
+        }
+    };
+
+    auto make_hooks = [](CoreEnv& env) {
+        ResourceCoreInitializeHooks hooks{};
+        hooks.allocate_model = [](std::uint32_t size, std::uint32_t align, void* ud) {
+            assert(size == kResourceCoreModelBytes && align == kResourceCoreModelBytes);
+            auto* e = static_cast<CoreEnv*>(ud);
+            auto* m = new ResourceCoreModel{};
+            e->allocated_models.push_back(m);
+            return m;
+        };
+        hooks.destroy_virtual_base = [](VirtualRefBase* base, std::uint32_t flags, void* ud) {
+            assert(flags == 1u);
+            static_cast<CoreEnv*>(ud)->destroyed_bases.push_back(base);
+        };
+        hooks.construct_model_name_handle = [](std::int32_t& out, const char* name, void* ud) {
+            auto* e = static_cast<CoreEnv*>(ud);
+            e->model_names_requested.push_back(name != nullptr ? name : "<null>");
+            out = e->next_model_handle++;
+            ++e->model_recs[out].references;
+            return &out;
+        };
+        hooks.construct_animation_name_handle = [](std::int32_t& out, const char* name, void* ud) {
+            auto* e = static_cast<CoreEnv*>(ud);
+            e->anim_names_requested.push_back(name != nullptr ? name : "<null>");
+            out = e->next_anim_handle++;
+            ++e->anim_recs[out].references;
+            return &out;
+        };
+        hooks.set_model_handle = [](ResourceCoreModel* m, const std::int32_t* h, void* ud) {
+            auto* e = static_cast<CoreEnv*>(ud);
+            if (m != nullptr && h != nullptr) {
+                m->object.field_24 = *h;
+            }
+            e->bound_handles.push_back({m, h != nullptr ? *h : -1});
+        };
+        hooks.get_model_manager = [](void* ud) {
+            return &static_cast<CoreEnv*>(ud)->model_mgr;
+        };
+        hooks.get_animation_manager = [](void* ud) {
+            return &static_cast<CoreEnv*>(ud)->anim_mgr;
+        };
+        hooks.remove_model_handle = [](ResourceManager&, std::int32_t h, void* ud) {
+            static_cast<CoreEnv*>(ud)->events.push_back("rm_model:" + std::to_string(h));
+        };
+        hooks.remove_animation_handle = [](ResourceManager&, std::int32_t h, void* ud) {
+            static_cast<CoreEnv*>(ud)->events.push_back("rm_anim:" + std::to_string(h));
+        };
+        hooks.allocate_tag_object = [](std::size_t bytes, void* ud) {
+            assert(bytes == 4u);
+            auto* e = static_cast<CoreEnv*>(ud);
+            auto* t = new ResourceCoreTagObject{};
+            e->allocated_tags.push_back(t);
+            return t;
+        };
+        hooks.attach_view_model = [](ResourceCoreView* v, ResourceCoreModel* m, void* ud) {
+            auto* e = static_cast<CoreEnv*>(ud);
+            e->attached_view = v;
+            e->attached_model = m;
+        };
+        hooks.allocate_animator = [](std::uint32_t size, std::uint32_t align, void* ud) {
+            assert(size == kResourceCoreAnimatorBytes && align == kResourceCoreAnimatorBytes);
+            auto* e = static_cast<CoreEnv*>(ud);
+            auto* a = new ResourceCoreAnimator{};
+            e->allocated_animators.push_back(a);
+            return a;
+        };
+        hooks.record_create_hooks.allocate = [](std::uint32_t size, std::uint32_t align, void* ud) {
+            assert(size == kResourceRecordBytes && align == kResourceRecordBytes);
+            auto* e = static_cast<CoreEnv*>(ud);
+            auto* r = new ResourceRecord{};
+            e->allocated_records.push_back(r);
+            return r;
+        };
+        hooks.record_create_hooks.append_hooks.ensure_spare = [](SlotRefVector& v, void* ud) {
+            auto* e = static_cast<CoreEnv*>(ud);
+            if (v.begin == nullptr) {
+                e->record_slots.assign(4u, nullptr);
+                v.begin = e->record_slots.data();
+                v.end = v.begin;
+                v.capacity_end = v.begin + e->record_slots.size();
+            }
+        };
+        hooks.record_create_hooks.append_hooks.user_data = &env;
+        hooks.record_create_hooks.user_data = &env;
+        hooks.animation_index_hooks.get_singleton = [](void* ud) {
+            return &static_cast<CoreEnv*>(ud)->anim_mgr;
+        };
+        hooks.animation_index_hooks.user_data = &env;
+        hooks.query_bounds = [](const ResourceCoreModel*,
+                                Vec3& out_ext,
+                                Vec3& out_center,
+                                std::uint32_t flag,
+                                void* ud) {
+            assert(flag == 1u);
+            auto* e = static_cast<CoreEnv*>(ud);
+            out_ext = e->bounds_extents;
+            out_center = e->bounds_center;
+            return e->bounds_result;
+        };
+        hooks.primary_model_name = "floor.eadb";
+        hooks.default_model_name = "default_car.eadb";
+        hooks.default_animation_name = "default_idle.anim";
+        hooks.camera_offset = Vec3{0.0f, 0.0f, 2.0f};
+        hooks.user_data = &env;
+        return hooks;
+    };
+
+    // Case 1: Empty model_name_88 & animation_name_a0 -> defaults used, animator created,
+    // old primary_model released, small bounds clamped to 1000.0f.
+    {
+        CoreEnv env{};
+        ResourceCoreInitializeHooks hooks = make_hooks(env);
+
+        ResourceCoreCamera cam{};
+        ResourceCoreView view{&cam};
+        ResourceCoreModel old_primary{};
+        construct_resource_object(old_primary.object, 1u);
+        old_primary.object.virtual_base.ref_count = 1u;
+
+        ResourceCoreState state{};
+        state.view_00 = &view;
+        state.primary_model_04 = &old_primary;
+        state.listener_128 = 0x009f9b98u;
+
+        initialize_resource_core(state, hooks);
+
+        // Old primary model was released and destroyed; new primary & subject models have ref_count 1.
+        assert(old_primary.object.virtual_base.ref_count == 0u);
+        assert(env.destroyed_bases.size() == 1u &&
+               env.destroyed_bases[0] == &old_primary.object.virtual_base);
+        assert(env.allocated_models.size() == 2u);
+        assert(state.primary_model_04 == env.allocated_models[0]);
+        assert(state.subject_model_08 == env.allocated_models[1]);
+        assert(state.primary_model_04->object.virtual_base.ref_count == 1u);
+        assert(state.subject_model_08->object.virtual_base.ref_count == 1u);
+
+        // Model & animation names selected properly.
+        assert(env.model_names_requested.size() == 2u);
+        assert(env.model_names_requested[0] == "floor.eadb");
+        assert(env.model_names_requested[1] == "default_car.eadb");
+        assert(env.anim_names_requested.size() == 1u &&
+               env.anim_names_requested[0] == "default_idle.anim");
+
+        // Tag object attached with vtable 0x9f9bc8 and view notified.
+        assert(state.subject_model_08->tag_18 != nullptr);
+        assert(state.subject_model_08->tag_18->vtable_address == kResourceCoreTagObjectVtable);
+        assert(env.attached_view == &view && env.attached_model == state.subject_model_08);
+
+        // Animator & record created with balanced ref-counts and all flags set.
+        assert(env.allocated_animators.size() == 1u);
+        ResourceCoreAnimator* anim = env.allocated_animators[0];
+        assert(anim->auxiliary.virtual_base.ref_count == 1u);
+        assert(anim->listener_04 == &state.listener_128);
+        assert(env.allocated_records.size() == 1u);
+        ResourceRecord* rec = env.allocated_records[0];
+        assert(rec->virtual_base.ref_count == 1u);
+        assert(rec->field_08 == 0);
+        assert(rec->field_0c == 0x3f800000u);
+        assert(rec->field_28 == 0x0101u); // byte +0x28 = 1 and byte +0x29 = 1
+        assert(rec->field_2a == 1u);
+
+        // Primary model translation set to bounds_center; camera eye = center + radius(5) + offset(0,0,2) = (6, 7, 10).
+        assert(approx(state.primary_model_04->object.matrix.values[9], 1.0f));
+        assert(approx(state.primary_model_04->object.matrix.values[10], 2.0f));
+        assert(approx(state.primary_model_04->object.matrix.values[11], 3.0f));
+        assert(approx(cam.transform_44.values[9], 6.0f));
+        assert(approx(cam.transform_44.values[10], 7.0f));
+        assert(approx(cam.transform_44.values[11], 10.0f));
+        assert(approx(cam.far_clip_0c, 1000.0f)); // clamped from ~18.6 to 1000.0f
+
+        // Handle cleanup order: primary handle 0 removed immediately; anim handle 0 still retained
+        // by rec (ref_count 2 -> 1), while subject model handle 1 drops 1 -> 0 and is removed.
+        assert(env.anim_recs[0].references == 1u);
+        assert(env.events.size() == 2u);
+        assert(env.events[0] == "rm_model:0");
+        assert(env.events[1] == "rm_model:1");
+    }
+
+    // Case 2: Non-empty heap model_name_88 AND empty animation_name_a0 -> skips animator creation!
+    // Bounds query returns false -> fallback camera uses camera_offset, far_clip & primary_model translation untouched.
+    {
+        CoreEnv env{};
+        env.bounds_result = false;
+        ResourceCoreInitializeHooks hooks = make_hooks(env);
+        hooks.camera_offset = Vec3{0.0f, 0.0f, 10.0f};
+
+        ResourceCoreCamera cam{};
+        cam.far_clip_0c = 777.0f;
+        ResourceCoreView view{&cam};
+
+        const char* heap_model_name = "custom_very_long_vehicle_model.eadb";
+        ResourceCoreState state{};
+        state.view_00 = &view;
+        state.model_name_88.length = static_cast<std::uint32_t>(std::strlen(heap_model_name));
+        state.model_name_88.capacity = 63u;
+        std::memcpy(state.model_name_88.buffer, &heap_model_name, sizeof(heap_model_name));
+
+        initialize_resource_core(state, hooks);
+
+        assert(env.model_names_requested[1] == heap_model_name);
+        assert(env.allocated_animators.empty());
+        assert(state.subject_model_08->owner_5c.handle_5c == nullptr);
+        assert(approx(cam.transform_44.values[9], 0.0f));
+        assert(approx(cam.transform_44.values[10], 0.0f));
+        assert(approx(cam.transform_44.values[11], 10.0f));
+        // Forward dir = (0, 0, -10) -> normalized z-axis = (0, 0, -1).
+        assert(approx(cam.transform_44.values[6], 0.0f));
+        assert(approx(cam.transform_44.values[7], 0.0f));
+        assert(approx(cam.transform_44.values[8], -1.0f));
+        assert(approx(cam.far_clip_0c, 777.0f)); // untouched on bounds failure
+        assert(approx(state.primary_model_04->object.matrix.values[9], 0.0f));
+
+        // Reverse release order verified: anim handle 0 removed BEFORE subject model handle 1.
+        assert(env.events.size() == 3u);
+        assert(env.events[0] == "rm_model:0");
+        assert(env.events[1] == "rm_anim:0");
+        assert(env.events[2] == "rm_model:1");
+    }
+
+    // Case 3: Large bounds produce far_clip > 1000.0f without clamping, and non-empty inline
+    // model_name_88 + non-empty inline animation_name_a0 both enter animator setup.
+    {
+        CoreEnv env{};
+        env.bounds_result = true;
+        env.bounds_extents = Vec3{2000.0f, 0.0f, 0.0f}; // radius = 1000
+        env.bounds_center = Vec3{0.0f, 0.0f, 0.0f};
+        ResourceCoreInitializeHooks hooks = make_hooks(env);
+        hooks.camera_offset = Vec3{0.0f, 0.0f, 0.0f};
+
+        ResourceCoreCamera cam{};
+        ResourceCoreView view{&cam};
+        ResourceCoreState state{};
+        state.view_00 = &view;
+        std::memcpy(state.model_name_88.buffer, "car.eadb", 9u);
+        state.model_name_88.length = 8u;
+        state.model_name_88.capacity = 15u;
+        std::memcpy(state.animation_name_a0.buffer, "spin.anim", 10u);
+        state.animation_name_a0.length = 9u;
+        state.animation_name_a0.capacity = 15u;
+
+        initialize_resource_core(state, hooks);
+
+        assert(env.model_names_requested[1] == "car.eadb");
+        assert(env.anim_names_requested[0] == "spin.anim");
+        assert(env.allocated_animators.size() == 1u);
+        // dist = sqrt(3)*1000, diag = sqrt(3)*1000 -> far_clip = 2*sqrt(3)*1000 ~= 3464.1016
+        assert(approx(cam.far_clip_0c, 3464.1016f, 0.1f));
+    }
+}
+
+void test_load_script_resource() {
+    struct ScriptEnv {
+        std::vector<std::string> exists_queries;
+        std::string opened_path;
+        std::uint32_t opened_mode = 0u;
+        std::string primary_match;
+        std::string fallback_match;
+        ScriptFileHandle handle{};
+        bool return_null_handle = false;
+        bool is_open = true;
+        std::vector<std::uint8_t> payload;
+        std::uint32_t read_override = 0xffffffffu;
+        bool fail_alloc = false;
+        std::vector<std::uint8_t> allocated;
+        int destroy_calls = 0;
+        std::uint32_t destroy_flag = 0u;
+    };
+
+    auto make_hooks = [](ScriptEnv& env) {
+        ScriptResourceLoadHooks hooks{};
+        hooks.vfs_exists = [](const char* path, void* ud) {
+            auto* e = static_cast<ScriptEnv*>(ud);
+            const std::string s = path != nullptr ? path : "";
+            e->exists_queries.push_back(s);
+            return s == e->primary_match || s == e->fallback_match;
+        };
+        hooks.vfs_open = [](ScriptFileHandle** out, const char* path, std::uint32_t mode, void* ud) {
+            auto* e = static_cast<ScriptEnv*>(ud);
+            e->opened_path = path != nullptr ? path : "";
+            e->opened_mode = mode;
+            *out = e->return_null_handle ? nullptr : &e->handle;
+        };
+        hooks.file_is_open = [](ScriptFileHandle*, void* ud) {
+            return static_cast<ScriptEnv*>(ud)->is_open;
+        };
+        hooks.file_size = [](ScriptFileHandle*, void* ud) {
+            return static_cast<std::uint32_t>(static_cast<ScriptEnv*>(ud)->payload.size());
+        };
+        hooks.allocate_buffer = [](std::uint32_t byte_count, void* ud) -> std::uint8_t* {
+            auto* e = static_cast<ScriptEnv*>(ud);
+            if (e->fail_alloc) {
+                return nullptr;
+            }
+            e->allocated.assign(byte_count, 0xccu);
+            return e->allocated.data();
+        };
+        hooks.file_read = [](ScriptFileHandle*,
+                             std::uint8_t* dst,
+                             std::uint32_t count,
+                             void* ud) -> std::uint32_t {
+            auto* e = static_cast<ScriptEnv*>(ud);
+            const std::uint32_t actual =
+                e->read_override != 0xffffffffu ? e->read_override : count;
+            if (actual > 0u && !e->payload.empty()) {
+                std::memcpy(dst, e->payload.data(), actual);
+            }
+            return actual;
+        };
+        hooks.file_destroy = [](ScriptFileHandle*, std::uint32_t flag, void* ud) {
+            auto* e = static_cast<ScriptEnv*>(ud);
+            ++e->destroy_calls;
+            e->destroy_flag = flag;
+        };
+        hooks.user_data = &env;
+        return hooks;
+    };
+
+    // 1. Primary path hit with compiled Lua bytecode (\x1bLua...): size NOT incremented.
+    {
+        ScriptEnv env{};
+        env.primary_match = "scripts/menu.luac";
+        env.handle.ref_count = 1u;
+        env.payload = {0x1bu, 'L', 'u', 'a', 0x51u, 0x00u};
+        ScriptResource res{};
+        assert(load_script_resource(res, "menu", make_hooks(env)));
+        assert(env.exists_queries.size() == 1u && env.exists_queries[0] == "scripts/menu.luac");
+        assert(env.opened_path == "scripts/menu.luac" && env.opened_mode == 1u);
+        assert(res.data == env.allocated.data() && res.size == 6u);
+        assert(env.allocated.size() == 7u && env.allocated[6] == 0xccu); // not terminated
+        assert(env.handle.ref_count == 0u && env.destroy_calls == 1 && env.destroy_flag == 1u);
+    }
+
+    // 2. Fallback path hit with plain Lua source text: NUL-terminated and size incremented by 1.
+    {
+        ScriptEnv env{};
+        env.fallback_match = "mods/custom.luac";
+        env.handle.ref_count = 2u; // stays alive (2 -> 1) without file_destroy
+        const char* src = "return 1";
+        env.payload.assign(src, src + std::strlen(src));
+        ScriptResource res{};
+        assert(load_script_resource(res, "mods/custom", make_hooks(env)));
+        assert(env.exists_queries.size() == 2u);
+        assert(env.exists_queries[0] == "scripts/mods/custom.luac");
+        assert(env.exists_queries[1] == "mods/custom.luac");
+        assert(res.size == 9u && res.data[8] == 0u);
+        assert(std::memcmp(res.data, "return 1\0", 9u) == 0);
+        assert(env.handle.ref_count == 1u && env.destroy_calls == 0);
+    }
+
+    // 3. Short 3-byte payload starting with \x1bLu: safely treated as non-bytecode & NUL-terminated.
+    {
+        ScriptEnv env{};
+        env.primary_match = "scripts/short.luac";
+        env.handle.ref_count = 1u;
+        env.payload = {0x1bu, 'L', 'u'};
+        ScriptResource res{};
+        assert(load_script_resource(res, "short", make_hooks(env)));
+        assert(res.size == 4u && res.data[3] == 0u);
+    }
+
+    // 4. Neither path exists: returns false without clobbering pre-existing resource fields.
+    {
+        ScriptEnv env{};
+        std::uint8_t sentinel = 0x5au;
+        ScriptResource res{&sentinel, 42u};
+        assert(!load_script_resource(res, "missing", make_hooks(env)));
+        assert(env.exists_queries.size() == 2u);
+        assert(res.data == &sentinel && res.size == 42u);
+    }
+
+    // 5. Post-open failures zero resource.size and properly release non-null handle.
+    {
+        // Null handle
+        ScriptEnv env{};
+        env.primary_match = "scripts/a.luac";
+        env.return_null_handle = true;
+        ScriptResource res{nullptr, 99u};
+        assert(!load_script_resource(res, "a", make_hooks(env)));
+        assert(res.size == 0u && env.destroy_calls == 0);
+    }
+    {
+        // Not open
+        ScriptEnv env{};
+        env.primary_match = "scripts/b.luac";
+        env.handle.ref_count = 1u;
+        env.is_open = false;
+        ScriptResource res{nullptr, 99u};
+        assert(!load_script_resource(res, "b", make_hooks(env)));
+        assert(res.size == 0u && env.destroy_calls == 1);
+    }
+    {
+        // Allocation failure
+        ScriptEnv env{};
+        env.primary_match = "scripts/c.luac";
+        env.handle.ref_count = 1u;
+        env.payload = {'a', 'b'};
+        env.fail_alloc = true;
+        ScriptResource res{nullptr, 99u};
+        assert(!load_script_resource(res, "c", make_hooks(env)));
+        assert(res.data == nullptr && res.size == 0u && env.destroy_calls == 1);
+    }
+    {
+        // Short read preserves buffer pointer, clears size to 0, releases handle
+        ScriptEnv env{};
+        env.primary_match = "scripts/d.luac";
+        env.handle.ref_count = 1u;
+        env.payload = {'a', 'b', 'c', 'd'};
+        env.read_override = 2u;
+        ScriptResource res{};
+        assert(!load_script_resource(res, "d", make_hooks(env)));
+        assert(res.data == env.allocated.data() && res.size == 0u && env.destroy_calls == 1);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2813,6 +3341,9 @@ int main() {
     test_resource_singleton_getters();
     test_remove_resource_handle();
     test_pointer_slot_release_and_zero_construct();
+    test_resource_pointer_vector_ensure_spare_and_zero_range();
+    test_initialize_resource_core();
+    test_load_script_resource();
     std::printf("PASS: test-resource\n");
     return 0;
 }

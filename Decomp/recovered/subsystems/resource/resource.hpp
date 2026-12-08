@@ -4,8 +4,9 @@
 // slot removal, worker global record construction, resource manager/pool
 // insertion & name lookup/normalization, resource base construction, flag
 // bitmap updates, indexed acquisition, 24-byte record construction, request
-// cleanup & 40-byte request-resource vectors, 20-byte record vectors, and
-// reference/pointer-slot range & owner-slot helpers.
+// cleanup & 40-byte request-resource vectors, 20-byte record vectors,
+// reference/pointer-slot range & owner-slot helpers, core scene/model resource
+// initialization, and VFS script resource loading.
 //
 // Tier-3 classification: high_level_unmatched (0 matching-byte credit).
 #include "../common/types.hpp"
@@ -53,6 +54,18 @@ inline constexpr std::uint32_t kResourceAuxiliaryVirtualVtable = 0x00ba4fd0u;
 inline constexpr std::uint32_t kResourceRecordVbtableVa = 0x009f9c00u;
 inline constexpr std::uint32_t kResourceRecordVirtualVtable = 0x009f9c0cu;
 inline constexpr std::uint32_t kResourceRecordBytes = 0x34u;
+inline constexpr std::uint32_t kResourceCoreModelBytes = 0x94u;
+inline constexpr std::uint32_t kResourceCoreAnimatorBytes = 0x20u;
+inline constexpr std::uint32_t kResourceCoreTagObjectVtable = 0x009f9bc8u;
+inline constexpr std::uint32_t kResourceCorePrimaryModelNameVa = 0x009f9b80u;
+inline constexpr std::uint32_t kResourceCoreDefaultModelNameVa = 0x009f9a24u;
+inline constexpr std::uint32_t kResourceCoreDefaultAnimationNameVa = 0x009f9a38u;
+inline constexpr float kResourceCoreBoundsRadiusScale = 0.5f;   // VA 0x00a06508
+inline constexpr float kResourceCoreMinFarClip = 1000.0f;       // VA 0x00a0680c / 0x447a0000
+inline constexpr std::size_t kScriptResourcePathCapacity = 0x100u;
+inline constexpr const char* kScriptResourcePrimaryPathFormat = "scripts/%s.%s"; // VA 0x009fa4b0
+inline constexpr const char* kScriptResourceFallbackPathFormat = "%s.%s";        // VA 0x009fa4c0
+inline constexpr const char* kScriptResourceDefaultExtension = "luac";           // VA 0x009f8d64 -> 0x009fa4a8
 
 struct PoolRecord {
     std::int32_t name_offset = 0;
@@ -1077,5 +1090,222 @@ void release_pointer_slot(SlotRefObject* const* slot, const SlotRefHooks& hooks 
 /// Zero-initializes a pointer slot to nullptr and returns the slot address
 /// (original VA 0x4223a0).
 SlotRefObject** zero_construct_pointer_slot(SlotRefObject** slot);
+
+/// Ensures spare capacity for 4-byte pointer slots in a SlotRefVector
+/// (original VA 0x43ef50, Decomp/native/resource_pointer_vector_ensure_spare.S):
+/// returns early when spare >= count, invokes hooks.length_error with
+/// "vector<T> too long" when 0x3fffffff - size < count, computes 1.5x growth
+/// capped against 0x3fffffff (falling back to 0 on overflow before maxing with
+/// size + count), and delegates reallocation to hooks.reallocate (VA 0x43ee60).
+void ensure_resource_pointer_vector_spare(SlotRefVector& vec,
+                                          std::uint32_t count,
+                                          const SlotRefVectorHooks& hooks = {});
+
+/// Zero-initializes a contiguous range of `count` pointer slots starting at
+/// `first` (original VA 0x458100, Decomp/native/pointer_slot_range_zero_initialize.S).
+/// Returns immediately without writing when `count == 0` or `first == nullptr`.
+void zero_initialize_pointer_slot_range(SlotRefObject** first, std::uint32_t count);
+
+/// 4-byte helper object allocated with vtable 0x009f9bc8 and stored at
+/// subject_model +0x18 during initialize_resource_core (VA 0x440120).
+struct ResourceCoreTagObject {
+    std::uint32_t vtable_address = 0;
+};
+
+/// Animation/record controller constructed by construct_resource_auxiliary (VA 0x43f0e0)
+/// and mutated via create_resource_record (VA 0x4427e0) in initialize_resource_core.
+struct ResourceCoreAnimator {
+    ResourceAuxiliary auxiliary{};     // +0x00 (vbtable[1] -> auxiliary.virtual_base)
+    void* listener_04 = nullptr;       // original +0x04 (&state.listener_128)
+    SlotRefVector records{};           // original +0x08..+0x13 (elements -> ResourceRecord*)
+};
+static_assert(offsetof(ResourceCoreAnimator, auxiliary) == 0,
+              "ResourceCoreAnimator auxiliary must be at offset 0");
+
+/// Portable model instance wrapper around the 0x94-byte ResourceObject constructed
+/// by construct_resource_object (VA 0x423b70) during initialize_resource_core.
+struct ResourceCoreModel {
+    ResourceObject object{};                 // +0x00 (base.vbtable[1] -> object.virtual_base)
+    ResourceCoreTagObject* tag_18 = nullptr; // original +0x18 (vtable 0x009f9bc8)
+    OwnerHandle5c owner_5c{};                // original +0x5c (holds ResourceCoreAnimator*)
+};
+static_assert(offsetof(ResourceCoreModel, object) == 0,
+              "ResourceCoreModel object must be at offset 0");
+
+/// Portable camera subset updated by initialize_resource_core (original view->camera_1ac).
+struct ResourceCoreCamera {
+    float far_clip_0c = 0.0f;  // original +0x0c (clamped to >= 1000.0f when bounds succeed)
+    Matrix3x4 transform_44{};  // original +0x44..+0x73 (3 axes + eye translation)
+};
+
+/// Portable view subset referenced at state +0x00 in initialize_resource_core.
+struct ResourceCoreView {
+    ResourceCoreCamera* camera_1ac = nullptr; // original +0x1ac
+};
+
+/// Portable subset of ApplicationWorkerObject operated on by initialize_resource_core
+/// (original VA 0x440120, Decomp/native/resource_initialize_core.S).
+struct ResourceCoreState {
+    ResourceCoreView* view_00 = nullptr;          // original +0x00
+    ResourceCoreModel* primary_model_04 = nullptr; // original +0x04
+    ResourceCoreModel* subject_model_08 = nullptr; // original +0x08
+    InlineNarrowText model_name_88{};             // original +0x88..+0x9f
+    InlineNarrowText animation_name_a0{};         // original +0xa0..+0xb7
+    std::uint32_t listener_128 = 0;               // original +0x128 (sub-vtable 0x009f9b98)
+};
+
+using AllocateCoreModelFn = ResourceCoreModel* (*)(std::uint32_t size,
+                                                   std::uint32_t align,
+                                                   void* user_data);
+using ConstructCoreModelFn = ResourceCoreModel* (*)(ResourceCoreModel* model,
+                                                    std::uint32_t construct_virtual_base,
+                                                    void* user_data);
+using ConstructNameHandleFn = std::int32_t* (*)(std::int32_t& handle_out,
+                                                const char* name,
+                                                void* user_data);
+using SetCoreModelHandleFn = void (*)(ResourceCoreModel* model,
+                                      const std::int32_t* handle,
+                                      void* user_data);
+using RemoveResourceHandleFn = void (*)(ResourceManager& manager,
+                                        std::int32_t handle,
+                                        void* user_data);
+using AllocateCoreTagFn = ResourceCoreTagObject* (*)(std::size_t bytes, void* user_data);
+using AttachViewModelFn = void (*)(ResourceCoreView* view,
+                                   ResourceCoreModel* subject_model,
+                                   void* user_data);
+using AllocateCoreAnimatorFn = ResourceCoreAnimator* (*)(std::uint32_t size,
+                                                         std::uint32_t align,
+                                                         void* user_data);
+using ConstructCoreAnimatorFn = ResourceCoreAnimator* (*)(ResourceCoreAnimator* animator,
+                                                          std::uint32_t unused,
+                                                          void* user_data);
+using CreateCoreRecordFn = SlotRefObject** (*)(ResourceCoreAnimator& animator,
+                                               SlotRefObject** out_slot,
+                                               void* user_data);
+using AssignCoreRecordIndexFn = void (*)(ResourceRecord& record,
+                                         const std::int32_t* source_handle,
+                                         void* user_data);
+using QueryCoreBoundsFn = bool (*)(const ResourceCoreModel* subject_model,
+                                   Vec3& out_extents,
+                                   Vec3& out_center,
+                                   std::uint32_t flag,
+                                   void* user_data);
+using SqrtFloatFn = float (*)(float value, void* user_data);
+using SqrtDoubleFn = double (*)(double value, void* user_data);
+using BuildMatrixBasisFn = void (*)(Matrix3x4& matrix,
+                                    const Vec3& forward,
+                                    const Vec3& up,
+                                    void* user_data);
+
+/// Explicit hooks for initialize_resource_core (VA 0x440120,
+/// Decomp/native/resource_initialize_core.S). No global mutable state.
+struct ResourceCoreInitializeHooks {
+    AllocateCoreModelFn allocate_model = nullptr;                    // VA 0x442bd0 (0x94, 0x94)
+    ConstructCoreModelFn construct_model = nullptr;                  // VA 0x423b70
+    DestroyVirtualBaseFn destroy_virtual_base = nullptr;             // VirtualRefBase dtor(1)
+    ConstructNameHandleFn construct_model_name_handle = nullptr;     // VA 0x418460
+    ConstructNameHandleFn construct_animation_name_handle = nullptr; // VA 0x418790
+    SetCoreModelHandleFn set_model_handle = nullptr;                 // VA 0x43f140
+    GetResourceSingletonFn get_model_manager = nullptr;              // VA 0x417420
+    GetResourceSingletonFn get_animation_manager = nullptr;          // VA 0x4174b0
+    RemoveResourceHandleFn remove_model_handle = nullptr;            // VA 0x41c090
+    RemoveResourceHandleFn remove_animation_handle = nullptr;        // VA 0x41c090
+    AllocateCoreTagFn allocate_tag_object = nullptr;                 // operator new(4)
+    AttachViewModelFn attach_view_model = nullptr;                   // VA 0x457bb0
+    AllocateCoreAnimatorFn allocate_animator = nullptr;              // VA 0x442bd0 (0x20, 0x20)
+    ConstructCoreAnimatorFn construct_animator = nullptr;            // VA 0x43f0e0
+    CreateCoreRecordFn create_record = nullptr;                      // VA 0x4427e0
+    AssignCoreRecordIndexFn assign_record_index = nullptr;           // VA 0x43f070
+    QueryCoreBoundsFn query_bounds = nullptr;                        // [0xc0d408] vtable +0x40
+    SqrtFloatFn sqrt_float = nullptr;                                // VA 0x426d60
+    SqrtDoubleFn sqrt_double = nullptr;                              // VA 0x8f8d60
+    BuildMatrixBasisFn build_matrix_basis = nullptr;                 // VA 0x4582a0
+
+    ResourceObjectConstructHooks model_construct_hooks{};
+    ResourceNameHandleConstructHooks model_name_hooks{};
+    ResourceNameHandleConstructHooks animation_name_hooks{};
+    ResourceHandleRemoveHooks model_remove_hooks{};
+    ResourceHandleRemoveHooks animation_remove_hooks{};
+    ResourceRecordCreateHooks record_create_hooks{};
+    ResourceIndexAssignHooks animation_index_hooks{};
+
+    const char* primary_model_name = nullptr;     // original literal VA 0x009f9b80
+    const char* default_model_name = nullptr;     // original literal VA 0x009f9a24
+    const char* default_animation_name = nullptr; // original literal VA 0x009f9a38
+    Vec3 camera_offset{};                         // original globals 0x00c00b2c..0x00c00b34
+    float bounds_radius_scale = kResourceCoreBoundsRadiusScale;
+    float min_far_clip = kResourceCoreMinFarClip;
+    void* user_data = nullptr;
+};
+
+/// Initializes the primary/subject models, optional animation controller/record,
+/// and camera framing for the core resource view (original VA 0x440120,
+/// Decomp/native/resource_initialize_core.S).
+void initialize_resource_core(ResourceCoreState& state,
+                              const ResourceCoreInitializeHooks& hooks = {});
+
+/// Portable ref-counted file handle returned by VFS open during load_script_resource
+/// (original VA 0x453150, Decomp/native/script_resource_load.S).
+struct ScriptFileHandle {
+    std::uint32_t vtable_address = 0; // original +0x00
+    std::uint32_t ref_count = 0;      // original +0x04
+};
+
+/// Portable script resource object populated by load_script_resource
+/// (original VA 0x453150, vtable 0x9FA538 slot +0x14).
+struct ScriptResource {
+    std::uint8_t* data = nullptr; // original +0x1c (size + 1 bytes allocated)
+    std::uint32_t size = 0;       // original +0x20 (incremented by 1 for non-\x1bLua text)
+};
+
+using FormatScriptPathFn = int (*)(char* buffer,
+                                   std::size_t capacity,
+                                   const char* format,
+                                   const char* name,
+                                   const char* extension,
+                                   void* user_data);
+using ScriptVfsExistsFn = bool (*)(const char* path, void* user_data);
+using ScriptVfsOpenFn = void (*)(ScriptFileHandle** out_handle,
+                                 const char* path,
+                                 std::uint32_t mode,
+                                 void* user_data);
+using ScriptFileIsOpenFn = bool (*)(ScriptFileHandle* handle, void* user_data);
+using ScriptFileSizeFn = std::uint32_t (*)(ScriptFileHandle* handle, void* user_data);
+using ScriptFileReadFn = std::uint32_t (*)(ScriptFileHandle* handle,
+                                           std::uint8_t* destination,
+                                           std::uint32_t count,
+                                           void* user_data);
+using ScriptFileDestroyFn = void (*)(ScriptFileHandle* handle,
+                                     std::uint32_t delete_flag,
+                                     void* user_data);
+using ScriptBufferAllocateFn = std::uint8_t* (*)(std::uint32_t byte_count, void* user_data);
+
+/// Explicit hooks for load_script_resource (VA 0x453150,
+/// Decomp/native/script_resource_load.S).
+struct ScriptResourceLoadHooks {
+    FormatScriptPathFn format_path = nullptr;        // VA 0x452ca0
+    ScriptVfsExistsFn vfs_exists = nullptr;          // [0xc0d414] vtable +0x18
+    ScriptVfsOpenFn vfs_open = nullptr;              // [0xc0d414] vtable +0x04
+    ScriptFileIsOpenFn file_is_open = nullptr;       // handle vtable +0x04
+    ScriptFileSizeFn file_size = nullptr;            // handle vtable +0x18
+    ScriptFileReadFn file_read = nullptr;            // handle vtable +0x08
+    ScriptFileDestroyFn file_destroy = nullptr;      // handle vtable +0x00 (flag 1)
+    ScriptBufferAllocateFn allocate_buffer = nullptr; // VA 0x8f87c8
+    const char* primary_format = kScriptResourcePrimaryPathFormat;
+    const char* fallback_format = kScriptResourceFallbackPathFormat;
+    const char* extension = kScriptResourceDefaultExtension;
+    void* user_data = nullptr;
+};
+
+/// Loads a Lua bytecode or text script resource from VFS (original VA 0x453150,
+/// Decomp/native/script_resource_load.S): tries `scripts/%s.%s` then `%s.%s`
+/// using extension `"luac"` (returning false without modifying `resource` if
+/// neither exists), opens mode 1, allocates `size + 1` bytes, reads exact size,
+/// appends a NUL byte and increments `resource.size` unless the payload starts
+/// with the 4-byte `\x1bLua` bytecode signature, and decrements/destroys the
+/// file handle reference count.
+bool load_script_resource(ScriptResource& resource,
+                          const char* name,
+                          const ScriptResourceLoadHooks& hooks = {});
 
 } // namespace rr::recovered::resource

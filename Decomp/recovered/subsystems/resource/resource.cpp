@@ -1,5 +1,6 @@
 #include "resource.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 
@@ -271,37 +272,11 @@ std::uint32_t slot_vector_size(const SlotRefVector& vec) {
 void ensure_spare_slots(SlotRefVector& vec,
                         std::uint32_t count,
                         const SlotRefVectorHooks& hooks) {
-    const std::uint32_t spare = static_cast<std::uint32_t>(vec.capacity_end - vec.end);
-    if (spare >= count) {
-        return;
-    }
-
-    const std::uint32_t size = slot_vector_size(vec);
-    if (kMaxSlotRefs - size < count && hooks.length_error != nullptr) {
-        hooks.length_error(kVectorTooLongMessage, hooks.user_data);
-    }
-
-    const std::uint32_t required = size + count;
-    const std::uint32_t capacity = static_cast<std::uint32_t>(vec.capacity_end - vec.begin);
-    const std::uint32_t half = capacity >> 1;
-
-    std::uint32_t grown = (kMaxSlotRefs - half < capacity) ? 0u : (capacity + half);
-    if (grown < required) {
-        grown = required;
-    }
-
-    if (hooks.reallocate != nullptr) {
-        hooks.reallocate(vec, grown, hooks.user_data);
-    }
+    ensure_resource_pointer_vector_spare(vec, count, hooks);
 }
 
 void zero_initialize_slots(SlotRefObject** first, std::uint32_t count) {
-    if (first == nullptr) {
-        return;
-    }
-    for (std::uint32_t i = 0; i < count; ++i) {
-        first[i] = nullptr;
-    }
+    zero_initialize_pointer_slot_range(first, count);
 }
 
 void release_storage_on_unwind(SlotRefVector& vec, const SlotRefVectorHooks& hooks) {
@@ -1825,6 +1800,606 @@ SlotRefObject** zero_construct_pointer_slot(SlotRefObject** slot) {
         *slot = nullptr;
     }
     return slot;
+}
+
+void ensure_resource_pointer_vector_spare(SlotRefVector& vec,
+                                          std::uint32_t count,
+                                          const SlotRefVectorHooks& hooks) {
+    // Original VA [0x43ef50, 0x43efc3), Decomp/native/resource_pointer_vector_ensure_spare.S.
+    const std::uint32_t spare = static_cast<std::uint32_t>(vec.capacity_end - vec.end);
+    if (spare >= count) {
+        return;
+    }
+
+    const std::uint32_t size = slot_vector_size(vec);
+    if (kMaxSlotRefs - size < count && hooks.length_error != nullptr) {
+        hooks.length_error(kVectorTooLongMessage, hooks.user_data);
+    }
+
+    const std::uint32_t required = size + count;
+    const std::uint32_t capacity = static_cast<std::uint32_t>(vec.capacity_end - vec.begin);
+    const std::uint32_t half = capacity >> 1;
+
+    std::uint32_t grown = (kMaxSlotRefs - half < capacity) ? 0u : (capacity + half);
+    if (grown < required) {
+        grown = required;
+    }
+
+    if (hooks.reallocate != nullptr) {
+        hooks.reallocate(vec, grown, hooks.user_data);
+    }
+}
+
+void zero_initialize_pointer_slot_range(SlotRefObject** first, std::uint32_t count) {
+    // Original VA [0x458100, 0x458115), Decomp/native/pointer_slot_range_zero_initialize.S.
+    if (count == 0u || first == nullptr) {
+        return;
+    }
+    for (std::uint32_t i = 0u; i < count; ++i) {
+        first[i] = nullptr;
+    }
+}
+
+namespace {
+
+const char* narrow_text_cstr(const InlineNarrowText& text) {
+    if (text.capacity < 16u) {
+        return reinterpret_cast<const char*>(text.buffer);
+    }
+    const char* heap_ptr = nullptr;
+    std::memcpy(&heap_ptr, text.buffer, sizeof(heap_ptr));
+    return heap_ptr;
+}
+
+void assign_core_model_slot(ResourceCoreModel*& slot,
+                            ResourceCoreModel* incoming,
+                            DestroyVirtualBaseFn destroy_base,
+                            void* user_data) {
+    if (slot == incoming) {
+        return;
+    }
+    if (slot != nullptr) {
+        auto* const old_ref = reinterpret_cast<SlotRefObject*>(slot);
+        release_slot_ref(old_ref, nullptr, destroy_base, user_data);
+    }
+    slot = incoming;
+    if (incoming != nullptr) {
+        auto* const new_ref = reinterpret_cast<SlotRefObject*>(incoming);
+        retain_slot_ref(new_ref, nullptr, user_data);
+    }
+}
+
+void release_core_name_handle(std::int32_t handle,
+                              GetResourceSingletonFn get_manager,
+                              RemoveResourceHandleFn remove_override,
+                              const ResourceHandleRemoveHooks& remove_hooks,
+                              void* user_data) {
+    if (handle < 0 || get_manager == nullptr) {
+        return;
+    }
+    ResourceManagerSingleton* const manager = get_manager(user_data);
+    if (manager == nullptr || manager->pool.handle_to_slot.begin == nullptr ||
+        manager->pool.records.begin == nullptr) {
+        return;
+    }
+    const std::int16_t slot = manager->pool.handle_to_slot.begin[handle];
+    if (slot < 0) {
+        return;
+    }
+    --manager->pool.records.begin[slot].references;
+    if (manager->pool.records.begin[slot].references == 0u) {
+        ResourceManagerSingleton* const remove_mgr = get_manager(user_data);
+        if (remove_mgr != nullptr) {
+            if (remove_override != nullptr) {
+                remove_override(remove_mgr->pool, handle, user_data);
+            } else {
+                remove_resource_handle(remove_mgr->pool, handle, remove_hooks);
+            }
+        }
+    }
+}
+
+float invoke_core_sqrt_float(float value, const ResourceCoreInitializeHooks& hooks) {
+    if (hooks.sqrt_float != nullptr) {
+        return hooks.sqrt_float(value, hooks.user_data);
+    }
+    return static_cast<float>(std::sqrt(static_cast<double>(value)));
+}
+
+double invoke_core_sqrt_double(double value, const ResourceCoreInitializeHooks& hooks) {
+    if (hooks.sqrt_double != nullptr) {
+        return hooks.sqrt_double(value, hooks.user_data);
+    }
+    return std::sqrt(value);
+}
+
+void default_normalize_core_vec3(Vec3& vec, const ResourceCoreInitializeHooks& hooks) {
+    constexpr float kEpsilon = 1.0e-6f;
+    const bool non_degenerate = !(kEpsilon >= std::fabs(vec.x - 0.0f)) ||
+                                !(kEpsilon >= std::fabs(vec.y - 0.0f)) ||
+                                !(kEpsilon >= std::fabs(vec.z - 0.0f));
+    if (!non_degenerate) {
+        vec = Vec3{0.0f, 0.0f, 1.0f};
+        return;
+    }
+    const float sum_sq = ((vec.y * vec.y) + (vec.x * vec.x)) + (vec.z * vec.z);
+    const float inv_len = 1.0f / invoke_core_sqrt_float(sum_sq, hooks);
+    vec.x *= inv_len;
+    vec.y *= inv_len;
+    vec.z *= inv_len;
+}
+
+void default_build_core_matrix_basis(Matrix3x4& dst,
+                                     const Vec3& forward,
+                                     const Vec3& up,
+                                     const ResourceCoreInitializeHooks& hooks) {
+    // Matches VA 0x4582A0 (matrix_basis_from_vectors.S).
+    Vec3 z_axis = forward;
+    default_normalize_core_vec3(z_axis, hooks);
+    dst.values[6] = z_axis.x;
+    dst.values[7] = z_axis.y;
+    dst.values[8] = z_axis.z;
+
+    Vec3 x_axis{
+        (up.y * z_axis.z) - (up.z * z_axis.y),
+        (up.z * z_axis.x) - (up.x * z_axis.z),
+        (up.x * z_axis.y) - (up.y * z_axis.x),
+    };
+    default_normalize_core_vec3(x_axis, hooks);
+    dst.values[0] = x_axis.x;
+    dst.values[1] = x_axis.y;
+    dst.values[2] = x_axis.z;
+
+    dst.values[3] = (x_axis.z * z_axis.y) - (x_axis.y * z_axis.z);
+    dst.values[4] = (x_axis.x * z_axis.z) - (x_axis.z * z_axis.x);
+    dst.values[5] = (x_axis.y * z_axis.x) - (x_axis.x * z_axis.y);
+}
+
+int default_format_script_path(char* buffer,
+                               std::size_t capacity,
+                               const char* format,
+                               const char* name,
+                               const char* extension) {
+    if (buffer == nullptr || capacity == 0u) {
+        return 0;
+    }
+    const char* const fmt = format != nullptr ? format : "";
+    const char* const args[2] = {
+        name != nullptr ? name : "",
+        extension != nullptr ? extension : "",
+    };
+    std::size_t out_index = 0u;
+    std::size_t total = 0u;
+    std::size_t arg_index = 0u;
+
+    auto emit_char = [&](char ch) {
+        if (out_index + 1u < capacity) {
+            buffer[out_index] = ch;
+            ++out_index;
+        }
+        ++total;
+    };
+
+    for (std::size_t i = 0u; fmt[i] != '\0'; ++i) {
+        if (fmt[i] == '%' && fmt[i + 1u] == 's' && arg_index < 2u) {
+            const char* const piece = args[arg_index++];
+            for (std::size_t j = 0u; piece[j] != '\0'; ++j) {
+                emit_char(piece[j]);
+            }
+            ++i;
+            continue;
+        }
+        if (fmt[i] == '%' && fmt[i + 1u] == '%') {
+            emit_char('%');
+            ++i;
+            continue;
+        }
+        emit_char(fmt[i]);
+    }
+    buffer[out_index] = '\0';
+    return static_cast<int>(total);
+}
+
+} // namespace
+
+void initialize_resource_core(ResourceCoreState& state,
+                              const ResourceCoreInitializeHooks& hooks) {
+    // Original VA [0x440120, 0x4408e3), Decomp/native/resource_initialize_core.S.
+    const SlotRefHooks ref_hooks{nullptr, hooks.destroy_virtual_base, hooks.user_data};
+
+    // 1. Allocate and construct primary model (0x94 bytes, VA 0x442bd0 + VA 0x423b70(1)),
+    //    assign into state.primary_model_04 with virtual-base ref-count swap.
+    ResourceCoreModel* primary_model = nullptr;
+    if (hooks.allocate_model != nullptr) {
+        primary_model = hooks.allocate_model(
+            kResourceCoreModelBytes, kResourceCoreModelBytes, hooks.user_data);
+    }
+    if (primary_model != nullptr) {
+        if (hooks.construct_model != nullptr) {
+            primary_model = hooks.construct_model(primary_model, 1u, hooks.user_data);
+        } else {
+            construct_resource_object(primary_model->object, 1u, hooks.model_construct_hooks);
+        }
+    }
+    assign_core_model_slot(
+        state.primary_model_04, primary_model, hooks.destroy_virtual_base, hooks.user_data);
+
+    // 2. Construct temporary model name handle (VA 0x418460, literal VA 0x9f9b80),
+    //    bind to primary_model (VA 0x43f140), then release temporary handle.
+    std::int32_t primary_name_handle = -1;
+    if (hooks.construct_model_name_handle != nullptr) {
+        hooks.construct_model_name_handle(
+            primary_name_handle, hooks.primary_model_name, hooks.user_data);
+    } else {
+        construct_model_resource_name_handle(
+            primary_name_handle, hooks.primary_model_name, hooks.model_name_hooks);
+    }
+    if (hooks.set_model_handle != nullptr) {
+        hooks.set_model_handle(state.primary_model_04, &primary_name_handle, hooks.user_data);
+    }
+    release_core_name_handle(primary_name_handle,
+                             hooks.get_model_manager,
+                             hooks.remove_model_handle,
+                             hooks.model_remove_hooks,
+                             hooks.user_data);
+
+    // 3. Select subject model name (state.model_name_88 if non-empty, else default VA 0x9f9a24)
+    //    and construct model name handle (VA 0x418460).
+    const char* const subject_model_name =
+        state.model_name_88.length != 0u ? narrow_text_cstr(state.model_name_88)
+                                         : hooks.default_model_name;
+    std::int32_t model_name_handle = -1;
+    if (hooks.construct_model_name_handle != nullptr) {
+        hooks.construct_model_name_handle(model_name_handle, subject_model_name, hooks.user_data);
+    } else {
+        construct_model_resource_name_handle(
+            model_name_handle, subject_model_name, hooks.model_name_hooks);
+    }
+
+    // 4. Allocate and construct subject model (0x94 bytes, VA 0x442bd0 + VA 0x423b70(1)),
+    //    assign into state.subject_model_08, bind model_name_handle, attach 4-byte tag
+    //    object (vtable 0x9f9bc8) at +0x18, and register subject_model into view (VA 0x457bb0).
+    ResourceCoreModel* subject_model = nullptr;
+    if (hooks.allocate_model != nullptr) {
+        subject_model = hooks.allocate_model(
+            kResourceCoreModelBytes, kResourceCoreModelBytes, hooks.user_data);
+    }
+    if (subject_model != nullptr) {
+        if (hooks.construct_model != nullptr) {
+            subject_model = hooks.construct_model(subject_model, 1u, hooks.user_data);
+        } else {
+            construct_resource_object(subject_model->object, 1u, hooks.model_construct_hooks);
+        }
+    }
+    assign_core_model_slot(
+        state.subject_model_08, subject_model, hooks.destroy_virtual_base, hooks.user_data);
+
+    if (hooks.set_model_handle != nullptr) {
+        hooks.set_model_handle(state.subject_model_08, &model_name_handle, hooks.user_data);
+    }
+
+    ResourceCoreTagObject* tag_object = nullptr;
+    if (hooks.allocate_tag_object != nullptr) {
+        tag_object = hooks.allocate_tag_object(sizeof(std::uint32_t), hooks.user_data);
+    }
+    if (tag_object != nullptr) {
+        tag_object->vtable_address = kResourceCoreTagObjectVtable;
+    }
+    if (state.subject_model_08 != nullptr) {
+        state.subject_model_08->tag_18 = tag_object;
+    }
+    if (hooks.attach_view_model != nullptr) {
+        hooks.attach_view_model(state.view_00, state.subject_model_08, hooks.user_data);
+    }
+
+    // 5. Select animation name (state.animation_name_a0 if non-empty, else default VA 0x9f9a38)
+    //    and construct animation name handle (VA 0x418790).
+    const char* const animation_name =
+        state.animation_name_a0.length != 0u ? narrow_text_cstr(state.animation_name_a0)
+                                             : hooks.default_animation_name;
+    std::int32_t animation_name_handle = -1;
+    if (hooks.construct_animation_name_handle != nullptr) {
+        hooks.construct_animation_name_handle(
+            animation_name_handle, animation_name, hooks.user_data);
+    } else {
+        construct_animation_resource_name_handle(
+            animation_name_handle, animation_name, hooks.animation_name_hooks);
+    }
+
+    // 6. Optional animation controller setup (entered iff animation_name_a0 is non-empty
+    //    OR model_name_88 is empty; original lines 316..326).
+    if ((state.animation_name_a0.length != 0u || state.model_name_88.length == 0u) &&
+        state.subject_model_08 != nullptr) {
+        ResourceCoreAnimator* animator = nullptr;
+        if (hooks.allocate_animator != nullptr) {
+            animator = hooks.allocate_animator(
+                kResourceCoreAnimatorBytes, kResourceCoreAnimatorBytes, hooks.user_data);
+        }
+        if (animator != nullptr) {
+            if (hooks.construct_animator != nullptr) {
+                animator = hooks.construct_animator(animator, 0u, hooks.user_data);
+            } else {
+                construct_resource_auxiliary(animator->auxiliary, 0u);
+                animator->listener_04 = nullptr;
+                animator->records = SlotRefVector{};
+            }
+        }
+
+        // Caller retains animator before passing to assign_consume_owner_handle5c (VA 0x43f1b0).
+        auto* const animator_ref =
+            animator != nullptr ? reinterpret_cast<SlotRefObject*>(&animator->auxiliary) : nullptr;
+        retain_slot_ref(animator_ref, nullptr, hooks.user_data);
+        assign_consume_owner_handle5c(state.subject_model_08->owner_5c, animator_ref, ref_hooks);
+
+        auto acquire_animator = [&]() -> ResourceCoreAnimator* {
+            SlotRefObject* acquired = nullptr;
+            acquire_owner_handle5c(state.subject_model_08->owner_5c, &acquired);
+            return reinterpret_cast<ResourceCoreAnimator*>(acquired);
+        };
+        auto release_animator = [&](ResourceCoreAnimator* acquired) {
+            auto* const slot_ptr = reinterpret_cast<SlotRefObject*>(acquired);
+            release_slot_ref(slot_ptr, nullptr, hooks.destroy_virtual_base, hooks.user_data);
+        };
+
+        // 6a. Create initial animation record via VA 0x4427e0, then release temporary handle.
+        if (ResourceCoreAnimator* const acquired = acquire_animator(); acquired != nullptr) {
+            SlotRefObject* created_slot = nullptr;
+            if (hooks.create_record != nullptr) {
+                hooks.create_record(*acquired, &created_slot, hooks.user_data);
+            } else {
+                ResourceRecordOwner proxy{};
+                proxy.records = acquired->records;
+                create_resource_record(proxy, &created_slot, hooks.record_create_hooks);
+                acquired->records = proxy.records;
+            }
+            release_slot_ref(created_slot, nullptr, hooks.destroy_virtual_base, hooks.user_data);
+            release_animator(acquired);
+        }
+
+        auto first_record = [](ResourceCoreAnimator* anim) -> ResourceRecord* {
+            if (anim == nullptr || anim->records.begin == nullptr) {
+                return nullptr;
+            }
+            return reinterpret_cast<ResourceRecord*>(anim->records.begin[0]);
+        };
+
+        // 6b. Set record byte +0x28 = 1.
+        if (ResourceCoreAnimator* const acquired = acquire_animator(); acquired != nullptr) {
+            if (ResourceRecord* const rec = first_record(acquired); rec != nullptr) {
+                rec->field_28 = static_cast<std::uint16_t>((rec->field_28 & 0xff00u) | 0x0001u);
+            }
+            release_animator(acquired);
+        }
+
+        // 6c. Set record float +0x0c = 1.0f (0x3f800000).
+        if (ResourceCoreAnimator* const acquired = acquire_animator(); acquired != nullptr) {
+            if (ResourceRecord* const rec = first_record(acquired); rec != nullptr) {
+                rec->field_0c = 0x3f800000u;
+            }
+            release_animator(acquired);
+        }
+
+        // 6d. Assign animation_name_handle into record via VA 0x43f070.
+        if (ResourceCoreAnimator* const acquired = acquire_animator(); acquired != nullptr) {
+            if (ResourceRecord* const rec = first_record(acquired); rec != nullptr) {
+                if (hooks.assign_record_index != nullptr) {
+                    hooks.assign_record_index(*rec, &animation_name_handle, hooks.user_data);
+                } else {
+                    ResourceIndexObject proxy{};
+                    proxy.index = rec->field_08;
+                    proxy.dirty = static_cast<std::uint8_t>((rec->field_28 >> 8) & 0xffu);
+                    assign_resource_index(proxy, &animation_name_handle, 0u, hooks.animation_index_hooks);
+                    rec->field_08 = proxy.index;
+                    rec->field_28 = static_cast<std::uint16_t>(
+                        (rec->field_28 & 0x00ffu) | (static_cast<std::uint16_t>(proxy.dirty) << 8));
+                }
+            }
+            release_animator(acquired);
+        }
+
+        // 6e. Set record byte +0x2a = 1.
+        if (ResourceCoreAnimator* const acquired = acquire_animator(); acquired != nullptr) {
+            if (ResourceRecord* const rec = first_record(acquired); rec != nullptr) {
+                rec->field_2a = 1u;
+            }
+            release_animator(acquired);
+        }
+
+        // 6f. Set record byte +0x29 = 1.
+        if (ResourceCoreAnimator* const acquired = acquire_animator(); acquired != nullptr) {
+            if (ResourceRecord* const rec = first_record(acquired); rec != nullptr) {
+                rec->field_28 = static_cast<std::uint16_t>((rec->field_28 & 0x00ffu) | 0x0100u);
+            }
+            release_animator(acquired);
+        }
+
+        // 6g. Bind animator listener (+0x04) to &state.listener_128.
+        if (ResourceCoreAnimator* const acquired = acquire_animator(); acquired != nullptr) {
+            acquired->listener_04 = &state.listener_128;
+            release_animator(acquired);
+        }
+    }
+
+    // 7. Query model bounds via [0xc0d408] vtable +0x40 and configure view camera framing.
+    Vec3 bounds_extents{0.0f, 0.0f, 0.0f};
+    Vec3 bounds_center{0.0f, 0.0f, 0.0f};
+    const bool has_bounds = hooks.query_bounds != nullptr &&
+                            hooks.query_bounds(
+                                state.subject_model_08, bounds_extents, bounds_center, 1u, hooks.user_data);
+
+    const Vec3 up{0.0f, 1.0f, 0.0f};
+    Matrix3x4 cam_matrix{};
+    write_identity_matrix3x4(cam_matrix);
+
+    if (has_bounds) {
+        const float ext_sq = ((bounds_extents.y * bounds_extents.y) +
+                              (bounds_extents.x * bounds_extents.x)) +
+                             (bounds_extents.z * bounds_extents.z);
+        const float radius = invoke_core_sqrt_float(ext_sq, hooks) * hooks.bounds_radius_scale;
+
+        const Vec3 eye{
+            (radius + bounds_center.x) + hooks.camera_offset.x,
+            (radius + bounds_center.y) + hooks.camera_offset.y,
+            (radius + bounds_center.z) + hooks.camera_offset.z,
+        };
+        const Vec3 dir{
+            bounds_center.x - eye.x,
+            bounds_center.y - eye.y,
+            bounds_center.z - eye.z,
+        };
+
+        if (hooks.build_matrix_basis != nullptr) {
+            hooks.build_matrix_basis(cam_matrix, dir, up, hooks.user_data);
+        } else {
+            default_build_core_matrix_basis(cam_matrix, dir, up, hooks);
+        }
+        cam_matrix.values[9] = eye.x;
+        cam_matrix.values[10] = eye.y;
+        cam_matrix.values[11] = eye.z;
+
+        if (state.view_00 != nullptr && state.view_00->camera_1ac != nullptr) {
+            state.view_00->camera_1ac->transform_44 = cam_matrix;
+        }
+        if (state.primary_model_04 != nullptr) {
+            state.primary_model_04->object.matrix.values[9] = bounds_center.x;
+            state.primary_model_04->object.matrix.values[10] = bounds_center.y;
+            state.primary_model_04->object.matrix.values[11] = bounds_center.z;
+        }
+
+        const float dx = bounds_center.x - eye.x;
+        const float dy = bounds_center.y - eye.y;
+        const float dz = bounds_center.z - eye.z;
+        const float dist_sq = ((dy * dy) + (dx * dx)) + (dz * dz);
+        const float dist = static_cast<float>(
+            invoke_core_sqrt_double(static_cast<double>(dist_sq), hooks));
+
+        const float r_sq_x = radius * radius;
+        const float r_sq_y = radius * radius;
+        const float r_sq_z = radius * radius;
+        const float diag = invoke_core_sqrt_float((r_sq_y + r_sq_x) + r_sq_z, hooks);
+
+        if (state.view_00 != nullptr && state.view_00->camera_1ac != nullptr) {
+            const float far_clip = dist + diag;
+            state.view_00->camera_1ac->far_clip_0c = far_clip;
+            if (hooks.min_far_clip > state.view_00->camera_1ac->far_clip_0c) {
+                state.view_00->camera_1ac->far_clip_0c = hooks.min_far_clip;
+            }
+        }
+    } else {
+        const Vec3 eye{
+            hooks.camera_offset.x + 0.0f,
+            hooks.camera_offset.y + 0.0f,
+            hooks.camera_offset.z + 0.0f,
+        };
+        const Vec3 dir{
+            0.0f - eye.x,
+            0.0f - eye.y,
+            0.0f - eye.z,
+        };
+
+        if (hooks.build_matrix_basis != nullptr) {
+            hooks.build_matrix_basis(cam_matrix, dir, up, hooks.user_data);
+        } else {
+            default_build_core_matrix_basis(cam_matrix, dir, up, hooks);
+        }
+        cam_matrix.values[9] = eye.x;
+        cam_matrix.values[10] = eye.y;
+        cam_matrix.values[11] = eye.z;
+
+        if (state.view_00 != nullptr && state.view_00->camera_1ac != nullptr) {
+            state.view_00->camera_1ac->transform_44 = cam_matrix;
+        }
+    }
+
+    // 8. Release animation_name_handle first, then model_name_handle (reverse stack order).
+    release_core_name_handle(animation_name_handle,
+                             hooks.get_animation_manager,
+                             hooks.remove_animation_handle,
+                             hooks.animation_remove_hooks,
+                             hooks.user_data);
+    release_core_name_handle(model_name_handle,
+                             hooks.get_model_manager,
+                             hooks.remove_model_handle,
+                             hooks.model_remove_hooks,
+                             hooks.user_data);
+}
+
+bool load_script_resource(ScriptResource& resource,
+                          const char* name,
+                          const ScriptResourceLoadHooks& hooks) {
+    // Original VA [0x453150, 0x4532d4], Decomp/native/script_resource_load.S.
+    char path[kScriptResourcePathCapacity]{};
+
+    auto format_into_path = [&](const char* format) {
+        if (hooks.format_path != nullptr) {
+            hooks.format_path(path, sizeof(path), format, name, hooks.extension, hooks.user_data);
+        } else {
+            default_format_script_path(path, sizeof(path), format, name, hooks.extension);
+        }
+    };
+
+    format_into_path(hooks.primary_format);
+    bool exists = hooks.vfs_exists != nullptr && hooks.vfs_exists(path, hooks.user_data);
+    if (!exists) {
+        format_into_path(hooks.fallback_format);
+        exists = hooks.vfs_exists != nullptr && hooks.vfs_exists(path, hooks.user_data);
+        if (!exists) {
+            // Original jumps straight to .Lexit without modifying resource.size or resource.data.
+            return false;
+        }
+    }
+
+    ScriptFileHandle* file_handle = nullptr;
+    if (hooks.vfs_open != nullptr) {
+        hooks.vfs_open(&file_handle, path, 1u, hooks.user_data);
+    }
+
+    bool succeeded = false;
+    if (file_handle != nullptr) {
+        const bool is_open =
+            hooks.file_is_open != nullptr && hooks.file_is_open(file_handle, hooks.user_data);
+        if (is_open) {
+            const std::uint32_t file_size =
+                hooks.file_size != nullptr ? hooks.file_size(file_handle, hooks.user_data) : 0u;
+            resource.size = file_size;
+
+            std::uint8_t* const buffer =
+                hooks.allocate_buffer != nullptr
+                    ? hooks.allocate_buffer(file_size + 1u, hooks.user_data)
+                    : nullptr;
+            resource.data = buffer;
+
+            if (buffer != nullptr) {
+                const std::uint32_t bytes_read =
+                    hooks.file_read != nullptr
+                        ? hooks.file_read(file_handle, buffer, file_size, hooks.user_data)
+                        : 0u;
+                if (bytes_read == file_size) {
+                    const bool is_lua_bytecode =
+                        file_size >= 4u && buffer[0] == 0x1bu && buffer[1] == 0x4cu &&
+                        buffer[2] == 0x75u && buffer[3] == 0x61u;
+                    if (!is_lua_bytecode) {
+                        buffer[file_size] = 0u;
+                        ++resource.size;
+                    }
+                    succeeded = true;
+                }
+            }
+        }
+    }
+
+    if (!succeeded) {
+        resource.size = 0u;
+    }
+
+    if (file_handle != nullptr) {
+        --file_handle->ref_count;
+        if (file_handle->ref_count == 0u && hooks.file_destroy != nullptr) {
+            hooks.file_destroy(file_handle, 1u, hooks.user_data);
+        }
+    }
+
+    return succeeded;
 }
 
 } // namespace rr::recovered::resource

@@ -65,7 +65,7 @@ $(OUT)/test-vfs: vfs/test_vfs.cpp $(OUT)/libsubsystems.a vfs/vfs.hpp common/type
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
 
 $(OUT)/test-resource: resource/test_resource.cpp $(OUT)/libsubsystems.a resource/resource.hpp common/types.hpp Makefile | $(OUT)
-	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
 $(OUT)/test-decode-worker: decode_worker/test_decode_worker.cpp $(OUT)/libsubsystems.a decode_worker/decode_worker.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
