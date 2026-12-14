@@ -13,7 +13,7 @@ TESTS := $(OUT)/test-trackgen $(OUT)/test-render $(OUT)/test-vfs \
          $(OUT)/test-worker $(OUT)/test-core
 
 .PHONY: all test clean
-all: $(OUT)/libsubsystems.a $(TESTS)
+all: $(OUT)/libsubsystems.a $(OUT)/trackgen-oracle $(TESTS)
 
 $(OUT):
 	mkdir -p "$@"
@@ -54,6 +54,9 @@ $(OUT)/core.o: core/core.cpp core/core.hpp common/types.hpp Makefile | $(OUT)
 $(OUT)/libsubsystems.a: $(OBJS)
 	rm -f "$@"
 	$(AR) rcs "$@" $^
+
+$(OUT)/trackgen-oracle: trackgen/parity_oracle.cpp $(OUT)/libsubsystems.a trackgen/trackgen.hpp decode_worker/decode_worker.hpp common/types.hpp Makefile | $(OUT)
+	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
 
 $(OUT)/test-trackgen: trackgen/test_trackgen.cpp $(OUT)/libsubsystems.a trackgen/trackgen.hpp common/types.hpp Makefile | $(OUT)
 	$(CXX) $(CXXFLAGS) $< $(OUT)/libsubsystems.a -o $@ -lm
