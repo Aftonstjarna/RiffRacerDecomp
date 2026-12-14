@@ -27,7 +27,7 @@ LINK_RE = re.compile(r"\[[^\]]+\]\(([^)#?\s]+)(?:#[^)\s]*)?\)")
 
 def check_root_docs_no_personal_paths(root: Path) -> list[str]:
     errors: list[str] = []
-    for rel in ("AGENTS.md", "README.md"):
+    for rel in ("README.md",):
         path = root / rel
         if not path.is_file():
             continue
@@ -45,6 +45,8 @@ def check_no_stale_handoffs(root: Path) -> list[str]:
             errors.append(f"{path.name}: stale handoff Markdown file must not be kept in repo root")
     if (root / "docs" / "previous-workspace-readme.md").exists():
         errors.append("docs/previous-workspace-readme.md: obsolete workspace README must not be kept")
+    if (root / "AGENTS.md").exists():
+        errors.append("AGENTS.md: keep shared agent guidance outside the repository")
     return errors
 
 
@@ -61,7 +63,7 @@ def check_no_game_binaries(root: Path) -> list[str]:
 
 def check_root_markdown_links(root: Path) -> list[str]:
     errors: list[str] = []
-    for rel in ("AGENTS.md", "README.md"):
+    for rel in ("README.md",):
         path = root / rel
         if not path.is_file():
             continue

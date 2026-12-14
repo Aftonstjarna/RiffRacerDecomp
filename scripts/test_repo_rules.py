@@ -27,16 +27,16 @@ class DecompRepoRulesTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_all_checks(self) -> None:
-        _write(self.root, "AGENTS.md", "# Decomp\n")
         _write(self.root, "README.md", "[License](LICENSE)\n")
         _write(self.root, "LICENSE", "MIT\n")
         self.assertEqual(rules.run_all_checks(self.root), [])
 
-        _write(self.root, "AGENTS.md", "See `" + "/" + "home/alice/orig`\n")
+        _write(self.root, "README.md", "See `" + "/" + "home/alice/orig`\n")
         self.assertTrue(rules.check_root_docs_no_personal_paths(self.root))
         _write(self.root, "HANDOFF.md", "# Stale\n")
         _write(self.root, "docs/previous-workspace-readme.md", "# Old\n")
-        self.assertEqual(len(rules.check_no_stale_handoffs(self.root)), 2)
+        _write(self.root, "AGENTS.md", "# Stray\n")
+        self.assertEqual(len(rules.check_no_stale_handoffs(self.root)), 3)
         _write(self.root, "Decomp/Game.exe", "MZ")
         self.assertTrue(rules.check_no_game_binaries(self.root))
         _write(self.root, "README.md", "[Missing](NOPE.md)\n")
